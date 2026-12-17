@@ -365,7 +365,7 @@ def _pricing_queries(icp):
     category = icp.get("offer_terms") or _hypothesis_slots(icp)["task"]
     return [f'"{name}" pricing plans' for name in names] if names else [
         f'{category} software pricing plans',
-        f'{category} app subscription pricing',
+        f'{icp.get("who") or category} software inurl:pricing',
         f'{icp.get("who") or category} software "per month" pricing',
     ]
 
@@ -905,7 +905,8 @@ def result_reply(spec):
     reply["actions"].extend((spec["result"].get("traffic") or {}).get("actions", []))
     if spec.get("scan") == "pricing":
         from app.experiments.page_tests import price_variants
-        if variants := price_variants(spec["result"]["sources"]):
+        variants = price_variants(spec["result"]["sources"])
+        if len({item["price"] for item in variants}) >= 2:
             reply["body_md"] += " I can run a fake-door pricing experiment for you with these public price anchors. You review the proposed prices before anything is published."
             reply["actions"].append({"label": "Design an experiment", "action": "experiment.page.prepare",
                                      "payload": {"kind": "pricing", "variants": variants}, "style": "primary"})
@@ -1071,7 +1072,7 @@ def _review(icp, hit, text, metadata, now, context):
             return {**source, "competitor": competitors[0], "rating": 1}
 
 
-_ROUNDUP_TITLE = re.compile(r"\b(?:best|top)\b|\bcompared\b|\bcomparison\b|\bvs\.?\s|\balternatives?\b|\b\d+\s+\w*\s*(?:tools|apps|platforms|software|solutions)\b", re.I)
+_ROUNDUP_TITLE = re.compile(r"\b(?:best|top|reviews?|guides?)\b|\bcompared\b|\bcomparison\b|\bvs\.?\s|\balternatives?\b|\b\d+\s+\w*\s*(?:tools|apps|platforms|software|solutions)\b", re.I)
 
 
 def _price(icp, hit, text, metadata, now, context):
@@ -1088,7 +1089,7 @@ def _price(icp, hit, text, metadata, now, context):
     if not names and not mentioned and not _matches_task(category, text + " " + str(hit.get("title") or "")):
         return None
     # A "best tools" article is not a seller: keep only a price it clearly gives to a competitor the founder named.
-    roundup = not names and _ROUNDUP_TITLE.search(str(hit.get("title") or ""))
+    roundup = _ROUNDUP_TITLE.search(str(hit.get("title") or ""))
     points, quotes = [], []
     for passage in _passages(text):
         quote = pricing_evidence_quote(passage)
@@ -1100,7 +1101,7 @@ def _price(icp, hit, text, metadata, now, context):
         if point:
             unit_text = re.sub(r"https?://\S+|\]\([^)]*\)", "", quote)
             # Only a unit directly after the number: other slashes in a passage are just words.
-            priced = re.findall(r"\d\s*((?:(?:\bper[- ]+|/\s*)[a-z]+\b\s*)+)", unit_text, re.I)
+            priced = re.findall(re.escape(point["price"]) + r"\s*((?:(?:\bper[- ]+|/\s*)[a-z]+\b\s*)+)", unit_text, re.I)
             units = list(dict.fromkeys(unit.lower() for chain in priced for unit in re.findall(r"(?:\bper[- ]+|/\s*)([a-z]+)\b", chain, re.I)
                 if unit.lower() not in {"month", "months", "mo", "year", "years", "yr"}))
             point["billing_unit"] = " / ".join(units) or "not stated"
@@ -1329,9 +1330,12 @@ def _scan_result(spec, buckets, actual_micro, failed):
             insight += "\nHiring is a budget proxy, not proof that you can sell to these organizations."
         elif scan in {"pricing", "workarounds"}:
             details = sorted([point for source in sources for point in source.get("price_points", [])], key=_price_order)
-            paid = {point["source"] for point in details if point["price"] != "Free" and _price_order(point)[-1] > 0}
-            measured.update({spec["metric"]: len({point["product"] for point in details}) if scan == "pricing" else len(paid),
-                             "events": len(details) if scan == "pricing" else len(paid)})
+            paid = [point for point in details if _price_order(point)[-1] > 0]
+            # Free tiers are useful context, but cannot validate paid pricing.
+            products = {point["product"] for point in paid}
+            sellers = {point["source"] for point in paid}
+            measured.update({spec["metric"]: len(products) if scan == "pricing" else len(sellers),
+                             "events": len(sellers)})
             if sources:
                 insight += "\n" + _price_lines(sources)
             insight += "\nPrices in different currencies or for different payment periods are not directly comparable."
