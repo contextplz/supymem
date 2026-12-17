@@ -15,7 +15,7 @@ function loadLibrary(name) {
 }
 const betaPath = loadLibrary('betaPath'), nextStep = loadLibrary('nextStep');
 
-function harness({ cachedSnapshot = true, overviewSnapshot, nextStepReceipt, copyFails = false } = {}) {
+function harness({ cachedSnapshot = true, overviewSnapshot, nextStepReceipt, copyFails = false, local = false } = {}) {
   let venture = 'venture-a', owner = 'account-a', epoch = 1, context, tree, effects = [], active;
   const contexts = new Map(), listeners = new Map(), viewed = [];
   const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
@@ -67,11 +67,12 @@ function harness({ cachedSnapshot = true, overviewSnapshot, nextStepReceipt, cop
       JourneyChoices: ({ restore }) => ({ type: 'button', props: { children: restore ? 'Restore this step' : 'Skip this step' } }),
       NextStepButton: ({ step }) => ({ type: 'button', props: { children: nextStep.hasPageChoices(step) ? 'Skip this step' : step.cta_label } }) };
     if (id === '@/components/layout/AppShell') return { AppShell: props => ({ type: 'shell', props }) };
-    if (id === '@/components/layout/LocalModeBoundary') return { useLocalMode: () => false };
+    if (id === '@/components/layout/LocalModeBoundary') return { useLocalMode: () => local };
     if (id === '@/components/primitives/OneCard') return {
       OneCard: props => ({ type: 'step-card', props: { ...props, children: [props.children, props.details, props.actions] } }),
       OneCardStack: props => ({ type: 'stack', props }),
     };
+    if (id === '@/components/settings/RoutinesSettings') return { RoutinesSettings: props => ({ type: 'routine-controls', props }) };
     if (id === '@/components/settings/GodModeRequestCard') return { GodModeRequestCard: function GodModeRequestCard({ ventureId }) {
       react.useEffect(() => { viewed.push(ventureId); }, []);
       return { type: 'request-card', props: { ventureId } };
@@ -287,3 +288,16 @@ for (const copyFails of [false, true]) {
     assert.match(text(stepCard(h, 'waitlist').props.actions), copyFails ? /Could not copy the link/ : /Link copied/);
   });
 }
+
+
+test("desktop schedule controls open only for the current venture", () => {
+  const h = harness({ local: true });
+  const schedules = () => nodes(h.tree).find(node => node.type === 'routine-controls');
+  h.render(); h.render();
+  assert.equal(schedules(), undefined);
+  toggle(h, true);
+  assert.equal(schedules().props.ventureId, 'venture-a');
+  assert.equal(schedules().props.workspaceId, 'ws-fixture');
+  toggle(h, false);
+  assert.equal(schedules(), undefined);
+});

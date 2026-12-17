@@ -29,7 +29,7 @@ def test_only_known_fields_with_source_quotes_and_valid_lengths(draft):
         draft.Choice(index=3, value="unknown", evidence=""),
         draft.Choice(index=9, value="extra", evidence="RoomTempo"),
     ])
-    assert draft._accepted(proposed, fields, facts) == {0: "RoomTempo"}
+    assert draft._accepted(proposed, fields, facts) == {0: ("RoomTempo", "RoomTempo")}
 
 
 def test_only_one_draft_per_venture_and_stop_is_scoped(draft, monkeypatch):
@@ -70,3 +70,13 @@ def test_draft_uses_registered_vision_route(draft, monkeypatch):
 
     monkeypatch.setattr(metered, "llm", respond)
     assert not asyncio.run(draft._plan("w", "v", "Our company", [], b"test")).answers
+
+
+def test_contact_details_and_numbers_must_appear_in_the_source(draft):
+    facts = "Our website is https://example.org and 7 studios renewed."
+    fields = [{"index": i, "max": 200, "type": kind} for i, kind in enumerate(
+        ("email", "tel", "url", "number", "textarea", "url"))]
+    values = ["help@example.org", "5550102", "https://made-up.org", "70",
+              "We earned $750", "https://example.org"]
+    answers = [draft.Choice(index=i, value=value, evidence=facts) for i, value in enumerate(values)]
+    assert draft._accepted(draft.Plan(answers=answers), fields, facts) == {5: (values[-1], facts)}

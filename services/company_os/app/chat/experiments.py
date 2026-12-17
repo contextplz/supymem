@@ -1526,12 +1526,13 @@ async def _spinoff_run(venture_id: str, payload: dict, actor_id: str) -> dict:
 
 _SCAN_LEAD = re.compile(r"^\s*(?:(?:please|can you|could you|go ahead and|let'?s)\s+)*(?:run|start|scan|check(?!\s+out\b))\b"
                         r"|\b(?:run|do)\b.{0,30}\b(?:experiment|scan)\b|\bexperiment\s+for\s+me\b", re.I)
-_SCAN_WORDS = (("reviews", r"\breviews?\b"), ("pricing", r"\bpric(?:e|es|ing)\b|\bwhat\s+\w+\s+charge\b"),
+# A pricing review studies prices. Reserve first priority for explicit review mining.
+_SCAN_WORDS = (("reviews", r"\b(?:reviews|review (?:scan|mining|analysis))\b"), ("pricing", r"\bpric(?:e|es|ing)\b|\bwhat\s+\w+\s+charge\b"),
     ("postings", r"\bjob\s+(?:postings?|ads?|listings?)\b|\bhiring\b"), ("workarounds", r"\bworkarounds?\b"),
     ("competitors", r"\bcompetit\w+|\balternatives?\b"), ("community", r"\bcommunit(?:y|ies)\b|\bforums?\b"),
     ("trend", r"\btrends?\b"), ("redteam", r"\bred[- ]?team\b|\bkill\s+(?:the|my)\s+idea\b"),
     ("graveyard", r"\bfailed\s+startups?\b|\bpost[- ]?mortems?\b"), ("unit_economics", r"\bunit\s+economics\b"),
-    ("demand", r"\bdemand\b|\bcomplaints?\b"))
+    ("demand", r"\bdemand\b|\bcomplaints?\b"), ("reviews", r"\breview\b"))
 
 
 def scan_request(text: str) -> str | None:

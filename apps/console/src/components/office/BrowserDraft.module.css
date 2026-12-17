@@ -23,7 +23,11 @@
 .dialog label { display: grid; gap: 5px; margin: 14px 0; }
 .dialog input, .dialog textarea, .dialog dl { width: 100%; padding: 10px; background: white; border: 1px solid #d1d1d6; border-radius: 8px; font: 400 14px/1.45 -apple-system, BlinkMacSystemFont, sans-serif; }
 .dialog textarea { resize: vertical; }
-.dialog dd { margin: 2px 0 0; white-space: pre-wrap; }
+.dialog dt { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dialog dt button { flex: 0 0 64px; padding: 4px; color: #125acf; font-size: 13px; }
+.dialog dd { margin: 2px 0 0; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.dialog details { margin-top: 6px; color: #505055; font-size: 13px; }
+.dialog summary { width: fit-content; cursor: pointer; user-select: none; }
 .dialog dl div + div { margin-top: 12px; }
 .dialog button { background: white; border: 1px solid #0002; border-radius: 8px; color: inherit; padding: 6px 12px; font-weight: 500; }
 .dialog button:disabled { opacity: .55; }

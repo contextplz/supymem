@@ -9,7 +9,7 @@ const code = ts.transpileModule(readFileSync(join(__dirname, "BrowserDraft.tsx")
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
-function setup(platform = "MacIntel", venture = {}) {
+function setup(platform = "MacIntel", venture = {}, clipboard) {
   const hooks = [], calls = [], exports = {};
   let cursor, current = null, available = true;
   const react = {
@@ -30,23 +30,24 @@ function setup(platform = "MacIntel", venture = {}) {
     calls.push([path, init.method || "GET", init.body && JSON.parse(init.body)]);
     if (init.method === "POST") current = {
       id: "draft/1", state: path.endsWith("/stop") ? "closed" : "ready",
-      message: "Review answers", answers: [{ label: "Name", value: "Garden tools" }], filled: ["Name"], skipped: ["Email"],
+      message: "Review answers", answers: [{ label: "Name", value: "Garden tools", evidence: "Garden tools for growers" }, { label: "Market", value: "Growers" }], filled: ["Name", "Market"], skipped: ["Email"],
     };
     return available ? { ok: true, data: current } : { ok: false, data: { detail: "Open a real venture with your own model to draft a form." } };
   };
-  const modules = { react, "react/jsx-runtime": require("react/jsx-runtime"), "@/lib/client": { api }, "./BrowserDraft.module.css": { default: {} } };
-  vm.runInNewContext(code, { exports, require: name => modules[name], navigator: { platform }, URL, AbortController,
+  const ErrorNotice = ({ error, source }) => ({ type: "p", props: { role: "alert", source, children: error } });
+  const modules = { "@/components/primitives/ErrorNotice": { ErrorNotice }, react, "react/jsx-runtime": require("react/jsx-runtime"), "@/lib/client": { api }, "./BrowserDraft.module.css": { default: {} } };
+  vm.runInNewContext(code, { exports, require: name => modules[name], navigator: { platform, clipboard }, URL, AbortController,
     window: { setTimeout() {}, clearTimeout() {} } });
-  const nodes = node => node?.props ? [node, ...[node.props.children].flat(Infinity).flatMap(nodes)] : [];
+  const nodes = node => node?.type === ErrorNotice ? nodes(ErrorNotice(node.props)) : node?.props ? [node, ...[node.props.children].flat(Infinity).flatMap(nodes)] : [];
   const render = () => { cursor = 0; return nodes(exports.BrowserDraft({ ventureId: "ven/a", ...venture })); };
   render();
-  const find = key => render().find(node => node.type === key || node.props.children === key)?.props;
+  const find = key => render().find(node => node.type === key || node.props.children === key || node.props["aria-label"] === key)?.props;
   async function open() {
     find("Fill a form").onClick();
     render();
     await new Promise(setImmediate);
   }
-  return { calls, find, open, offline() { available = false; } };
+  return { calls, find, open, render, offline() { available = false; } };
 }
 
 test("only Mac ventures offer the draft and failed reads cannot start another window", async () => {
@@ -60,7 +61,7 @@ test("only Mac ventures offer the draft and failed reads cannot start another wi
   view.find("textarea").onChange({ target: { value: "Garden tools" } });
   assert.equal(view.find("Start practice application").disabled, true);
   assert.ok(view.find("Check again"));
-  assert.ok(view.find("Open a real venture with your own model to draft a form."));
+  assert.equal(view.find("Open a real venture with your own model to draft a form.").source, "browser.draft");
 });
 
 test("practice and public drafts validate facts, prevent repeat starts and survive dialog close", async () => {
@@ -73,6 +74,7 @@ test("practice and public drafts validate facts, prevent repeat starts and survi
     for (const bad of ["http://example.org", "https://name@example.org", "https://127.0.0.1", "https://example.org/?x=1", "https://example.org/#part"]) {
       find("input").onChange({ target: { value: bad } });
       assert.ok(find("Fill private copy").disabled);
+      assert.equal(find("Use a public HTTPS link without login details, a query (?) or a fragment (#). Clear it to practice.").source, "browser.url");
     }
     find("input").onChange({ target: { value: url } });
     assert.equal(find(url ? "Fill private copy" : "Start practice application").disabled, false);
@@ -116,4 +118,45 @@ test("credential-like text is omitted from prefilled facts", async () => {
   const view = setup("MacIntel", { name: "Loafwise", currentIdea: "API_KEY=example" });
   await view.open();
   assert.equal(view.find("textarea").value, "Company: Loafwise");
+});
+
+test("copy writes only the answer, shows success or a fallback, and keeps evidence optional", async () => {
+  const copied = [];
+  const clipboard = { writeText: async value => copied.push(value) };
+  const { open, find, render } = setup("MacIntel", { currentIdea: "Garden tools for growers" }, clipboard);
+  await open();
+  find("form").onSubmit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(render().filter(node => node.type === "summary" && node.props.children === "Source").length, 1);
+  assert.equal(find("details").children[1], "Garden tools for growers");
+  assert.ok(find("Skipped"));
+  assert.equal(find("Filled"), undefined);
+  find("Copy answer for Name").onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(copied, ["Garden tools"]);
+  assert.ok(find("Copied"));
+  clipboard.writeText = async () => { throw new Error("Clipboard blocked"); };
+  find("Copy answer for Market").onClick();
+  await new Promise(setImmediate);
+  assert.equal(find("Copied"), undefined);
+  assert.equal(find("Select the answer and press ⌘C to copy.").source, "browser.copy");
+  assert.deepEqual(copied, ["Garden tools"]);
+});
+
+test("dismiss on backdrop click, leave dialog padding and answer clicks alone", async () => {
+  const { open, find } = setup();
+  await open();
+  const dialog = find("dialog");
+  let closed = 0;
+  const currentTarget = { close: () => closed++, getBoundingClientRect: () => ({ left: 100, top: 100, right: 300, bottom: 300 }) };
+  const click = (clientX, target = currentTarget) => {
+    const event = { target, currentTarget, clientX, clientY: 210 };
+    dialog.onPointerDown?.(event);
+    dialog.onClick(event);
+  };
+  click(110);
+  click(50, {});
+  assert.equal(closed, 0);
+  click(50);
+  assert.equal(closed, 1);
 });

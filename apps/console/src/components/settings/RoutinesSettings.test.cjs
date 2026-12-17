@@ -114,8 +114,3 @@ test('a retained routine handler cannot write after an account switch before rer
     assert.equal(env.render(), null);
   }
 });
-
-test("local venture controls open schedule settings for the current venture", () => {
-  const page = readFileSync(`${__dirname}/../../app/v/[ventureId]/page.tsx`, "utf8");
-  assert.match(page, /<summary>Company controls<\/summary>\s*\{local && controlsOpen && snapshot\?\.company\.workspace_id && <RoutinesSettings[^>]+workspaceId=\{snapshot.company.workspace_id\} ventureId=\{ventureId\}/);
-});

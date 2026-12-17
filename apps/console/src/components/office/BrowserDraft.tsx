@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 import { api } from "@/lib/client";
 import styles from "./BrowserDraft.module.css";
 
@@ -8,10 +9,15 @@ type Draft = {
   id: string;
   state: "opening" | "reading" | "drafting" | "checking" | "ready" | "failed" | "closed";
   message: string;
-  filled: string[];
   skipped: string[];
-  answers: { label: string; value: string }[];
+  answers: { label: string; value: string; evidence?: string }[];
 };
+
+function outsideDialog(event: React.MouseEvent<HTMLDialogElement>) {
+  if (event.target !== event.currentTarget) return false;
+  const { left, top, right, bottom } = event.currentTarget.getBoundingClientRect();
+  return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+}
 
 function publicLink(value: string) {
   try {
@@ -36,6 +42,8 @@ function publicFact(value?: string) {
 export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: string; name?: string; currentIdea?: string }) {
   const [mac, setMac] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const backdrop = useRef(false);
+  const [copy, setCopy] = useState<{ index: number; state: "busy" | "done" | "failed" } | null>(null);
   const [open, setOpen] = useState(false);
   const [editedFacts, setFacts] = useState<string | null>(null);
   const company = publicFact(name);
@@ -77,9 +85,26 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [open, path, busy, error]);
 
+  useEffect(() => {
+    if (copy?.state !== "done") return;
+    const timer = window.setTimeout(() => setCopy(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copy]);
+
+  async function copyAnswer(index: number, value: string) {
+    setCopy({ index, state: "busy" });
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopy({ index, state: "done" });
+    } catch {
+      setCopy({ index, state: "failed" });
+    }
+  }
+
   async function change(action: "start" | "stop") {
     const stop = action === "stop";
     if (writing.current || (stop ? !active : !canStart)) return;
+    if (!stop) setCopy(null);
     writing.current = true;
     setBusy(true);
     setError("");
@@ -101,18 +126,22 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
     <button className="cos-row" type="button" aria-haspopup="dialog" onClick={() => {
       setChecking(true);
       setError("");
+      setCopy(null);
       setOpen(true);
       dialog.current?.showModal();
     }}>Fill a form</button>
     <dialog className={styles.dialog} ref={dialog} aria-labelledby="draft-title" onClose={() => setOpen(false)}
+      onPointerDown={event => { backdrop.current = outsideDialog(event); }}
+      onClick={event => { if (backdrop.current && outsideDialog(event)) event.currentTarget.close(); }}
       onKeyDown={event => event.stopPropagation()}>
       <header>
         <h2 id="draft-title">Fill a form</h2>
         <button type="button" onClick={() => dialog.current?.close()}>Close</button>
       </header>
       <p role="status">{busy ? (active ? "Closing the window…" : "Starting a draft…") :
-        checking ? "Checking for a draft…" : draft?.message}</p>
-      {error && <div role="alert"><p>{error}</p><button type="button" onClick={() => {
+        checking ? "Checking for a draft…" : draft?.state === "failed" ? null : draft?.message}</p>
+      {!busy && !checking && !error && draft?.state === "failed" && <ErrorNotice source="browser.draft" error={draft.message} />}
+      {error && <div><ErrorNotice source="browser.draft" error={error} /><button type="button" onClick={() => {
         setChecking(true);
         setError("");
       }}>Check again</button></div>}
@@ -122,14 +151,23 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
       </div>}
       {draft && <>
         {!!draft.answers.length && <section><h3>Draft answers</h3>
-          <dl>{draft.answers.map(({ label, value }, index) => <div key={index}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+          <dl>{draft.answers.map(({ label, value, evidence }, index) => <div key={`${draft.id}:${index}`}>
+            <dt><span>{label}</span>
+              <button type="button" aria-label={`Copy answer for ${label}`} disabled={copy?.state === "busy"}
+                onClick={() => void copyAnswer(index, value)}>
+                {copy?.index === index && copy.state === "done" ? "Copied" : "Copy"}
+              </button>
+            </dt>
+            <dd>{value}</dd>
+            {copy?.index === index && copy.state === "failed" && <dd><ErrorNotice as="span" source="browser.copy" error="Select the answer and press ⌘C to copy." /></dd>}
+            {evidence && <dd><details><summary>Source</summary>{evidence}</details></dd>}
+          </div>)}</dl>
         </section>}
-        {!!draft.filled.length && <p><strong>Filled</strong> {draft.filled.join(", ")}</p>}
         {!!draft.skipped.length && <p><strong>Skipped</strong> {draft.skipped.join(", ")}</p>}
       </>}
       {!active && !checking && <form onSubmit={event => { event.preventDefault(); void change("start"); }}>
         <p>Try a practice application or open an offline copy of a public form in a temporary Chrome window. Supymem won’t access your existing profile. The copy can’t sign in, autosave to the site or submit.</p>
-        <label>Public company facts (8–4,000 characters)
+        <label>Public company facts (8 to 4,000 characters)
           <textarea required rows={4} value={facts} disabled={busy} minLength={8} maxLength={4000} onChange={event => setFacts(event.target.value)}
             placeholder="Company name, website and what you do for your customers" />
         </label>
@@ -137,7 +175,7 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
           <input type="url" value={url} disabled={busy} placeholder="https://…" autoComplete="off"
             aria-invalid={invalid} onChange={event => setUrl(event.target.value)} />
         </label>
-        {invalid && <p role="alert">Use a public HTTPS link without login details, a query (?) or a fragment (#). Clear it to practice.</p>}
+        {invalid && <ErrorNotice source="browser.url" error="Use a public HTTPS link without login details, a query (?) or a fragment (#). Clear it to practice." />}
         <p>Review these facts and remove anything private before starting. Your configured AI receives these facts and a screenshot of the visible form. You need a real venture and a model that supports images.</p>
         <button className={styles.primary} type="submit" disabled={busy || !canStart}>
           {address ? "Fill private copy" : "Start practice application"}

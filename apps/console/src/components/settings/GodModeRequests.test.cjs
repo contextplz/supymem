@@ -70,6 +70,7 @@ function harness(name = 'GodModePanel', options = {}) {
     if (id === '@/lib/founderAssetsApi') return { safeSiteUrl: () => undefined };
     if (id === '@/components/layout/AppShell') return { AppShell: props => jsx('shell', { children: [props.title, props.children] }) };
     if (id === '@/components/layout/LocalModeBoundary') return { useLocalMode: () => false, useFeatureVisibility: () => () => true };
+    if (id === '@/components/settings/RoutinesSettings') return { RoutinesSettings: props => ({ type: 'routine-controls', props }) };
     if (id === '@/components/settings/GodModeRequestCard') return { GodModeRequestCard: () => ({ type: 'god-mode-request-card', props: {} }) };
     if (id === '@/components/ventures/BetaPathStrip') return { BetaPathStrip: () => ({ type: 'beta-path', props: {} }) };
     if (id === '@/components/ventures/FounderStageCard') return { FounderStageCard: () => null };

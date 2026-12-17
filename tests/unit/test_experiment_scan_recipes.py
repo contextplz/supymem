@@ -673,3 +673,18 @@ def test_shortened_hypothesis_never_ends_on_a_connector(who, problem):
     else:
         assert len(text) <= 160
     assert not re.search(r"\b(?:from|their|the|of|to|with|for|and)\s+(?:give|gives)\b", text)
+
+
+@pytest.mark.parametrize("request_text,expected", [
+    ("Run a private competitor pricing review. Research market alternatives. No outreach.", "pricing"),
+    ("Run a price comparison for our alternatives", "pricing"),
+    ("Run a scan of customer reviews mentioning price increases", "reviews"),
+    ("Run a review scan for competitor complaints about pricing", "reviews"),
+    ("Run a demand review for this idea", "demand"),
+])
+def test_scan_topic_wins_over_generic_review(request_text, expected):
+    from tests.company_os_harness import load_company_os_app
+    load_company_os_app()
+    from app.chat.experiments import scan_request
+
+    assert scan_request(request_text) == expected
