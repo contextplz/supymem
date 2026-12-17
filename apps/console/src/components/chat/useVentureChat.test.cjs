@@ -528,7 +528,7 @@ test('local history paints before saved work details return across domains', asy
   }
 });
 
-test('local chat reads follow activity instead of timers while the stream is live', async context => {
+test('only visible local history reconciles silent scheduled replies while the stream is live', async context => {
   const effects = [['useVentureChat.ts', 'busyRef.current'], ['ChatDock.tsx', '/chat/work'], ['useChatConversations.ts', 'loadConversations(false']].map(([file, text]) => {
     const tree = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
     let effect;
@@ -551,14 +551,21 @@ test('local chat reads follow activity instead of timers while the stream is liv
     const window = {...events, __SUPYMEM__: {mode: 'local'}, localStorage: {getItem: () => null},
       setTimeout: (...args) => schedule(0, ...args), clearTimeout: clear,
       setInterval: (callback, delay) => schedule(delay, callback, delay), clearInterval: clear};
-    const document = {...events, hidden: false};
-    const api = async path => {reads.push(path); return {ok: true, data: {items: []}};};
+    const listeners = new Set();
+    const document = {hidden: false,
+      addEventListener(name, fn) {if (name === 'visibilitychange') listeners.add(fn);},
+      removeEventListener(name, fn) {listeners.delete(fn);}};
+    const visibility = async hidden => {document.hidden = hidden; listeners.forEach(fn => fn()); await flush();};
+    const items = [];
+    let messages = [];
+    const api = async path => {reads.push(path); return {ok: true, data: {items: [...items]}};};
     const conversationId = 'saved-chat';
     const fixture = vm.createContext({window, document, AbortController, queueMicrotask, exports: {},
       require: () => ({createContext: () => ({})}), isLocalConsole: () => true, local: true,
       ventureId, conversationId, conversationChatPath, conversationResponseMatches: () => true,
       current: () => true, historyReady: true, visible: true, watchWork: true, voiceConversationId: undefined,
-      onAction() {}, busyRef: {current: false}, reasoningRef: {current: false}, setMessages() {},
+      onAction() {}, busyRef: {current: false}, reasoningRef: {current: false},
+      mergeChat: helpers('../../lib/chatMerge.ts').mergeChat, setMessages(update) {messages = update(messages);},
       setHistoryError() {}, checkpointKey: 'checkpoint', api, apiLive: api, parseChatItems: data => data.items,
       workKey: ventureId, activeJobs: {current: null}, stopEpoch: {current: 0}, owner: {actor: 'owner'},
       loadConversations: async () => {await api(conversationListPath(ventureId, conversationId)); return true;},
@@ -583,7 +590,18 @@ test('local chat reads follow activity instead of timers while the stream is liv
     };
     await flush(); reads.length = 0;
     await advance(20_000); const idle = count(); reads.length = 0;
+    items.push({id: 'msg_review', role: 'assistant', body_md: 'Private review ready'});
+    await advance(10_000);
+    assert.deepEqual(count(), [1,0,0]);
+    assert.equal(messages.at(-1)?.body_md, 'Private review ready');
+    reads.length = 0;
+    await visibility(true); await advance(60_000);
+    assert.deepEqual(count(), [0,0,0]);
+    await visibility(false);
+    assert.deepEqual(count(), [1,0,0]);
+    reads.length = 0;
     feed.changed(); await flush(); const event = count(); reads.length = 0;
+    assert.equal(messages.length, 1);
     feed.setConnected(false);
     await advance(20_000); const down20s = count(); await advance(10_000); const down30s = count();
     counts.push({idle, event, down20s, down30s});
