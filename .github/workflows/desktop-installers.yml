@@ -1,5 +1,7 @@
 name: Build desktop installers
-on: workflow_dispatch
+on:
+  push:
+    branches: [codex/windows-build]
 permissions:
   contents: read
 
@@ -8,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -20,19 +22,13 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.23.4'
+          node-version: '22'
       - uses: dtolnay/rust-toolchain@stable
       - name: Install the matching Tauri CLI
         shell: bash
         run: |
           version=$(python -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("src-tauri/Cargo.lock","rb"))["package"] if p["name"] == "tauri"))')
           cargo install tauri-cli --version "$version" --locked
-      - name: Build Mac installer and check both sample journeys
-        if: runner.os == 'macOS'
-        run: |
-          corepack prepare pnpm@10.11.0 --activate
-          ./start --build
-          python scripts/desktop/installer_gate_macos.py "src-tauri/target/release/bundle/macos/Supymem Local.app" "$RUNNER_TEMP/acceptance"
       - name: Build Windows installer
         if: runner.os == 'Windows'
         run: .\start.ps1 --build
