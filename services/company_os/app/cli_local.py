@@ -83,6 +83,25 @@ def _private_directory(path: Path) -> None:
         os.close(descriptor)
 
 
+@contextmanager
+def _private_staging(parent: Path, prefix: str):
+    if os.name == "nt":
+        from app.core.local_windows import private_directory
+
+        # Elevated Windows processes can otherwise create an Administrators-owned folder.
+        staging = parent / f"{prefix}{uuid.uuid4().hex}"
+        private_directory(staging, exist_ok=False)
+        try:
+            yield staging
+        finally:
+            shutil.rmtree(staging)
+    else:
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as temporary:
+            staging = Path(temporary)
+            _private_directory(staging)
+            yield staging
+
+
 def _plaintext_settings(path: PurePosixPath, root: Path) -> bool:
     from app.secrets.dotenv_file import secrets_env_path
 
@@ -498,9 +517,7 @@ def _backup(root: Path, database: Path, output: Path | str | None = None, *, ski
                 if stream.read(16) == b"SQLite format 3\x00":
                     databases.add(source_path)
     sidecars = {Path(f"{store}{suffix}") for store in databases for suffix in _SQLITE_SIDECARS}
-    with tempfile.TemporaryDirectory(prefix=".backup-", dir=destination) as temporary:
-        staging = Path(temporary)
-        _private_directory(staging)
+    with _private_staging(destination, ".backup-") as staging:
         for store in sorted(databases):
             _check_database_files(store)
             snapshot = staging / "snapshots" / store.relative_to(root)
@@ -718,9 +735,7 @@ def _restore(archive: Path | str, root: Path, database: Path, *, relocate: bool 
     from app.db.local_sqlite import _version_marker
 
     root.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".restore-", dir=root.parent) as temporary:
-        staging = Path(temporary)
-        _private_directory(staging)
+    with _private_staging(root.parent, ".restore-") as staging:
         try:
             with tarfile.open(archive, "r:gz") as contents:
                 members = contents.getmembers()

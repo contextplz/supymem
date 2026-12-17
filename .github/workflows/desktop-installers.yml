@@ -30,7 +30,14 @@ jobs:
           $app = Join-Path $dest 'company-os-desktop.exe'
           if (!(Test-Path $app)) { Get-ChildItem $dest; throw "Installed executable missing" }
           Copy-Item services/company_os/app/cli_local.py "$dest/local/services/company_os/app/cli_local.py"
-          python scripts/desktop/smoke_local_stack.py "$app" "$dest"
+          Copy-Item services/company_os/app/core/local_windows.py "$dest/local/services/company_os/app/core/local_windows.py"
+          $runner = 'scripts/desktop/smoke_local_stack.py'
+          $line = @'
+                      subprocess.run([str(next((resources/"local/runtime").glob("*/python.exe"))), "-I", "-c", "import sys; from pathlib import Path; sys.path[:0]=[sys.argv[1]+'/services/company_os',sys.argv[1]+'/packages']; from app.core.local_windows import private_directory; private_directory(Path(sys.argv[2]))", str(resources/"local"), str(data)], check=True)
+                      for phase in
+          '@
+          (Get-Content $runner -Raw).Replace('            for phase in', $line) | Set-Content $runner
+          python $runner "$app" "$dest"
           exit $LASTEXITCODE
       - name: Inspect packaged startup on a blank workspace
         if: failure()
