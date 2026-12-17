@@ -370,6 +370,21 @@ def _ddgs_text(query: str, *, limit: int = 6, backend: str | None = None, timeou
             engine.build_payload = lambda query, **_: {"q": query, "kl": "wt-wt", "kp": "1"}
         elif backend == "mojeek":
             engine.build_payload = lambda query, **_: {"q": query, "safe": "1"}
+        if getattr(engine, "items_xpath", None):
+            extract_tree = engine.extract_tree
+
+            def separate_results(html_text):
+                tree = extract_tree(html_text)
+                # DDGS joins all matching descendants. Lift nested cards out of malformed
+                # wrappers, preserving the order and inline markup of each result.
+                cards = tree.xpath(engine.items_xpath)
+                results = set(cards)
+                for previous, card in zip(cards, cards[1:]):
+                    if any(node in results for node in card.iterancestors()):
+                        previous.addnext(card)
+                return tree
+
+            engine.extract_tree = separate_results
         request = engine.http_client.request
 
         def checked_request(*args, **kwargs):
