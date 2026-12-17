@@ -1095,10 +1095,7 @@ async def record_run(venture_id: str, payload: dict) -> dict[str, Any]:
     if (saved or {}).get("sample"):
         return _reply("Your practice result is saved. Open Experiments to review it. To record a real result, "
                       "add your model key in Settings > Keys and connections > Your AI provider, then open your own venture.", [_link(venture_id)])
-    if (saved or {}).get("needs_evidence"):
-        if saved["state"] == "concluded" and saved["outcome"] == "inconclusive":
-            return _reply(f"Your reported result is inconclusive. {saved['learning']}\n\n"
-                          "Open Experiments and choose Add evidence to update this test.", [_link(venture_id)])
+    if (saved or {}).get("needs_evidence") and saved.get("state") != "concluded":
         return _reply("Your observations are saved as reported by you, not independently verified. "
             + ("Finish the remaining work or tell me you're ending this test. " if payload.get("complete") is False else "")
             + "Open Experiments, choose Add evidence on this test, and include the sample size, evidence source, method and observation date. "
@@ -1128,6 +1125,8 @@ async def record_run(venture_id: str, payload: dict) -> dict[str, Any]:
             if evidence and evidence.get("commitments") else
             " Next: repeat your test with different people to check whether this result holds.")
     actions = [_link(venture_id)]
+    if saved.get("needs_evidence"):
+        return _reply(body + " Open Experiments and choose Add evidence to update this test.", actions)
     if state["ready"] and outcome == "refuted":
         rev = await review_reply(venture_id, state)
         return {**rev, "body_md": body + "\n\n" + rev["body_md"], "actions": rev["actions"] + actions}
