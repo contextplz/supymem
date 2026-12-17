@@ -415,6 +415,11 @@ def test_discovery_display_strips_purpose_but_keeps_audience_qualifiers(smart, a
 ])
 @pytest.mark.parametrize("statement,expected", [
     ("We already have {count} paying customers.", True),
+    ("We already have {count} paying {audience} and need to test a new price.", True),
+    ("We hope to have {count} paying {audience}.", False),
+    ("We have {count} paying {audience} on a waitlist.", False),
+    ("We have {count} paying {audience} as a goal.", False),
+    ("We have {count} paying jobs to finish.", False),
     ("{count} {audience} have paid for it.", True),
     ("We hope to have {count} paying customers.", False),
     ("{count} {audience} have not paid for it.", False),
@@ -2167,3 +2172,14 @@ async def test_concrete_context_followup_keeps_accepted_setup_on_model_failure(s
     assert progress == {}
     background = f"Hello\nAudience: {audience}\nOffer: {offer}\nContext: I have worked in education for several years."
     assert smart._prefill(background)["offer"] == offer
+
+
+@pytest.mark.parametrize("audience,task", [
+    ("independent shops", "avoid missed orders"),
+    ("language teachers", "simplify scheduling"),
+    ("climbing gyms", "streamline check-ins"),
+])
+def test_repeated_paying_group_identifies_the_audience(smart, audience, task):
+    text = f"We help {audience} {task}. We have 9 paying {audience.split()[-1]} and want to test a new price."
+    assert smart._prefill(text, infer_offer=False)["customer"] == audience
+    assert smart.classify_fallback(text).path == "gtm"

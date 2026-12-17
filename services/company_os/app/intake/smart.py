@@ -531,6 +531,14 @@ def _prefill(text: str, *, explicit_only: bool = False, infer_offer: bool = True
         task_to = r"to(?!\s+\d)"
         gerunds = r"(?:track|manag|plann|schedul|organiz|organis|find|learn|build|sav|reduc|stopp|splitt|book|keep|fil|prepar)ing\b"
         task_with = r"with(?=\s+" + gerunds + r")(?![^.!?\n;]*\s+(?:" + task_to + r"|" + actions + r"|with\s+" + gerunds + r")\b)"
+        # A repeated paying group marks where the audience ends, independent of the task verb.
+        if not grounded_customer and "paying " in founder_text.casefold():
+            paid = re.search(rf"\b(?:we|i)\s+(?:(?:already|currently)\s+)?have\s+{_CUSTOMER_COUNT}\s+paying\s+([\w'-]+s)\b",
+                             founder_text, re.I)
+            if paid:
+                repeated = re.search(rf"\b(?:we|i) help ((?:[\w'-]+ ){{0,4}}?{re.escape(paid[1])})\b", founder_text, re.I)
+                if repeated and audience_phrase(repeated[1]):
+                    grounded_customer = repeated[1]
         help_audience = (r"\bhelps?\s+(" + (re.escape(grounded_customer) + r"(?=\s|[.!?\n;]|$)|" if grounded_customer else "")
             + r"[^.!?\n;]{1,200}?(?=\s+(?:" + task_to + r"\s+\w|" + task_with + r"\b|(?:" + actions + r"|like|such\s+as)\b)))")
         help_clause = r"\b(?:app|tool|platform|software|it)\s+(?:(?:that|which)\s+)?(?:(?:would|will|could|can|should)\s+)?helps?\s+([^.!?\n;]+)"
@@ -683,7 +691,14 @@ def _names_audience(prefix: str, predicate: str) -> bool:
 
 
 def _has_customers(text: str) -> bool:
-    for _, _, prefix, predicate in _stage_mentions(text, (_CUSTOMERS, _PAID_CUSTOMERS, _CUSTOMERS_OTHER)):
+    patterns = (_CUSTOMERS, _PAID_CUSTOMERS, _CUSTOMERS_OTHER)
+    # "Five paying studios" counts only when studios are the stated audience.
+    if "paying " in text.casefold() and (audience := _prefill(text, infer_offer=False).get("customer")):
+        noun = re.escape(audience.split()[-1])
+        patterns += (re.compile(
+            rf"\b(?:we|i)\s+(?:(?:already|currently)\s+)?(?:have|serve|support)\s+{_CUSTOMER_COUNT}\s+"
+            rf"paying\s+(?:[\w'-]+\s+){{0,4}}?{noun}\b(?!\s+as\s+(?:a\s+)?(?:goal|target)\b)", re.I),)
+    for _, _, prefix, predicate in _stage_mentions(text, patterns):
         if not (_names_audience(prefix, predicate) or _FUTURE_OR_NEGATED.search(prefix) or _MULTILINGUAL_FUTURE.search(prefix) or _AUDIENCE_CLAUSE.search(prefix)
                 or _is_reference(prefix) or _NOT_CURRENT_PREDICATE.search(predicate)
                 or _WAITLIST_ONLY.search(prefix + predicate)):

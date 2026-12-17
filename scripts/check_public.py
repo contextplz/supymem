@@ -178,9 +178,6 @@ _ARTWORK_LISTS = {
 # These rights-withheld assets already have no-image or still-image paths.
 _OPTIONAL_ART = {
     "components/guide/CapabilityGuide.tsx": {"guide/hero.webp", "guide/${step.image}.webp", "guide/${story.image}.webp", "guide/${card.image}.webp"},
-    "lib/mascotPlayer.js": {"charlie/mascot_animations.glb"},
-    "components/desktop/CharlieIntro.tsx": {"charlie/poster.png"},
-    "components/chat/CharlieDock.tsx": {"charlie/poster.png"},
 }
 
 

@@ -11,7 +11,7 @@ import { DictateButton } from "@/components/chat/DictateButton";
 import { IntakeAttachments, useIntakeAttachments } from "@/components/chat/IntakeAttachments";
 import composerStyles from "@/components/chat/ChatDock.module.css";
 import { ChatMessageRow, ChatPanel, ChatWorking, useChatSelection } from "@/components/chat/ChatPanel";
-import { CharlieMascot } from "@/components/chat/CharlieDock";
+import { CharlieFace } from "@/components/chat/CharlieDock";
 import { setCharlieMascot } from "@/lib/charlieMascot";
 import { composeIdeaAnswer, savedIdeaChoiceAnswer } from "@/lib/ideaAnswer";
 import { VoiceMic } from "@/components/chat/VoiceMic";
@@ -550,19 +550,19 @@ function NewVentureConversation({ targetVentureId, freshStart = false, resume }:
           {historyLoaded && <button type="button" className="primary" onClick={() => { setHistoryLoaded(false); setError(""); void loadHistory(); }}>Try again</button>}
         </section>}
         {!proposal && !clarification && !targetVentureId && <div className={styles.welcome}>
-          <ChatMessageRow portrait={<CharlieMascot className={composerStyles.imAvatar} active={!turns.some(turn => turn.role === "assistant")} />}>
+          <ChatMessageRow portrait={<CharlieFace className={composerStyles.imAvatar} />}>
           <div className={composerStyles.imName}>Charlie</div><div className={composerStyles.bubble}>
           <WelcomeIntro />
           </div></ChatMessageRow>
         </div>}
         {savedDraftHref && <Link href={savedDraftHref}>Continue your draft</Link>}
         {showEarlier && earlier.map((turn, index) => <article key={turn.id} >
-          <ChatMessageRow own={turn.role === "user"} portrait={<CharlieMascot className={composerStyles.imAvatar} active={false} />}><div className={composerStyles.imName}>{turn.role === "user" ? "You" : "Charlie"}</div>
+          <ChatMessageRow own={turn.role === "user"} portrait={<CharlieFace className={composerStyles.imAvatar} />}><div className={composerStyles.imName}>{turn.role === "user" ? "You" : "Charlie"}</div>
           <div className={turn.role === "user" ? composerStyles.bubbleOwn : composerStyles.bubble}>
           <p className={composerStyles.msgText}>{turn.role === "user" ? founderWords(turn.text, earlier.slice(0, index).findLast(item => item.role === "user")?.text) : turn.text}</p>
         </div></ChatMessageRow></article>)}
         {turns.map((turn, index) => turn.role === "assistant" && !turn.text?.trim() && turn.proposal?.state === "clarify" ? null : <article key={turn.id}>
-          <ChatMessageRow own={turn.role === "user"} portrait={<CharlieMascot className={composerStyles.imAvatar} active={turn === turns.findLast(message => message.role === "assistant")} />}><div className={composerStyles.imName}>{turn.role === "user" ? "You" : "Charlie"}</div>
+          <ChatMessageRow own={turn.role === "user"} portrait={<CharlieFace className={composerStyles.imAvatar} />}><div className={composerStyles.imName}>{turn.role === "user" ? "You" : "Charlie"}</div>
           <div className={turn.role === "user" ? composerStyles.bubbleOwn : composerStyles.bubble}>
           {turn.role === "user" && turn.text.length > 1800 ? <details><summary>Your document ({turn.text.length.toLocaleString()} characters)</summary><p className={composerStyles.msgText}>{founderWords(turn.text, turns.slice(0, index).findLast(item => item.role === "user")?.text)}</p></details> : <p className={composerStyles.msgText}>{turn.role === "user" ? founderWords(turn.text, turns.slice(0, index).findLast(item => item.role === "user")?.text) : turn.text}</p>}
           {turn.actions && <div className={composerStyles.actions}>{turn.actions.map(action => <Link key={action.href} href={action.href} className={composerStyles.actionPrimary}>{action.label}</Link>)}</div>}

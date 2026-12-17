@@ -287,7 +287,7 @@ test('the idea welcome keeps its heading and help without example chips across d
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(8).flatMap(nodes)];
   for (const draft of ['Coordinate warehouse inspections', 'Plan family camping trips']) {
     const welcome = renderElement(pageElement('welcome'), {draft, composerDisabled: false,
-      composerStyles: {}, ChatMessageRow: 'row', CharlieMascot: 'mascot', turns: [], WelcomeIntro: context.exports.intro, fileRead: {current: 0}, setDraft() {}, answerRef: {current: null}});
+      composerStyles: {}, ChatMessageRow: 'row', CharlieFace: 'mascot', turns: [], WelcomeIntro: context.exports.intro, fileRead: {current: 0}, setDraft() {}, answerRef: {current: null}});
     assert.equal(nodes(welcome).filter(node => node.type === 'button').length, 0);
     const content = nodes(context.exports.intro());
     assert.equal(content.find(node => node.type === 'h2').props.children, 'What is your idea?');
@@ -298,10 +298,10 @@ test('the idea welcome keeps its heading and help without example chips across d
 
 test('new conversations keep the real Charlie in their welcome and reply portraits across domains', () => {
   for (const audience of ['Industrial purchasing teams', 'Community choir singers']) {
-    const welcome = renderElement(pageElement('welcome'), {composerStyles: {}, ChatMessageRow: 'row', CharlieMascot: 'mascot', WelcomeIntro: 'intro', turns: []});
+    const welcome = renderElement(pageElement('welcome'), {composerStyles: {}, ChatMessageRow: 'row', CharlieFace: 'mascot', WelcomeIntro: 'intro', turns: []});
     assert.equal(welcome.props.children.props.portrait.type, 'mascot', audience);
     const source = fs.readFileSync(`${__dirname}/page.tsx`, 'utf8');
-    assert.doesNotMatch(source, /charlie-mark\.png|CharlieFace/);
+    assert.match(source, /<CharlieFace /);
     assert.match(source, /setCharlieMascot\(busy/);
   }
 });

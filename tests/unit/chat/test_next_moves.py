@@ -1754,3 +1754,49 @@ def test_capability_reply_only_offers_its_selected_next_step(env, monkeypatch, i
     failed = append_message(venture_id, role="assistant", kind="error",
         body_md="Your reply is unconfirmed. Review saved status before trying again.", actions=[retry])
     assert failed["actions"] == [retry]
+
+
+def test_explicit_next_step_chooses_from_evidence_without_accepting_model_actions(env, monkeypatch):
+    from app.chat import actions, execute, next_moves
+    from app.gtm.god import llm
+    from app.ventures import state_brief
+
+    _, vid, _ = env
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    state = _saved_state("Warehouse alerts")
+    state["idea"]["confirmed"] = True
+    monkeypatch.setattr(next_moves, "_snapshot", lambda _: state)
+    monkeypatch.setattr(actions, "disabled_reason", lambda _: None)
+    monkeypatch.setattr(next_moves, "_fresh_recommendation", lambda _: None)
+    monkeypatch.setattr(next_moves, "_customer_calls_offer", lambda *_: None)
+    monkeypatch.setattr(next_moves, "experiments_autopilot_enabled", lambda: True)
+    monkeypatch.setattr(llm, "llm_enabled", lambda: True)
+    brief = {"workspace_id": "ws", "idea": {"raw_idea": "Warehouse alerts"},
+             "memory": {"constraints": [{"statement": "No paid ads"}]},
+             "experiments": ["Three operators requested interviews"], "next_step": {"title": "Scripted choice"}}
+    monkeypatch.setattr(state_brief, "get_venture_state_brief", lambda _: brief)
+    calls = []
+    def choose(**kwargs):
+        calls.append(kwargs)
+        return selection
+
+    monkeypatch.setattr(llm, "json_chat", choose)
+    baseline = next_moves.compose(vid)
+    assert not calls
+    target = next(a for a in baseline["actions"] if a["action"] == "gtm.find")
+    assert target["style"] == "secondary"
+    from llm_gateway.routing import resolve_tier
+    assert resolve_tier("venture.next_step") == "flash"
+    selection = {"choice": target["label"], "why": "Interview the operators who asked to talk."}
+    result = execute._whats_next(vid)
+    assert len(calls) == 1 and calls[0]["workspace_id"] == "ws"
+    assert "No paid ads" in calls[0]["user"] and "Scripted choice" not in calls[0]["user"]
+    assert result["actions"] == [{**target, "style": "primary"}]
+    assert selection["why"] in result["body_md"] and target["label"] in result["body_md"]
+    valid = selection
+    for selection in ({**valid, "choice": "Send mail"}, {**valid, "choice": True}, {**valid, "why": ""},
+                      {**valid, "why": "I sent the emails."}, {**valid, "why": "https://example.org"}, {**valid, "payload": {"send": True}}, None):
+        assert execute._whats_next(vid)["actions"] == baseline["actions"]
+    state["paused"] = True
+    assert execute._whats_next(vid)["stage"] == "Paused"
+    assert len(calls) == 8

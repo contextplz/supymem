@@ -82,7 +82,7 @@ else
 fi
 inputs=(services/company_os/requirements.runtime.lock services/company_os/requirements.build.lock packages/desktop_runtime/requirements.local.lock services/company_os/pyproject.toml packages/*/pyproject.toml)
 signature=$(cat "${inputs[@]}" | cksum)
-if [[ ! -f .venv/.local-dependencies ]] || [[ "$(cat .venv/.local-dependencies)" != "$signature" ]]; then
+if [[ "$mode" == --web ]] && { [[ ! -f .venv/.local-dependencies ]] || [[ "$(cat .venv/.local-dependencies)" != "$signature" ]]; }; then
   printf '%s\n' 'Installing your locked Python packages (first run: 2 to 5 minutes).'
   run .venv/bin/python -m pip install --require-hashes -r services/company_os/requirements.runtime.lock
   run .venv/bin/python -m pip install --require-hashes -r services/company_os/requirements.build.lock
@@ -103,7 +103,7 @@ if [[ ! -f "$directory/node_modules/.local-dependencies" ]] || [[ "$(cat "$direc
   run "${node_command[@]}" --dir "$directory" install --frozen-lockfile --node-linker=hoisted
   printf '%s\n' "$signature" > "$directory/node_modules/.local-dependencies"
 fi
-if [[ "$mode" != --web ]]; then
+if [[ "$mode" == --desktop ]]; then
   printf '%s\n' 'Preparing your desktop payload (first run: 1 to 3 minutes; unchanged payloads are reused).'
   run node scripts/desktop/prepare_local_stack.cjs
 fi
@@ -126,10 +126,8 @@ import sys
 import time
 from pathlib import Path
 
-from coding_agents.env import load_dotenv_file
-
-
 def local_environment(root):
+    from coding_agents.env import load_dotenv_file
     from app.db.session import resolve_source_database_url
     from scripts.desktop_version import read_repo_version
 

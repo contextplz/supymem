@@ -56,7 +56,9 @@ def prepare(venture_id: str, payload: dict, *, plan_only: bool = False) -> dict:
     from app.autopilot import outreach
 
     running = not plan_only and payload.get("run") is True
-    reply = experiments.review_test_run(venture_id, {**payload, "run": True})
+    reply = experiments.review_test_run(venture_id, {**payload, "run": True, "plan_only": plan_only})
+    if plan_only and payload.get("fixed_group"):
+        return reply
     selected_id = payload.get("experiment_id") or next((action.get("payload", {}).get("experiment_id")
         for action in reply.get("actions", []) if action.get("action") == "experiment.recommendation.prepare"), None)
     row = (ledger.get(selected_id, venture_id) if selected_id else

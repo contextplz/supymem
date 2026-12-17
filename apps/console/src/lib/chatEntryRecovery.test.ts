@@ -69,7 +69,7 @@ function renderer(history: EntryHistoryItem[] = [{text: "My product", proposal: 
   };
   const context = vm.createContext({IDEA_MAX_CHARS: 200000, TOO_LONG: "too long", JSON, URLSearchParams, crypto: requestCrypto, encodeURIComponent, apiErrorCode, checkedEntryCommit, committedChatHref, committedEntryHref,
     useContext: () => "home", FounderUIContext: {}, DesktopNoticeBanner: "notice",
-    CharlieMascot: "CharlieMascot", setCharlieMascot() {}, WorkspaceSwitcher: "WorkspaceSwitcher", forgetAppRoute,
+    CharlieFace: "CharlieFace", setCharlieMascot() {}, WorkspaceSwitcher: "WorkspaceSwitcher", forgetAppRoute,
     continueSavedEntry, entryConfirmationError, entryConfirmationFailure, entryDraftKey, entryDraftResumeKey, entryError, entryOwnerKey, readEntryDraft, resumableEntry, splitEntryHistory, writeEntryDraft, clearUnsentEntryDraft, composeIdeaAnswer, savedIdeaChoiceAnswer,
     shouldSendOnKey, founderWords, guidePromptById, draftStorage: () => storage, readChatDraft, writeChatDraft, clearChatDraftIfMatches, draftAfterFailedSend,
     setTimeout: (run: () => void) => { deadlines.add(run); return run; }, clearTimeout: (run: () => void) => deadlines.delete(run),

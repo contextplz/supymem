@@ -436,7 +436,7 @@ test('company chat never follows a navigation reply in chat-first, but classic s
     const h = harness('components/chat/VentureChatLauncher.tsx', {
       '@/lib/founderUI': {FounderUIContext: {value: layout}},
       './useVentureChat': {useVentureChat: (_venture, next) => { options = next; return {messages: [], conversationItems: [], managerName: 'Charlie'}; }},
-      './ChatDock': {ChatDock: 'chat'}, './CharlieDock': {CharlieMascot: 'face'},
+      './ChatDock': {ChatDock: 'chat'}, './CharlieDock': {CharlieFace: 'face'},
     });
     h.render(h.exports.VentureChatLauncher, {ventureId: 'idea-stage', size: {}, onSizeChange() {}});
     assert.equal(options.navigateOnResponse, layout === 'classic');
@@ -629,7 +629,7 @@ test('PR iMessage stacks preserve saved messages, attachments, voice, stop and r
   for (const audience of ['Warehouse dispatch teams', 'Home vegetable gardeners']) {
     const conversation = nodes(h.render(h.exports.ChatDock, {...props, messages: props.messages.map(message => ({...message, body_md: `${message.body_md} ${audience}`}))}));
     assert.ok(conversation.some(node => node.props?.className === 'imName' && label(node) === 'Charlie'), audience);
-    assert.ok(conversation.filter(node => node.type?.name === 'ChatMessageRow').some(node => node.props.portrait?.type?.name === 'CharlieMascot'), audience);
+    assert.ok(conversation.filter(node => node.type?.name === 'ChatMessageRow').some(node => node.props.portrait?.type?.name === 'CharlieFace'), audience);
   }
   assert.ok(all.some(node => node.props?.className === 'imName' && label(node) === 'Researcher'));
   assert.ok(all.some(node => node.props?.dangerouslySetInnerHTML?.__html.includes('Your real plan')));
@@ -684,15 +684,13 @@ test('Charlie outside a venture has real choose/start/dock actions and classic s
   assert.equal(h.render(h.exports.CharlieDock, {...props, open: false}).props.className, 'dock');
 });
 
-test('production chat chrome keeps its original face while local chat uses your animated mascot across domains', () => {
+test('chat uses the same portrait across domains', () => {
   const h = harness('components/chat/CharlieDock.tsx');
   for (const domain of ['procurement teams', 'home gardeners']) for (const local of [false, true]) for (const open of [false, true]) {
     const shown = nodes(h.render(h.exports.CharlieDock, {managerName: domain, local, open, chatAvailable: false, onOpen() {}, onClose() {}}));
-    const expected = local ? h.exports.CharlieMascot : h.exports.CharlieFace;
-    const excluded = local ? h.exports.CharlieFace : h.exports.CharlieMascot;
+    const expected = h.exports.CharlieFace;
     assert.ok(expected, domain);
     assert.equal(shown.filter(node => node.type === expected).length, open ? 2 : 1, domain);
-    assert.equal(shown.some(node => node.type === excluded), false, domain);
     if (!open) assert.equal(shown[0].props.className, local ? 'dock localDock' : 'dock', domain);
   }
 });

@@ -614,7 +614,10 @@ def local_settings(request, monkeypatch, tmp_path, isolate_app_imports):
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(root))
     monkeypatch.setenv("COMPANY_OS_SECRETS_ENV", str(root / ".env"))
     from app.api.local_settings import router
+    from app.core import local_secrets
 
+    # Keep synthetic credentials out of the developer's OS keychain.
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
     app = FastAPI()
     app.include_router(router)
     return company_os_test_client(app), root, request.param
@@ -1684,3 +1687,22 @@ def test_backups_omit_wrapping_and_owner_keys_but_preserve_your_data(local_setti
         assert "data/local-key.bin" not in names
         assert "data/custom-owner.secret" not in names
         assert "data/notes.sqlite3" in names
+
+
+def test_keyless_model_needs_no_keychain(local_settings, monkeypatch):
+    from app.core import local_secrets, providers_local
+
+    monkeypatch.setattr(local_secrets, "_key", lambda *args, **kwargs: pytest.fail("No key to encrypt"))
+    providers_local.save_settings(provider="openai_compatible", base_url="http://127.0.0.1:11434/v1",
+                                  api_key="", models={"chat": "local-model"})
+    assert providers_local.load_local_config().deployment_pro == "local-model"
+    root = providers_local._root()
+    with providers_local._locked(root):
+        saved = providers_local._load(root)
+        saved["verified_probe"] = providers_local._probe_identity(
+            providers_local._effective("openai_compatible", saved))
+        providers_local._write(root, saved)
+    assert providers_local.configured_providers()["providers"]["openai_compatible"]["verified"]
+    updated = providers_local.save_settings(provider="openai_compatible", base_url="http://127.0.0.1:11434/v1",
+                                            api_key="", models={"chat": "different-model"})
+    assert not updated["providers"]["openai_compatible"]["verified"]

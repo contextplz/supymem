@@ -517,8 +517,9 @@ def test_local_splash_marks_need_no_private_artwork(domain):
     screen = ROOT / "src-tauri/splashscreen"
     for name in ("local-starting.html", "local-error.html"):
         html = (screen / name).read_text()
-        assert 'role="img" aria-label="Charlie"' in html, name
-        assert "url(" not in html and "<img" not in html, name
+        assert 'role="img" aria-label="Supymem"' in html, name
+        assert 'url("./logo.png")' in html and "https://" not in html, name
+        assert (screen / "logo.png").read_bytes() == (ROOT / "src-tauri/icons/128x128@2x.png").read_bytes()
         assert domain not in html
 
 
@@ -905,7 +906,7 @@ def test_local_release_uses_app_version_and_separate_startup_splash(domain):
     assert "if local_stack::is_local()" in lifecycle[splash - 350:splash]
     assert splash < lifecycle.index("let started = sup.start_all();")
     html = (ROOT / "src-tauri/splashscreen/local-starting.html").read_text()
-    assert 'role="img" aria-label="Charlie"' in html and 'role="status"' in html
+    assert 'role="img" aria-label="Supymem"' in html and 'role="status"' in html
     assert "prefers-reduced-motion" in html
     assert domain not in html
 

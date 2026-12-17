@@ -1054,7 +1054,7 @@ pub fn smoke(resource_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         .build().map_err(|error| stack.error(&error.to_string()))?;
     let setup = client.get(format!("{}/setup", stack.url("console"))).send()
         .map_err(|error| stack.error(&error.to_string()))?;
-    if !setup.status().is_success() || !setup.text().unwrap_or_default().contains("Checking your AI settings") {
+    if !setup.status().is_success() || !setup.text().unwrap_or_default().contains(r#"data-webview-pending="local_provider""#) {
         return Err(stack.error("Your first-run setup page did not load"));
     }
     if !stack.probe_ready(2, &client).unwrap_or(false) {

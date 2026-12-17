@@ -1246,6 +1246,7 @@ def test_zero_key_sample_journey(local_owner_app, acceptance, monkeypatch, tmp_p
                 data = response.json()
                 if path.endswith("/chat"):
                     assert data["sample"] is True and data["body_md"].startswith("Sample answer")
+                    assert "<!--employee:" not in data["body_md"]
                     self.last_chat = data
                 return data
 

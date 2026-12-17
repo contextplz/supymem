@@ -7,7 +7,8 @@ if [[ $# != 1 ]]; then
 fi
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-python3 -B - "$root" "$1" <<'PY'
+"${PUBLIC_CHECK_PYTHON:-python3}" -B - "$root" "$1" <<'PY'
+import hashlib
 import json
 import os
 from math import hypot
@@ -72,7 +73,7 @@ THIRD_PARTY_INVENTORY.md src-tauri/patches/mac-usernotifications/PATCH.md
 src-tauri/patches/mac-usernotifications/LICENSE-APACHE
 .env.example .env.local.example .dockerignore .gitignore .gitattributes .gitleaks.toml pytest.ini Makefile
 docker-compose.yml docker-compose.local.yml docker/entrypoint.sh docker/python-healthcheck.py
-.github/workflows/public-ci.yml
+.github/workflows/public-ci.yml .github/workflows/desktop-installers.yml
 docs/site/index.html docs/site/styles.css docs/site/charlie.js
 docs/site/assets/mascot-player.js
 .github/dependabot.yml
@@ -402,7 +403,25 @@ try:
         shutil.copystat(root / name, target)
     # Keep the configured paths while replacing private artwork and leaving build payloads for the build hook.
     generated = {f"src-tauri/icons/{name}": data for name, data in public_desktop_assets().items()}
+    # Keep the reviewed desktop icon set together, including the native tray template.
+    if all((root / name).is_file() for name in generated):
+        icons = {name: (root / name).read_bytes() for name in sorted(generated)}
+        if hashlib.sha256(b"".join(icons.values())).hexdigest() == "aae70e97bed6d852e8ff7f368563d73f91f60c431d94a6744622d21d12446a7e":
+            generated.update(icons)
+    generated["src-tauri/splashscreen/logo.png"] = generated["src-tauri/icons/128x128@2x.png"]
+    # Only the reviewed Apache-2.0 artwork may cross from a private tree.
     generated["apps/console/public/charlie/charlie-mark.png"] = generated["src-tauri/icons/64x64.png"]
+    for asset, digest in {
+        "charlie-mark.png": "061e2af67da482b2c1285734deb2e475837f945eaa10677eb0e808299648341c",
+        "mascot_animations.glb": "e4706d4869ee4caddc7b62a85db996bd218d4706618b735b6d082ac442a784dd",
+        "poster.png": "e41893f94e535fb714bc3b6309279615e64cec1234230f0e7451316e800a6f8f",
+    }.items():
+        name = "apps/console/public/charlie/" + asset
+        path = root / name
+        if path.is_file() and not path.is_symlink() and hashlib.sha256(data := path.read_bytes()).hexdigest() == digest:
+            generated[name] = data
+            if asset != "charlie-mark.png":
+                generated["src-tauri/splashscreen/swing/" + asset] = data
     generated["apps/console/public/supymem-logo.svg"] = (
         b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
         b'<rect x="4" y="4" width="24" height="24" rx="5" fill="#1e3b54"/></svg>\n'

@@ -2,7 +2,7 @@
 
 import { useContext, useEffect, useState } from "react";
 import { FounderUIContext } from "@/lib/founderUI";
-import { CharlieMascot } from "./CharlieDock";
+import { CharlieFace } from "./CharlieDock";
 import { ChatDock } from "./ChatDock";
 import { useVentureChat } from "./useVentureChat";
 import { useChatHistory } from "./useChatHistory";
@@ -57,7 +57,7 @@ export function VentureChatLauncher({ ventureId, subject, size, onSizeChange, on
       <div className={styles.header}>
         {home ? <>
           <div className={styles.who}>
-            <CharlieMascot small active={false} />
+            <CharlieFace small />
             <ChatTitle className={styles.titleHeading} aria-label={primary ? title : undefined}>
               <button type="button" className={styles.titleBtn} aria-label={`Open settings for ${title}`} onClick={() => window.dispatchEvent(new CustomEvent("supymem:open-settings"))}>
                 <strong>{title}</strong>

@@ -1069,8 +1069,9 @@ def test_public_source_rights_are_distinct_from_installer_payload(tmp_path, doma
     shutil.copyfile(ROOT / "docs/self-hosting/THIRD_PARTY.md", notice)
     rows = notice.read_text().splitlines()
     for item in ("GBrain algorithms", "DeepSeek Harness Python", "PMF workbook", "YC video advice",
-                 "Charlie mascot", "Brand and connection artwork"):
+                 "Brand and connection artwork"):
         assert "Excluded from the public source" in next(row for row in rows if row.startswith(f"| {item}"))
+    assert "Apache-2.0" in next(row for row in rows if row.startswith("| Charlie mascot"))
     checks = notice.read_text().split("## Release checks\n", 1)[1]
     assert "exact installer payload" in checks
     assert "Hold publication of both source and installers" not in checks

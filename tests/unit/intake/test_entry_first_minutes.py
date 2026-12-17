@@ -1611,3 +1611,24 @@ def test_picking_a_discovery_choice_never_repeats_the_question(client, opening, 
 ])
 def test_describing_the_past_or_a_gap_is_not_choosing_an_idea(client, answer):
     assert preview(client, "I have no idea yet.\nContext: " + answer)["status"] == "clarify"
+
+
+@pytest.mark.parametrize("opening,goal", [
+    ("We help independent bakeries plan tomorrow’s batch sizes from unsold stock. "
+     "We already have five paying bakeries and need to test a new price.", "price"),
+    ("We help music studios book rehearsal rooms. We have 7 paying studios and want to test a referral program.", "referral"),
+])
+def test_paid_venture_keeps_the_requested_test(tmp_path, monkeypatch, opening, goal):
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
+        assert client.post("/local/providers/sample", json={}).is_success
+        proposal = preview(client, opening)["proposal"]
+        assert proposal["route"] == "gtm", proposal
+        payload = {"proposal_id": proposal["id"], "name": "Test Venture"}
+        saved = client.post("/entry/chat/confirm", json=payload)
+        assert saved.is_success, saved.text
+        receipt = saved.json()
+        assert goal in receipt["message"].lower(), receipt["message"]
+        assert receipt["founder_stage"]["stage"] == "traction"
+        assert receipt["action"]["href"].endswith("/experiments")
+        assert client.post("/entry/chat/confirm", json=payload).json() == receipt

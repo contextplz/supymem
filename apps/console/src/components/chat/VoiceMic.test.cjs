@@ -141,7 +141,7 @@ test('live voice shortcut uses the composer toggle and respects voice availabili
   const launcher = compiled('VentureChatLauncher.tsx', {
     react: { useContext: () => 'home', useState: initial => [initial, () => {}], useRef: current => ({current}), useEffect() {} },
     'react/jsx-runtime': { jsx, jsxs: jsx }, '@/lib/founderUI': { FounderUIContext: {} },
-    './CharlieDock': { CharlieMascot: 'face' }, './ChatDock': { ChatDock: 'dock' },
+    './CharlieDock': { CharlieFace: 'face' }, './ChatDock': { ChatDock: 'dock' },
     './useVentureChat': { useVentureChat: () => ({ managerName: 'Guide', messages: [], conversationItems: [], archivedConversationItems: [] }) },
     './useChatHistory': {useChatHistory() {}},
     '@/lib/chatPrefill': {}, '@/components/primitives/ErrorNotice': { ErrorNotice: 'error' }, './VentureChatLauncher.module.css': styles,

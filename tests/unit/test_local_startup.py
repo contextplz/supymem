@@ -348,6 +348,7 @@ def test_packaged_creation_follows_the_current_chat_route(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("domain", ["warehouse.example", "hiking.example"])
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux network namespace")
 def test_packaged_sample_namespace_preserves_your_desktop_identity(domain):
     import shlex
 
@@ -617,6 +618,9 @@ def test_packaged_summary_rejects_an_incomplete_journey(tmp_path, domain, mode):
     app.chmod(0o755)
     settings = root / "model.env"
     settings.touch(mode=0o600)
+    # Only the summary parser runs here. The fake timeout below replaces the Linux VM.
+    for tool in ("unshare", "ip", "xvfb-run", "Xvfb", "xauth", "dbus-run-session", "strace"):
+        write_startup_tool(tools / tool, "exit 1")
     write_startup_tool(tools / "timeout", '''
 if [[ "$E2E_MODE" == sample ]]; then
   exec python3 "${@: -4:1}/scripts/desktop/e2e_linux.py" "${@: -3:1}" "${@: -2:1}"
@@ -657,11 +661,16 @@ def write_startup_tool(path, body):
     path.chmod(0o755)
 
 
+def isolated_launcher(path):
+    # Keep developer-installed Homebrew tools out of the simulated clean machine.
+    return (ROOT / path).read_text().replace("/opt/homebrew/", "$HOME/opt/homebrew/").replace("/usr/local/", "$HOME/usr/local/")
+
+
 @pytest.fixture(params=["warehouse.example", "hiking.example"])
 def local_launch_checkout(tmp_path, request):
     root = tmp_path / request.param
     (root / "scripts").mkdir(parents=True)
-    (root / "scripts/run_local.sh").write_text((ROOT / "scripts/run_local.sh").read_text())
+    (root / "scripts/run_local.sh").write_text(isolated_launcher("scripts/run_local.sh"))
     for name in ("services/company_os/requirements.runtime.lock", "services/company_os/requirements.build.lock",
                  "packages/desktop_runtime/requirements.local.lock", "services/company_os/pyproject.toml",
                  "packages/core/pyproject.toml", "apps/console/package.json", "apps/console/pnpm-lock.yaml"):
@@ -874,14 +883,14 @@ def test_local_launcher_selects_a_verified_node_candidate(local_launch_checkout,
 def start_checkout(tmp_path, domain, platform="Linux", node_version="22.23.4"):
     root = tmp_path / domain
     root.mkdir()
-    (root / "start").write_text((ROOT / "start").read_text())
+    (root / "start").write_text(isolated_launcher("start"))
     (root / "src-tauri").mkdir()
     (root / "src-tauri/Cargo.lock").write_text((ROOT / "src-tauri/Cargo.lock").read_text())
     tools = root / "tools"
     tools.mkdir()
     for name in ("bash", "sh", "dirname", "awk", "mkdir", "sleep", "cat", "chmod", "mktemp", "rm", "tar", "mv", "ln",
                  "cksum", "date", "ps", "gzip"):
-        (tools / name).symlink_to(Path("/usr/bin") / name)
+        (tools / name).symlink_to(shutil.which(name))
     commands = {
         "uname": f'if [[ "$1" == -m ]]; then echo arm64; else echo {platform}; fi',
         "python3": "exit 0",
@@ -995,7 +1004,7 @@ else echo tauri-cli 2.0.0; fi
 def test_start_installs_missing_tools_for_each_supported_platform(tmp_path, domain, platform, manager):
     root, tools, environment = start_checkout(tmp_path, domain, platform)
     environment["TOOLS"] = str(tools)
-    (tools / "cp").symlink_to("/usr/bin/cp")
+    (tools / "cp").symlink_to(shutil.which("cp"))
     (tools / "touch").symlink_to("/usr/bin/touch")
     for name in ("python3", "node", "pnpm", "cargo", "rustc", "rustup", "pkg-config"):
         (tools / name).rename(tools / f"{name}.saved")
@@ -1222,7 +1231,7 @@ def test_start_checks_prerequisites_without_installing(tmp_path, domain, platfor
     root = tmp_path / domain
     root.mkdir()
     script = root / "start"
-    script.write_text((ROOT / "start").read_text())
+    script.write_text(isolated_launcher("start"))
     (root / "src-tauri").mkdir()
     (root / "src-tauri/Cargo.lock").write_text((ROOT / "src-tauri/Cargo.lock").read_text())
     tools = root / "tools"
@@ -1231,7 +1240,7 @@ def test_start_checks_prerequisites_without_installing(tmp_path, domain, platfor
     commands = {"uname": f'if [[ "$1" == -m ]]; then echo x86_64; else echo {platform}; fi',
                 "dirname": '/usr/bin/dirname "$@"', "awk": '/usr/bin/awk "$@"', "apt-get": "exit 0"}
     for name in ("bash", "sh", "cat", "cksum", "date", "ln", "mkdir", "mv", "ps", "tar", "gzip"):
-        (tools / name).symlink_to(Path("/usr/bin") / name)
+        (tools / name).symlink_to(shutil.which(name))
     if platform == "MINGW64_NT":
         (root / "start.ps1").write_text((ROOT / "start.ps1").read_text())
         commands["powershell.exe"] = 'printf "%s\\n" "Your prerequisites are ready."' if state == "ready" else 'printf "%s\\n" "Install Python 3.12 and Node 22, then rerun .\\start.ps1 --check."; exit 1'
@@ -1250,7 +1259,7 @@ def test_start_checks_prerequisites_without_installing(tmp_path, domain, platfor
         tool.write_text(f'#!/bin/bash\nprintf "%s\\n" "{name} $*" >> "$CHECK_TRACE"\n{body}\n')
         tool.chmod(0o755)
     result = subprocess.run(["/bin/bash", str(script), "--check"], cwd=root,
-                            env={"PATH": str(tools), "CHECK_TRACE": str(trace)}, capture_output=True, text=True)
+                            env={"HOME": str(root), "PATH": str(tools), "CHECK_TRACE": str(trace)}, capture_output=True, text=True)
     output = result.stdout + result.stderr
     assert "install --frozen-lockfile" not in trace.read_text()
     assert not (root / ".venv").exists()
@@ -1351,7 +1360,7 @@ def test_local_dependency_install_is_locked_idempotent_and_refreshes_changed_loc
     trace = root / "installs"
     environment = {"PATH": f"{tools}:/usr/bin:/bin", "SUPYMEM_PYTHON": str(python), "INSTALL_TRACE": str(trace)}
     for _run in range(2):
-        result = subprocess.run(["/bin/bash", str(script), "--desktop"], cwd=root, env=environment,
+        result = subprocess.run(["/bin/bash", str(script), "--web"], cwd=root, env=environment,
                                 capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
     installed = trace.read_text()
@@ -1359,17 +1368,36 @@ def test_local_dependency_install_is_locked_idempotent_and_refreshes_changed_loc
     assert installed.count("--require-hashes") == 3
     assert installed.count("--frozen-lockfile --node-linker=hoisted") == 1
     (root / "services/company_os/requirements.runtime.lock").write_text(domain + " changed")
-    result = subprocess.run(["/bin/bash", str(script), "--desktop"], cwd=root, env=environment,
+    result = subprocess.run(["/bin/bash", str(script), "--web"], cwd=root, env=environment,
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert trace.read_text().count("-m pip install") == 8
     assert trace.read_text().count("--frozen-lockfile --node-linker=hoisted") == 1
     (root / "apps/console/pnpm-lock.yaml").write_text(domain + " changed")
-    result = subprocess.run(["/bin/bash", str(script), "--desktop"], cwd=root, env=environment,
+    result = subprocess.run(["/bin/bash", str(script), "--web"], cwd=root, env=environment,
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert trace.read_text().count("-m pip install") == 8
     assert trace.read_text().count("--frozen-lockfile --node-linker=hoisted") == 2
+
+
+@pytest.mark.parametrize("mode", ["--desktop", "--build"])
+def test_desktop_uses_only_bundled_python_dependencies(local_launch_checkout, mode):
+    root, tools, environment = local_launch_checkout
+    write_startup_tool(tools / "node", 'echo v22.23.4')
+    subprocess.run(["/bin/bash", str(root / "scripts/run_local.sh"), mode], env=environment, check=True)
+    trace = (root / "trace").read_text().splitlines()
+    assert "continued" in trace and "pip" not in trace
+
+
+def test_local_installs_agree_on_shared_versions():
+    def pins(path):
+        return dict(re.findall(r"^([\w.-]+)==([^ ;\n]+)", (ROOT / path).read_text(), re.M))
+
+    runtime = pins("services/company_os/requirements.runtime.lock")
+    desktop = pins("packages/desktop_runtime/requirements.local.lock")
+    assert runtime and desktop
+    assert not {name for name in runtime.keys() & desktop.keys() if runtime[name] != desktop[name]}
 
 
 @pytest.mark.parametrize("domain", ["manufacturing.example", "camping.example"])
@@ -1391,6 +1419,7 @@ def test_local_setup_forwards_supported_provider_fields_and_never_checks_updates
 
 
 @pytest.mark.parametrize("domain", ["manufacturing.example", "camping.example"])
+@pytest.mark.hosted
 def test_hosted_setup_keeps_provider_environment_and_native_update_help(domain):
     config = yaml.safe_load((ROOT / "docker-compose.companyos.yml").read_text())
     settings = {"SUPYMEM_LLM_PROVIDER", "OPENAI_API_KEY", "OPENAI_BASE_URL", "AZURE_OPENAI_API_KEY",
@@ -2017,7 +2046,7 @@ def test_windows_owned_cleanup_never_signals_a_reused_or_unrelated_process(monke
     reused = Mock(pid=987655)
     reused.create_time.return_value = tracker.started_at + 1
     tracker.observed = {(child.pid, tracker.started_at): child, (reused.pid, tracker.started_at): reused}
-    tracker.workspaces.add(Path("/tmp") / domain)
+    tracker.workspaces.add((Path("/tmp") / domain).resolve())
     unrelated = Mock(pid=987656)
     unrelated.create_time.return_value = tracker.started_at
     unrelated.cwd.return_value = str(Path("/tmp") / domain)
@@ -2381,12 +2410,15 @@ def test_maintenance_command_keeps_its_cwd_outside_replaceable_data(tmp_path):
     source = (ROOT / "src-tauri/src/local_stack.rs").read_text()
     function = source.split("    fn command(&self", 1)[1].split("    fn credentials(&self", 1)[0]
     function = function.replace('env!("SUPYMEM_DESKTOP_VERSION")', '"fixture"')
+    roles = "const ROLES" + source.split("const ROLES", 1)[1].split("\n];", 1)[0] + "\n];"
+    openssl = "fn set_openssl_conf" + source.split("fn set_openssl_conf", 1)[1].split("\n}", 1)[0] + "\n}"
     run_startup_rust_test(tmp_path, '''
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 const HOST: &str = "127.0.0.1";
+''' + roles + '\n' + openssl + '''
 struct LocalStack { data_dir: PathBuf, resource_dir: PathBuf, ports: [u16; 4], instance: String,
-    bridge_token: String, native_bridge_token: String }
+    bridge_token: String, native_bridge_token: String, readiness_keys: [String; ROLES.len()] }
 impl LocalStack {
     fn runtime_target() -> &'static str { "test-runtime" }
     fn url(&self, _: &str) -> String { "http://127.0.0.1:3300".into() }
@@ -2398,7 +2430,8 @@ fn stable_working_directory() {
         let parent = std::env::temp_dir().join(format!("your app {domain} ü"));
         let stack = LocalStack { data_dir: parent.join("data"), resource_dir: parent.join("resources"),
             ports: [3300, 3301, 3100, 3500], instance: "fixture".into(),
-            bridge_token: "bridge-fixture".into(), native_bridge_token: "native-fixture".into() };
+            bridge_token: "bridge-fixture".into(), native_bridge_token: "native-fixture".into(),
+            readiness_keys: std::array::from_fn(|_| "readiness-fixture".into()) };
         for role in ["core", "worker", "console", "bridge"] {
             let command = stack.command(role, 3300);
             assert_eq!(command.get_current_dir(), Some(parent.as_path()));
@@ -2451,8 +2484,9 @@ fn missing_modules() {
 def test_windows_ide_uses_the_installed_executable_without_a_shell(tmp_path, monkeypatch):
     source = (ROOT / "src-tauri/src/ide.rs").read_text()
     functions = source.split("fn editor_launch_command", 1)[1].split("\npub fn read_venture_landing", 1)[0]
+    functions = functions.replace('target_os = "macos"', 'any()')
     installed = tmp_path / "Your programs ü/Programs/cursor/Cursor.exe"
-    write_startup_tool(installed, '[[ ! -v SUPYMEM_EDITOR_TEST_MARKER ]] && printf "%s\\n" "$@"')
+    write_startup_tool(installed, '[[ -z "${SUPYMEM_EDITOR_TEST_MARKER+x}" ]] && printf "%s\\n" "$@"')
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Your programs ü"))
     monkeypatch.setenv("SUPYMEM_EDITOR_TEST_MARKER", "synthetic")
     run_startup_rust_test(tmp_path, "use std::path::{Path, PathBuf};\nuse std::process::Command;\nfn editor_launch_command" + functions + '''

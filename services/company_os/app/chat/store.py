@@ -666,7 +666,7 @@ def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample:
     from app.core.local_mode import is_sample_workspace
     if r.role == "assistant" and (sample if sample is not None else is_sample_workspace(r.workspace_id)):
         label = "Sample answer, not market evidence.\n\n"
-        reply.update(sample=True, body_md=label + reply["body_md"], content=label + reply["content"],
+        reply.update(sample=True, body_md=label + prose, content=label + prose,
             parts=[{"type": "text", "text": label.strip()}, *reply["parts"]])
     if r.role == "assistant":
         from app.chat.navigation_map import in_chat_reply

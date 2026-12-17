@@ -315,7 +315,7 @@ test("shipped launcher takes New chat and saved selection from the sidebar witho
     useContext: (context: {value: string}) => context.value, FounderUIContext: {value: "home"},
     CustomEvent: class { type: string; detail: unknown; constructor(type: string, init?: {detail?: unknown}) { this.type = type; this.detail = init?.detail; } },
     window: {addEventListener: (name: string, listener: (event: any) => void) => listeners.set(name, listener), removeEventListener() {}, dispatchEvent: (event: any) => published.push(event)},
-    CharlieMascot: "mascot", ChatDock: "dock", ErrorNotice: "error", React: {createElement: (type: unknown, props: any, ...children: unknown[]) => {
+    CharlieFace: "mascot", ChatDock: "dock", ErrorNotice: "error", React: {createElement: (type: unknown, props: any, ...children: unknown[]) => {
       const element = {type, props: props || {}, children}; elements.push(element); return element;
     }}});
   vm.runInContext(ts.transpileModule(`${historyHook}\n${body}\nglobalThis.launcher=VentureChatLauncher;`, {compilerOptions: {target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React}}).outputText, context);

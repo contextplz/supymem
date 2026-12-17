@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
-import { CharlieMascot } from "@/components/chat/CharlieDock";
+import { CharlieFace } from "@/components/chat/CharlieDock";
 import { CharlieIntroWelcome } from "@/components/desktop/CharlieIntro";
 import { installedModelsMessage, localProviders, providerConfigured, providerInstructions, providerModels, saveProvider, testProvider, trySampleMode, type LocalProvider } from "./localProviders";
 import { LocalSettings } from "../settings/local/LocalSettings";
@@ -272,7 +272,7 @@ export function LocalSetup({ error: initialError = "", onConfigured }: { error?:
 
   return (
     <main style={{ maxWidth: 560, margin: "48px auto", padding: 24, colorScheme: "light", background: "#fff", color: "#111827", borderRadius: 16 }}>
-      <CharlieMascot />
+      <CharlieFace />
       {guide && <><p role="status">{verified ? "Connection test passed" : "Needs a connection test"}</p><p>{guide.description}</p><p>Unlocks: {guide.unlocks.join(", ")}</p><p>{guide.data_sent}</p>
         {selected.keyRequired && <a href={guide.provider_urls?.[selected.id] || guide.url} target="_blank" rel="noopener noreferrer">{guide.help_text}</a>}</>}
       <p>Charlie, your AI co-founder</p>

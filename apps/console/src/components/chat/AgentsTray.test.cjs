@@ -996,7 +996,7 @@ test('both ventures have no edit or video header buttons, while settings and com
   for (const [venture, audience, instruction] of domains) {
     const h = harness({'./useVentureChat': {useVentureChat: () => ({managerName: 'Guide', historyReady: true,
       messages: [{id: venture, role: 'assistant', body_md: instruction}], conversationItems: [], archivedConversationItems: []})},
-      './useChatHistory': {useChatHistory() {}}, './CharlieDock': {CharlieMascot: 'face'}, './ChatDock': {ChatDock: 'dock'},
+      './useChatHistory': {useChatHistory() {}}, './CharlieDock': {CharlieFace: 'face'}, './ChatDock': {ChatDock: 'dock'},
       '@/lib/founderUI': {FounderUIContext: {}}, '@/lib/chatPrefill': {PREFILL_ACTION: 'prefill'}});
     const rendered = nodes(h.render(h.load('VentureChatLauncher.tsx').VentureChatLauncher, {ventureId: venture, size: {}, onSizeChange() {}}));
     assert.equal(rendered.some(node => ['New chat', 'Talk to Charlie live'].includes(node.props?.['aria-label'])), false);

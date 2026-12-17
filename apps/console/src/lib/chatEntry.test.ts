@@ -36,6 +36,8 @@ function receipt(kind: EntryCommit["action"]["kind"], href: string): EntryCommit
 
 test("a committed proposal opens its real venture action with chat visible", () => {
   assert.equal(committedEntryHref(receipt("gtm_review", "/gtm?venture=ven_123")), "/gtm?venture=ven_123&chat=1");
+  assert.equal(committedEntryHref(receipt("gtm_review", "/v/ven_123/experiments")), "/v/ven_123/experiments?chat=1");
+  assert.throws(() => committedEntryHref(receipt("gtm_review", "/v/other/experiments")));
   assert.equal(committedEntryHref(receipt("build_review", "/v/ven_123/idea")), "/v/ven_123/idea?chat=1");
   assert.equal(committedEntryHref(receipt("idea", "/v/ven_123/idea")), "/v/ven_123/idea?chat=1");
 });

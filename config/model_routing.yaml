@@ -23,6 +23,9 @@ routes:
   gbrain.think: flash
   venture.chat.assistant: flash
   venture.chat.route: flash
+  venture.next_step: flash
+  startup.priorities: flash
+  browse.web.summary: pro
   # ---- FLASH ----
   intake.classify: flash
   intake.suggest_name: flash

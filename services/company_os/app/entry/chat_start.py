@@ -153,6 +153,18 @@ def _entry_customer_search(text: str, target: str | None) -> str:
     return ""
 
 
+def _test_goal(text: str, intake: dict | None) -> str:
+    """Keep an explicitly requested product test ahead of generic acquisition advice."""
+    if not intake or not intake["extracted"].get("has_customers"):
+        return ""
+    from app.chat.llm_router import _command_evidence, _prohibited_act
+    if _prohibited_act("experiment_start", text):
+        return ""
+    match = re.search(r"\b(?:i|we|and|now)\s+(?:need|want|plan)\s+to\s+test\s+"
+                      r"([\w'’%-]+(?: +[\w'’%-]+){0,12})(?=[.!;\n]|$)", _command_evidence(text), re.I)
+    return match[1] if match else ""
+
+
 def _gtm_request(text: str) -> bool:
     from app.chat.intent import find_customers_request
     from app.chat.llm_router import _command_evidence
@@ -729,6 +741,9 @@ def preview(*, text: str, actor_id: str, target_venture_id: str | None = None,
         if intake:
             intake = {**intake, "path": "gtm", "confidence": max(0.9, intake["confidence"]),
                       "founder_line": "Let's find your next customers.", "button_label": "Get customers", "choices": []}
+    if is_local() and route == "gtm" and not requested_search and not target_venture_id and (goal := _test_goal(body, intake)):
+        message = f"Let’s plan how to test {goal}."
+        intake = {**intake, "founder_line": message, "button_label": "Plan the test"}
     accepted_answers = {}
     onboarding = (_onboarding_progress(intake, body, original_source or "", accepted_answers=accepted_answers) if intake and not target_venture_id
                   and not protected_ambiguity and not protected_product_question else {})
@@ -1428,7 +1443,8 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
             intake["path"] in {"research", "repo_build"} or route == "gtm" or
             get_stage(venture_id)["stage"] in {"building", "page_live", "outreach", "traction"}))
         requested_search = _entry_customer_search(body, target) if is_local() and route == "gtm" else ""
-        goal_entry = bool(route == "gtm" and (requested_search or _gtm_request(original)))
+        test_goal = (_test_goal(body, intake) if is_local() and route == "gtm" and created_new and not requested_search else "")
+        goal_entry = bool(route == "gtm" and (test_goal or requested_search or _gtm_request(original)))
         from app.ventures.startup_review import enabled
         with factory() as session:
             if route == "startup" and enabled(session, venture_id):
@@ -1471,7 +1487,14 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
             reply += " " + site_block
         reply_kind = "entry_pending" if route in {"startup", "personal_build"} else "text"
         citations = None
-        if route == "gtm" and (not created_new or goal_entry):
+        if test_goal:
+            from app.chat.experiments import _link
+            question = ("What do customers pay now, and what price do you want to compare it with?"
+                        if re.search(r"\bpric(?:e|es|ing)\b", test_goal, re.I) else
+                        "What would customers do differently if it worked?")
+            reply = f"You already have customers. Let’s test {test_goal}. {question}"
+            actions = [_link(venture_id)]
+        elif route == "gtm" and (not created_new or goal_entry):
             from app.chat import customers
             from app.chat.execute import start_requested_work
             from app.chat.intent import find_customers_request, icp_question
@@ -1494,6 +1517,8 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
                 actions = [*actions, {"label": "Optional: pressure-test your idea", "action": "idea.pressure_test.prepare", "style": "secondary"}]
         href = {"gtm": f"/gtm?venture={venture_id}",
                 "personal_build": f"/v/{venture_id}/idea", "startup": f"/v/{venture_id}/idea"}[route]
+        if test_goal:
+            href = actions[0]["href"]
         for index, message in enumerate(re.split(r"\n(?:Offer|Audience|Clarification|Context):[ \t]*", body, flags=re.I)):
             append_message(venture_id, role="user", body_md=re.sub(r"^Skip this question$", SKIP_CHOICE_WORDS, message, flags=re.M),
                            idempotency_key=f"entry:{proposal_id}:user" + (f":{index}" if index else ""))

@@ -175,13 +175,11 @@ test('the real mascot listens, speaks and falls back safely for business and con
     }
   }
   const dock = readFileSync(__dirname + '/ChatDock.tsx', 'utf8');
-  assert.doesNotMatch(dock, /charlie-mark\.png|CharlieFace/);
-  assert.match(dock, /<CharlieMascot active=\{visible\}/);
+  assert.match(dock, /<CharlieFace /);
   assert.match(dock, /setCharlieMascot\(streaming\?\.text/);
   const component = readFileSync(__dirname + '/CharlieDock.tsx', 'utf8');
-  assert.match(component, /export function CharlieMascot/);
-  assert.match(component, /src="\/charlie\/poster\.png"/);
-  assert.match(component, /local \? <CharlieMascot \/> : <CharlieFace \/>/);
+  assert.match(component, /src="\/charlie\/charlie-mark\.png"/);
+  assert.doesNotMatch(component, /mountMascot|<canvas/);
   const posterPath = __dirname + '/../../../public/charlie/poster.png';
   const modelPath = __dirname + '/../../../public/charlie/mascot_animations.glb';
   assert.equal(existsSync(posterPath), existsSync(modelPath));

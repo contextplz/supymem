@@ -31,7 +31,7 @@ import { chatRouteAction, inChatActions, isChatNavigationAction } from "@/lib/ch
 import { isMacReviewHref } from "@/lib/usageControl";
 import { desktopInvokeOrThrow, isDesktopShell } from "@/lib/desktop";
 import { EmployeePortrait, parseEmployeeStamp } from "@/components/office/avatars";
-import { CharlieMascot } from "./CharlieDock";
+import { CharlieFace } from "./CharlieDock";
 import { setCharlieMascot } from "@/lib/charlieMascot";
 import { useOfficeOptional } from "@/components/office/OfficeProvider";
 import {
@@ -762,7 +762,7 @@ export function ChatDock({
         )}
         {messages.length === 0 && !streaming && !sending && historyReady && (
           <div className={styles.empty}>
-            <CharlieMascot active={visible} />
+            <CharlieFace />
             <p>Your conversation with Charlie starts here. Ask for help with your idea or finding potential customers.</p>
             {ventureId ? <><button type="button" className="primary sm" disabled={blocked} onClick={() => onAction ? void onAction("chat.reply", { text: "Find my first customers" }) : void composer.submit("Find my first customers")}>Find my first customers</button><p><ChatAnchor href={`/v/${encodeURIComponent(ventureId)}/guide`}>How to use Supymem</ChatAnchor></p></> : <ChatAnchor href="/new">Share your idea</ChatAnchor>}
           </div>
@@ -1090,11 +1090,11 @@ export function ChatDock({
           );
           return (
             homePanel ? <ChatMessageRow key={m.id} own={own} data-message-id={m.id} data-active-question={m.id === activeQuestion?.id || undefined} data-latest-message={m.id === messages.at(-1)?.id || undefined}
-              portrait={charlie ? <CharlieMascot className={styles.imAvatar} active={visible && !streaming && m === visibleMessages.findLast(message => message.role === "assistant")} /> : <EmployeePortrait seed={portraitSeed} size={54} className={styles.imAvatar} />}>
+              portrait={charlie ? <CharlieFace className={styles.imAvatar} /> : <EmployeePortrait seed={portraitSeed} size={54} className={styles.imAvatar} />}>
               {!own && <div className={styles.imName}>{name}</div>}{messageBody}
             </ChatMessageRow> :
             <div key={m.id} data-message-id={m.id} data-active-question={m.id === activeQuestion?.id || undefined} data-latest-message={m.id === messages.at(-1)?.id || undefined} className={cx(styles.msg, styles.msgRow, own && styles.msgOwn)}>
-              {!own && (charlie ? <CharlieMascot small active={visible && !streaming && m === visibleMessages.findLast(message => message.role === "assistant")} /> : <EmployeePortrait seed={portraitSeed} size={36} />)}
+              {!own && (charlie ? <CharlieFace small /> : <EmployeePortrait seed={portraitSeed} size={36} />)}
               {messageBody}
             </div>
           );
@@ -1102,7 +1102,7 @@ export function ChatDock({
         {sending && !streaming && <ChatWorking waitingLonger={waitingLonger} />}
         {streaming && (
           <div className={cx(styles.msg, styles.msgRow)} aria-live="off" aria-label={`${streaming.speaker || "Charlie"} is thinking`}>
-            {/^charlie$/i.test(streaming.speaker || "Charlie") ? <CharlieMascot small={!homePanel} active={visible} className={homePanel ? styles.imAvatar : undefined} /> : <EmployeePortrait seed={streaming.speaker || "Charlie"} size={homePanel ? 54 : 36} className={homePanel ? styles.imAvatar : undefined} />}
+            {/^charlie$/i.test(streaming.speaker || "Charlie") ? <CharlieFace small={!homePanel} className={homePanel ? styles.imAvatar : undefined} /> : <EmployeePortrait seed={streaming.speaker || "Charlie"} size={homePanel ? 54 : 36} className={homePanel ? styles.imAvatar : undefined} />}
             <div className={cx(styles.msgBody, homePanel && styles.imStack)}>
               {homePanel && <div className={styles.imName}>{streaming.speaker || managerName || "Charlie"}</div>}
               <div className={styles.msgMeta}>
