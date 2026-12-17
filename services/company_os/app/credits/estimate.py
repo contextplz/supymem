@@ -206,6 +206,8 @@ def count_prompt_tokens(messages: list[dict[str, Any]]) -> int:
                 if isinstance(part, str):
                     chars += len(part)
                 elif isinstance(part, dict):
+                    if part.get("type") == "image_url":
+                        chars += 8192  # Reserve space for vision input before the usage receipt arrives.
                     text = part.get("text")
                     if isinstance(text, str):
                         chars += len(text)
