@@ -1315,7 +1315,11 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
         draft = json.loads(messages[1]["content"])["draft"]
         assert draft.startswith("Pilot cases.") and draft.endswith("Check all twelve outcomes.")
         assert "Case six failed." in draft and len(draft) <= 16000
-        assert options["response_schema"] == founder_review.Review.model_json_schema()
+        fields = options["response_schema"]["properties"]
+        for field in ("next_step", "why", "draft"):
+            assert "maxLength" not in fields[field]
+        assert "one short sentence" in fields["next_step"]["description"].lower()
+        assert founder_review.Review.model_json_schema()["properties"]["next_step"]["maxLength"] == 240
         assert options["purpose"] == "task.draft"
         assert options["max_tokens"] == 3072
         assert "before suggesting outreach" in messages[0]["content"]
