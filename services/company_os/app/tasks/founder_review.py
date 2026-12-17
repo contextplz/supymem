@@ -84,9 +84,9 @@ def _cited_draft(session, task):
         .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
     if not row:
         return ""
-    # Keep the conclusion and proposed test even when the examples are long.
-    excerpt = row if len(row) <= 4000 else row[:1950] + "\n…\n" + row[-2000:]
-    return _quoted(excerpt, 4000)
+    # Keep a whole chat response for the review, including examples in the middle.
+    excerpt = row if len(row) <= 16000 else row[:7900] + "\n[excerpt omitted]\n" + row[-8000:]
+    return _quoted(excerpt, 16000)
 
 
 def evidence(session, task):
@@ -112,7 +112,7 @@ def evidence(session, task):
     if not facts:
         return {}
     if draft := _cited_draft(session, task):
-        facts["cited_draft"] = draft
+        facts["draft"] = draft
     latest = _latest_test(session, wid, vid, (idea.current_revision_id if idea else None) or "")
     if latest:
         facts["experiment"] = latest
@@ -136,7 +136,7 @@ class Review(BaseModel):
     source: str = Field(min_length=1, max_length=40)
     why: str = Field(min_length=1, max_length=360)
     next_step: str = Field(min_length=1, max_length=240)
-    draft: str = Field(min_length=1, max_length=1600)
+    draft: str = Field(min_length=1, max_length=6000)
 
 
 def render(review):
@@ -172,15 +172,15 @@ async def prepare(factory, step_id):
                 "and explain the decision using a specific fact. Responses are app-recorded totals, never founder "
                 "self-reports. Missing data is unknown. Never infer zero activity or lack of demand from silence. "
                 "If the founder specified a private test, work through it in the draft before suggesting outreach. "
-                "A cited_draft is prior AI work in this chat, not customer evidence. Advance its proposed test. "
-                "Use the stated cases and decision criteria. Label simulations and identify what needs verification. "
+                "The saved draft is prior AI work in this chat, not customer evidence. Carry out its proposed private test using the actual inputs. "
+                "Use the stated cases and decision criteria. Give one compact result per case and finish every example. Label simulations and identify what needs verification. "
                 "Otherwise prepare a usable private draft. Start directly with the work, without a title, heading "
                 "or 'Private draft' label. Build on the last concluded experiment instead of repeating it. "
                 "Keep its actual decision rule, including revenue versus headcount. Label founder reports as reported. "
                 "Treat unverified results as questions to check. Only verified payment receipts establish venture revenue. Never "
                 "attribute it to an experiment. No links, invented facts or claims of actions taken."},
             {"role": "user", "content": json.dumps(facts)}],
-            purpose="task.draft", workspace_id=wid, venture_id=vid, tier="pro", max_tokens=2048,
+            purpose="task.draft", workspace_id=wid, venture_id=vid, tier="pro", max_tokens=3072,
             request_id="founder-review:" + rid, response_schema=Review.model_json_schema())
     if len(result.choices) != 1 or result.choices[0].finish_reason != "stop":
         raise ValueError("founder_review_incomplete")
