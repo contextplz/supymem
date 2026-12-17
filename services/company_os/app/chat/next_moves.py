@@ -997,8 +997,16 @@ def _saved_recommendation(row: ChatMessage) -> tuple[str | None, str, list] | No
     return None
 
 
-def _has_sources(metadata):
-    return any(isinstance(item, dict) and (item.get("href") or item.get("url")) for item in metadata)
+def _standalone_work(row, metadata):
+    from app.org.characters import parse_speaker
+
+    if row.kind in {"reminder", "experiment_blocked"}:
+        return True
+    if any(isinstance(item, dict) and (item.get("href") or item.get("url")) for item in metadata):
+        return True
+    # Scheduled results are stored as ordinary text with a task link.
+    prose = parse_speaker(row.body_md)[1]
+    return prose.startswith(("Your routine is saved:", "Your routine:"))
 
 
 def _idle_history(session, scope):
@@ -1009,7 +1017,6 @@ def _idle_history(session, scope):
     from app.chat.requests import STALE_TURN_SECONDS
     from app.chat.store import _partition, _request_message
     from app.db.supymem_models import FounderRequest
-    from app.org.characters import parse_speaker
     from app.ventures.run_status import ACTIVE, WORK
     from core.clock import utcnow
 
@@ -1019,10 +1026,7 @@ def _idle_history(session, scope):
     if last is None or last.kind in STATUS_KINDS - {"status", "idea_recovery"} or _saved_recommendation(last):
         return None
     # An idle chat read must leave a finished answer or schedule receipt as the last word.
-    if last.kind == "reminder" or _has_sources(json.loads(last.citations_json or "[]")):
-        return None
-    prose = parse_speaker(last.body_md)[1]
-    if prose.startswith("Your routine is saved:") or "\n\nYour next step: " in prose:
+    if _standalone_work(last, json.loads(last.citations_json or "[]")) or "\n\nYour next step: " in last.body_md:
         return None
     actions = json.loads(last.actions_json or "[]")
     if last.body_md.rstrip().endswith("?") or any(_question_action(action) or action.get("confirmation") for action in actions):
@@ -1125,7 +1129,7 @@ def attach(venture_id: str, row: ChatMessage, *, session=None, scope=None, reque
             return False
         asks_for_next_step = bool(_CAPABILITY_REQUEST.search(request))
         local = is_local()
-        if local and not asks_for_next_step and (not actions or _has_sources(metadata)):
+        if local and not asks_for_next_step and (not actions or _standalone_work(row, metadata)):
             return False
         card = compose(venture_id)
         actions = intake_actions(card, actions)

@@ -704,3 +704,44 @@ def test_pricing_uses_the_products_own_offer_not_calculator_costs_or_demo_hostin
     page = "Current monthly waste cost$936\nLabor cost: $40/month\nThe Pro plan costs $49/month."
     result = autonomous._price(icp, hit, page, {}, utcnow(), {})
     assert [point["price"] for point in result["price_points"]] == ["$49"]
+
+
+def test_compound_fees_and_review_sites_cannot_supply_a_standalone_price():
+    from tests.company_os_harness import load_company_os_app
+    load_company_os_app()
+    from app.experiments import autonomous
+    from app.research.pricing import pricing_point
+    from core.clock import utcnow
+
+    url = "https://supplier.example/"
+    assert pricing_point("$89/yr subscription + ~$1.79 per bag (US)", "Pickup", url) is None
+    icp = {"problem": "bakery production planning", "competitors": []}
+    review = {"title": "Bakery production planning review 2026", "url": url}
+    assert autonomous._price(icp, review, "Subscription $89 per year.", {}, utcnow(), {}) is None
+    seller = {**review, "title": "Bakery production planning"}
+    result = autonomous._price(icp, seller, "Subscription $89 per year. Includes 20 exports per bag.", {}, utcnow(), {})
+    assert result["price_point"]["billing_unit"] == "not stated"
+    free = autonomous._price(icp, {**seller, "url": url + "other"}, "Start with a free plan.", {}, utcnow(), {})
+    spec = {**autonomous.RECIPES["pricing"], "id": "scan", "scan": "pricing", "icp": icp}
+    report = autonomous._scan_result(spec, [{"sources": [result, free], "retrieved_sources": 2}], 0, 0)
+    assert report["measured"]["priced_products"] == 1
+    assert report["outcome"] == "inconclusive"
+    reply = autonomous.result_reply({**spec, "result": report})
+    assert all(action.get("action") != "experiment.page.prepare" for action in reply["actions"])
+
+
+def test_local_scan_explains_search_limits_without_recommending_an_unrelated_action(research_snapshot):
+    from app.experiments import autonomous
+    from app.research.local_providers import SearchEngineLimited, SEARCH_LIMITED
+
+    if not autonomous.is_local():
+        pytest.skip("Built-in search belongs to desktop workspaces.")
+
+    async def search(query, **kwargs):
+        raise SearchEngineLimited("provider exception details")
+
+    provider = SimpleNamespace(name="duckduckgo", search_micro=0, scrape_micro=0, search=search)
+    spec = next(item for item in autonomous.select_runnable(research_snapshot, provider) if item["scan"] == "pricing")
+    assert asyncio.run(autonomous._scan(spec, provider))["error"] == SEARCH_LIMITED
+    line = autonomous._outcome_line(spec, {"priced_products": 0, "events": 0})
+    assert "what each seller charges" in line and "these people" not in line

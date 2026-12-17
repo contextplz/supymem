@@ -337,6 +337,8 @@ def _outcome_line(spec, measured, *, verdict=None):
         summary += f" {measurement} {label}: {value:g}." if type(value) in (int, float) and math.isfinite(value) else f" Your {label} is not measurable yet."
     if type(value) in (int, float) and math.isfinite(value) and (metric.endswith("_share") or metric.endswith("_rate")):
         summary += f" That is {value * 100:g}% of your sample."
+    if spec.get("scan") == "pricing" and verdict == "inconclusive":
+        return summary + " Next: Check what each seller charges, how often and what the price includes before choosing a test price."
     if spec.get("scan") in RECIPES:
         step = ("Ask a few of these people directly. Say \"find customers\" and I will find them for you."
                 if not measured.get("events") else "Check your strongest finding with a few people in your audience.")
@@ -365,7 +367,7 @@ def _pricing_queries(icp):
     category = icp.get("offer_terms") or _hypothesis_slots(icp)["task"]
     return [f'"{name}" pricing plans' for name in names] if names else [
         f'{category} software pricing plans',
-        f'{category} app subscription pricing',
+        f'{icp.get("who") or category} software inurl:pricing',
         f'{icp.get("who") or category} software "per month" pricing',
     ]
 
@@ -905,7 +907,8 @@ def result_reply(spec):
     reply["actions"].extend((spec["result"].get("traffic") or {}).get("actions", []))
     if spec.get("scan") == "pricing":
         from app.experiments.page_tests import price_variants
-        if variants := price_variants(spec["result"]["sources"]):
+        variants = price_variants(spec["result"]["sources"])
+        if len({item["price"] for item in variants}) >= 2:
             reply["body_md"] += " I can run a fake-door pricing experiment for you with these public price anchors. You review the proposed prices before anything is published."
             reply["actions"].append({"label": "Design an experiment", "action": "experiment.page.prepare",
                                      "payload": {"kind": "pricing", "variants": variants}, "style": "primary"})
@@ -1071,7 +1074,7 @@ def _review(icp, hit, text, metadata, now, context):
             return {**source, "competitor": competitors[0], "rating": 1}
 
 
-_ROUNDUP_TITLE = re.compile(r"\b(?:best|top)\b|\bcompared\b|\bcomparison\b|\bvs\.?\s|\balternatives?\b|\b\d+\s+\w*\s*(?:tools|apps|platforms|software|solutions)\b", re.I)
+_ROUNDUP_TITLE = re.compile(r"\b(?:best|top|reviews?|guides?)\b|\bcompared\b|\bcomparison\b|\bvs\.?\s|\balternatives?\b|\b\d+\s+\w*\s*(?:tools|apps|platforms|software|solutions)\b", re.I)
 
 
 def _price(icp, hit, text, metadata, now, context):
@@ -1088,7 +1091,7 @@ def _price(icp, hit, text, metadata, now, context):
     if not names and not mentioned and not _matches_task(category, text + " " + str(hit.get("title") or "")):
         return None
     # A "best tools" article is not a seller: keep only a price it clearly gives to a competitor the founder named.
-    roundup = not names and _ROUNDUP_TITLE.search(str(hit.get("title") or ""))
+    roundup = _ROUNDUP_TITLE.search(str(hit.get("title") or ""))
     points, quotes = [], []
     for passage in _passages(text):
         quote = pricing_evidence_quote(passage)
@@ -1100,7 +1103,7 @@ def _price(icp, hit, text, metadata, now, context):
         if point:
             unit_text = re.sub(r"https?://\S+|\]\([^)]*\)", "", quote)
             # Only a unit directly after the number: other slashes in a passage are just words.
-            priced = re.findall(r"\d\s*((?:(?:\bper[- ]+|/\s*)[a-z]+\b\s*)+)", unit_text, re.I)
+            priced = re.findall(re.escape(point["price"]) + r"\s*((?:(?:\bper[- ]+|/\s*)[a-z]+\b\s*)+)", unit_text, re.I)
             units = list(dict.fromkeys(unit.lower() for chain in priced for unit in re.findall(r"(?:\bper[- ]+|/\s*)([a-z]+)\b", chain, re.I)
                 if unit.lower() not in {"month", "months", "mo", "year", "years", "yr"}))
             point["billing_unit"] = " / ".join(units) or "not stated"
@@ -1329,9 +1332,12 @@ def _scan_result(spec, buckets, actual_micro, failed):
             insight += "\nHiring is a budget proxy, not proof that you can sell to these organizations."
         elif scan in {"pricing", "workarounds"}:
             details = sorted([point for source in sources for point in source.get("price_points", [])], key=_price_order)
-            paid = {point["source"] for point in details if point["price"] != "Free" and _price_order(point)[-1] > 0}
-            measured.update({spec["metric"]: len({point["product"] for point in details}) if scan == "pricing" else len(paid),
-                             "events": len(details) if scan == "pricing" else len(paid)})
+            paid = [point for point in details if _price_order(point)[-1] > 0]
+            # Free tiers are useful context, but cannot validate paid pricing.
+            products = {point["product"] for point in paid}
+            sellers = {point["source"] for point in paid}
+            measured.update({spec["metric"]: len(products) if scan == "pricing" else len(sellers),
+                             "events": len(sellers)})
             if sources:
                 insight += "\n" + _price_lines(sources)
             insight += "\nPrices in different currencies or for different payment periods are not directly comparable."
@@ -1402,6 +1408,7 @@ def _scan_result(spec, buckets, actual_micro, failed):
 async def _scan(spec, provider):
     from app.gtm import enrich, journey
     from app.research.deep import _NO_SCRAPE_HOSTS
+    from app.research import local_providers
     from app.research.prior_art import plan
     from app.research.prior_art.entities import entity_key
     from app.research.selection import _offering_page
@@ -1417,10 +1424,11 @@ async def _scan(spec, provider):
         "who": spec["icp"]["who"], "queries": spec["queries"], "recency": spec.get("recency", "qdr:m3")}}]
     actual_micro, succeeded, failed = 0, 0, 0
     source_failures = {}
+    search_issue = None
     local = is_local()
 
     async def fetch(callback, price, action, *, summary="", source_url=None):
-        nonlocal actual_micro, succeeded, failed
+        nonlocal actual_micro, succeeded, failed, search_issue
         try:
             with activity.track(spec, action=action, tool=provider.name, evidence_level="desk_research", evidence_summary=summary, source_url=source_url) as receipt:
                 try:
@@ -1442,7 +1450,11 @@ async def _scan(spec, provider):
                 if action == "fetch" and not receipt["evidence_summary"]:
                     receipt["outcome"] = "empty"
         except Exception as exc:
-            log_founder_exception(exc, spec["venture_id"], "experiment." + action)
+            if local and action == "search" and isinstance(exc, local_providers.SearchEngineLimited):
+                search_issue = (local_providers.SEARCH_BUDGET_EXHAUSTED
+                                if isinstance(exc, local_providers.SearchBudgetExhausted) else local_providers.SEARCH_LIMITED)
+            else:
+                log_founder_exception(exc, spec["venture_id"], "experiment." + action)
             if local and action == "fetch":
                 source_failures[source_url] = enrich.source_failure_reason(exc)
             failed += 1
@@ -1512,6 +1524,8 @@ async def _scan(spec, provider):
         result = {"error": ("You could not retrieve any sources. In Settings > Keys and connections > Your search and reader, choose Built-in or check your selected provider settings, then retry your scan."
                             if is_local() else "Your experiment could not retrieve any sources. You can retry."),
                   "actual_micro": actual_micro, "failed_sources": failed}
+        if search_issue and not succeeded:
+            result["error"] = search_issue
         if is_local() and not _local_enabled("research"):
             result["error"] = _local_blocked_message("research")
     else:

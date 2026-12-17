@@ -81,8 +81,12 @@ def pricing_point(value: str | None, product: str, source: str) -> dict | None:
     quote = pricing_evidence_quote(value)
     if not quote:
         return None
-    amount = _AMOUNT.search(quote)
-    if amount:
+    amounts = list(_AMOUNT.finditer(quote))
+    # A compound fee or range cannot be represented by a single price and unit.
+    if len(amounts) > 1:
+        return None
+    if amounts:
+        amount = amounts[0]
         nearby = quote[max(0, amount.start() - 50):amount.end() + 50]
         period = _BILLING.search(quote, amount.end()) or _BILLING.search(nearby)
         billing = ("month" if re.search(r"mo", period[0], re.I) else "year") if period else "one-time" if re.search(r"one[- ]time", nearby, re.I) else "billing period not stated"
