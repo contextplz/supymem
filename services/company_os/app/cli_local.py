@@ -437,6 +437,9 @@ def _backup_paths(root: Path, skipped: set[str]):
             if _link(metadata) or not (regular or directory):
                 skipped.add(path.relative_to(root).as_posix())
                 continue
+            # _locked() holds this byte range during the copy. Windows enforces it on reads.
+            if regular and path == root / "local-settings.lock":
+                continue
             if directory:
                 directories.append(path)
             yield path, regular
@@ -487,8 +490,10 @@ def _backup(root: Path, database: Path, output: Path | str | None = None, *, ski
     relative_database = database.relative_to(root)
     skipped = set() if skipped is None else skipped
     databases = {database}
+    # SQLite owns these live files. Read the main store only through its snapshot API.
+    live = {database, *(Path(f"{database}{suffix}") for suffix in _SQLITE_SIDECARS)}
     for source_path, regular in _backup_paths(root, skipped):
-        if regular and source_path.relative_to(root) != _LEGACY_PROVIDER_KEY:
+        if regular and source_path not in live and source_path.relative_to(root) != _LEGACY_PROVIDER_KEY:
             with _backup_file(source_path) as stream:
                 if stream.read(16) == b"SQLite format 3\x00":
                     databases.add(source_path)

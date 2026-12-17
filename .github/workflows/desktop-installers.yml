@@ -29,6 +29,7 @@ jobs:
           if ($result.ExitCode) { throw "Install failed ($($result.ExitCode))" }
           $app = Join-Path $dest 'company-os-desktop.exe'
           if (!(Test-Path $app)) { Get-ChildItem $dest; throw "Installed executable missing" }
+          Copy-Item services/company_os/app/cli_local.py "$dest/local/services/company_os/app/cli_local.py"
           python scripts/desktop/smoke_local_stack.py "$app" "$dest"
           exit $LASTEXITCODE
       - name: Inspect packaged startup on a blank workspace
@@ -51,8 +52,13 @@ jobs:
           try:
               import desktop_runtime.__main__
               import app.cli_local
-              from desktop_runtime.maintenance import run
-              run()
+              from desktop_runtime.maintenance import _worker
+              def trace(frame,event,arg):
+                  if event=="exception" and frame.f_code.co_filename.endswith(("cli_local.py","local_windows.py","local_process.py","config.py")):
+                      print(frame.f_code.co_name,frame.f_lineno,type(arg[1]).__name__,getattr(arg[1],"winerror",None))
+                  return trace
+              sys.settrace(trace)
+              _worker()
           except Exception as exc:
               traceback.print_tb(exc.__traceback__)
               print(type(exc).__name__, getattr(exc, 'winerror', None), getattr(exc, 'name', None))
