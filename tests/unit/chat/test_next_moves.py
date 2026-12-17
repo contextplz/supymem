@@ -1839,10 +1839,21 @@ def test_private_work_stays_last_until_founder_requests_next_step(env, monkeypat
                   "actions": [{"label": "Open changelog", "href": "https://example.org/changelog"}]}),
                 ("Every Monday at 9, run a founder review.",
                  "Your routine is saved: Founder review (task_1).\nNext run: Monday.\nYou can pause it in your private chat.", {}),
+                (None, "Your routine: Private founder review\n\n**Private draft**\n\nTest the checklist.\n\nReview your saved work in Now.",
+                 {"actions": [{"label": "Review saved task", "href": f"/v/{vid}/tasks"}]}),
+                ("Run the pricing scan.", "You tested this hypothesis in the last 14 days. Wait or change the inputs before repeating it.",
+                 {"kind": "experiment_blocked", "actions": [
+                     {"label": "Review your tests", "action": "experiment.list", "payload": {}},
+                     {"label": "Design an experiment", "action": "experiment.start", "payload": {}}]}),
                 ("Remind me tomorrow to review this.", "I will remind you tomorrow.", {"kind": "reminder"}),
             ]:
-                save("user", request)
+                if request:
+                    save("user", request)
                 saved = save("assistant", reply, **options)
+                if request is None:
+                    assert saved["actions"][0]["action"] == "status"  # The task link opens in chat.
+                if saved["kind"] == "experiment_blocked":
+                    assert saved["actions"] == options["actions"]
                 for _ in range(2):
                     assert not next_moves.post(vid, conversation_id=conversation["id"])
                 assert list_messages(vid)[-1]["id"] == saved["id"]
