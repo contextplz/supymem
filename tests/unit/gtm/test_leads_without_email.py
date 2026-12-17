@@ -457,3 +457,67 @@ def test_distinct_published_people_at_one_organisation_are_saved_once(journey_db
     with data["factory"]() as session:
         contacts = session.query(GtmContact).filter_by(workspace_id=data["wid"]).all()
         assert len(contacts) == 3 and all(contact.email is None for contact in contacts)
+
+
+def test_local_search_keeps_city_region_and_business_conditions(journey_db, monkeypatch):
+    from app.gtm import journey
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    request = "Find 3 independent bakeries in Portland, Oregon that bake bread on site. Use public sources only. No outreach."
+    audience = journey.search_audience("independent bakeries", request)
+    assert audience == "independent bakeries in Portland, Oregon that bake bread on site"
+    for query in journey._business_queries(audience, "", [], {}, []) + journey._decision_maker_queries(audience):
+        assert "Portland, Oregon" in query["query"]
+
+
+@pytest.mark.parametrize("name,company,expected", [
+    ("", "Roda Viva Bicycles", True),
+    ("RODA VIVA BICYCLES", "", True),
+    ("Unpublished Name", "", False),
+    ("", "", False),
+])
+def test_business_needs_own_site_name_but_not_email(journey_db, monkeypatch, name, company, expected):
+    from app.gtm import journey, reachable
+
+    install(monkeypatch)
+    original = journey._discovery_model
+
+    async def judge(payload, stage, context):
+        response = await original(payload, stage, context)
+        if stage == "reachjudge":
+            response["items"][0].update(name=name, company=company)
+        return response
+
+    monkeypatch.setattr(journey, "_discovery_model", judge)
+    journey.update_icp(journey_db["wid"], journey_db["vid"], B2B["audience"], problem=B2B["problem"])
+    hit = {"kind": "business", "url": "https://rodaviva.example/", "title": "Unpublished Name", "snippet": "Porto"}
+    leads = asyncio.run(reachable.discover(Provider(), [hit], [], B2B, _leased_payload(journey_db)))
+    assert len(leads) == int(expected)
+    if leads:
+        assert leads[0]["name"] == "Roda Viva Bicycles"
+        assert leads[0]["evidence_label"] == "fit_only"
+        assert leads[0]["quote"] in B2B_SITES[hit["url"]]
+        assert _routes(leads[0]) == {"website"}
+    _assert_no_email_contact(journey_db)
+
+
+def test_local_bakery_name_from_own_page_title_keeps_body_evidence(journey_db, monkeypatch):
+    from app.gtm import journey, reachable
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    install(monkeypatch)
+    context = B2B | {"audience": "independent bakeries in Portland, Oregon that bake bread on site",
+        "problem": "unsold bread", "offer": "batch planning"}
+    journey.update_icp(journey_db["wid"], journey_db["vid"], context["audience"], problem=context["problem"])
+    statement = "We are an independent bakery in Portland, Oregon. We bake bread on site."
+
+    class BakeryPages:
+        async def scrape(self, url, **options):
+            return f"<html><head><title>Elm Loaf</title></head><body><main>{statement}</main></body></html>"
+
+    hit = {"kind": "business", "url": "https://elmloaf.example/", "title": "Elm Loaf", "snippet": "Portland"}
+    leads = asyncio.run(reachable.discover(BakeryPages(), [hit], [], context, _leased_payload(journey_db)))
+    assert len(leads) == 1
+    assert leads[0]["name"] == "Elm Loaf"
+    assert leads[0]["quote"] == statement and leads[0]["source_url"] == hit["url"]
+    assert leads[0]["evidence_label"] == "fit_only" and _routes(leads[0]) == {"website"}
+    _assert_no_email_contact(journey_db)

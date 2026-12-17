@@ -1482,6 +1482,16 @@ async def discover(provider, hits: list[dict], signals: list[dict], context: dic
                     if not individual and not partner:
                         trace(payload, candidate["url"], "dropped", "brand_without_published_partner_path")
                         continue
+            if item.kind == "business" and not company_fallback:
+                # A business can be returned in the company field alone. Keep the
+                # site's spelling and never substitute an unverified search title.
+                name = item.name.strip() or item.company.strip()
+                match = re.search(r"(?<!\w)" + r"\s+".join(re.escape(word) for word in name.split()) + r"(?!\w)",
+                    candidate["text"], re.I) if name else None
+                if not match:
+                    trace(payload, candidate["url"], "dropped", "unpublished_profile_fact", fields=["name"])
+                    continue
+                item.name = match[0]
             if item.name and not journey._verbatim(item.name, candidate["text"]):
                 trace(payload, candidate["url"], "dropped", "unpublished_profile_fact", fields=["name"])
                 continue

@@ -565,6 +565,31 @@ def test_review_mining_clusters_once_and_counts_only_sourced_cross_competitor_th
     assert len(model_calls) == 1
 
 
+def test_pricing_reads_top_results_across_competitors_within_page_budget(research_snapshot):
+    from app.experiments import autonomous
+
+    names = ["Amber", "Birch", "Cedar"]
+    research_snapshot["journey"]["icp"]["competitors"] = [{"name": name} for name in names]
+    reads = []
+
+    async def search(query, **kwargs):
+        name = next(name for name in names if name in query)
+        return [{"url": f"https://prices.example/{name}/{rank}" if rank != 1 else "https://prices.example/shared",
+                 "title": name, "snippet": ""} for rank in range(6)]
+
+    async def scrape(url):
+        reads.append(url)
+        return "Pricing: €20 per month per user." if url.endswith("/0") else "Read our documentation."
+
+    provider = SimpleNamespace(name="firecrawl", search_micro=1, scrape_micro=1, search=search, scrape=scrape)
+    spec = next(item for item in autonomous.select_runnable(research_snapshot, provider) if item["scan"] == "pricing")
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert reads[:3] == [f"https://prices.example/{name}/0" for name in names]
+    assert len(set(reads)) == len(reads) == autonomous.MAX_PAGES
+    assert reads.count("https://prices.example/shared") == 1
+    assert result["measured"]["priced_products"] == 3
+
+
 def test_pricing_ladder_preserves_explicit_units_and_rejects_financial_metrics(market, run_recipe):
     from app.experiments import autonomous
     from core.clock import utcnow

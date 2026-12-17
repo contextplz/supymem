@@ -275,6 +275,10 @@ def _repeat_prepare(job, data: dict, icp: dict, note: str) -> bool:
 
 
 def _audience_location(who: str, context: dict | None = None) -> str:
+    from app.core.local_mode import is_local
+    from app.gtm.discovery import _CITY_REGION
+    if is_local() and (region := _CITY_REGION.search(who)):
+        return f"{region[1]}, {region[2]}"
     country = enrich._NAME_RE.search(who) or re.search(r"\b(?:(?-i:US|USA)|Australia|Britain|Pakistan|United Arab Emirates|UAE)\b", who, re.I)
     return country[0] if country else str((context or {}).get("location") or (context or {}).get("geography") or "")
 

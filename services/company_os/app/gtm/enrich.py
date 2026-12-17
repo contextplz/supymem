@@ -937,6 +937,14 @@ async def enrich_site(provider, website: str, wid: str, vid: str, *, pages: list
     facts["company_text"] = "\n".join(_clean(text)[0] for _, text in pages)[:30000]
     if qualification:
         facts["company_text"] = "\n".join(page["text"] for page in facts["evidence_pages"])
+        if is_local():
+            # main_text removes the head. A business may publish its name only
+            # in its page title. Keep that identity separate from fit evidence.
+            title = getattr(homepage, "metadata", {}).get("title")
+            if not title and (match := re.search(r"<head\b[^>]*>.*?<title\b[^>]*>([^<]{1,300})</title>", homepage, re.I | re.S)):
+                title = html.unescape(match[1])
+            if isinstance(title, str) and title.strip():
+                facts["company_text"] = " ".join(title.split())[:300] + "\n" + facts["company_text"]
         selected = await quality.select_passages(facts["evidence_pages"], context, payload, identity=home)
         facts["evidence_label"] = selected[0].get("evidence_label", "need_passage") if selected else "fit_only"
         if not selected:

@@ -74,6 +74,13 @@ def search_note(query: str, saved_who: str = "") -> str:
     return (query or "").strip()
 
 
+# Keep a city and region together when splitting the request at a clause comma.
+_CITY_REGION = re.compile(
+    r"\b(?i:in|near|around)\s+([A-Z][a-z]+(?: [A-Z][a-z]+){0,2}),\s*"
+    r"([A-Z]{2}|[A-Z][a-z]+(?: [A-Z][a-z]+){0,2})\b"
+)
+
+
 def request_audience(note: str) -> str:
     """The audience and place in a request, without the ask, count or later conditions."""
     from app.chat.guard import _affirmative_clauses
@@ -96,9 +103,11 @@ def request_audience(note: str) -> str:
     if is_local() and purpose and not search_note(line[:purpose.start()]):
         return ""
     # shortcut: English interview/conversation purposes; use grounded extraction for other display purposes.
-    line = REACH_TAIL_RE.sub("", re.split(r"[,;]|[.!?](?:\s|$)|\s+for\s+"
+    region = _CITY_REGION.search(line) if is_local() else None
+    prefix, tail = (line[:region.end()], line[region.end():]) if region else ("", line)
+    line = REACH_TAIL_RE.sub("", prefix + re.split(r"[,;]|[.!?](?:\s|$)|\s+for\s+"
         r"(?:(?:a|an|the|customer|user|discovery|research)\s+)*(?:interviews?|conversations?)\b",
-        line, maxsplit=1, flags=re.I)[0]).strip().rstrip(".!?")
+        tail, maxsplit=1, flags=re.I)[0]).strip().rstrip(".!?")
     if not search_note(line) or saved_reference and line and line.split()[-1].casefold() in GENERIC_ASK:
         return ""
     return audience_phrase(line) or line

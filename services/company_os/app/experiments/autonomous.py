@@ -10,6 +10,7 @@ import operator
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from itertools import zip_longest
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
@@ -1456,10 +1457,15 @@ async def _scan(spec, provider):
         prior = plan.fallback({"problem": icp["problem"], "customer": icp["who"]})
 
         async def gather(queries, recency, page_limit, read_context):
-            hits, pages = [], 0
+            batches, hits, pages = [], [], 0
             for query in queries:
                 batch = await fetch(lambda: provider.search(query, **({"tbs": recency} if recency else {})), spec["search_micro"], "search", summary=query)
-                for hit in batch or []:
+                batches.append(batch or [])
+            # Share the page budget across queries before reading lower-ranked results.
+            for rank in zip_longest(*batches):
+                for hit in rank:
+                    if hit is None:
+                        continue
                     url = journey._signal_url(hit.get("url") or "")
                     if url and url not in seen:
                         seen.add(url)
