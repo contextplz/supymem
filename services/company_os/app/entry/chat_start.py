@@ -1492,8 +1492,16 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
             question = ("What do customers pay now, and what price do you want to compare it with?"
                         if re.search(r"\bpric(?:e|es|ing)\b", test_goal, re.I) else
                         "What would customers do differently if it worked?")
-            reply = f"You already have customers. Let’s test {test_goal}. {question}"
+            answered = any(answer.strip() and answer.strip() != "Skip this question"
+                           for answer in re.findall(r"^Context:[ \t]*(.*)$", body, re.M))
+            reply = f"Let’s test {test_goal} with your existing customers."
+            if not answered:
+                reply += f" {question}"
             actions = [_link(venture_id)]
+            if answered:
+                actions.append({"label": "Design the experiment", "action": "experiment.start",
+                                "payload": {"text": f"Design an experiment to test {test_goal} using my saved answers."},
+                                "style": "primary"})
         elif route == "gtm" and (not created_new or goal_entry):
             from app.chat import customers
             from app.chat.execute import start_requested_work

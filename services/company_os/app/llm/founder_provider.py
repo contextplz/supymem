@@ -452,7 +452,7 @@ def platform_offer() -> dict[str, str]:
 
 
 DEFAULT_MODELS: dict[str, list[str]] = {
-    "openai": ["gpt-5.6-sol", "terra", "luna"],
+    "openai": ["gpt-6.3-astra", "gpt-5.6-sol", "terra", "luna"],
     "anthropic": [DEFAULT_ANTHROPIC_MODEL, "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"],
     "google": ["gemini-3.6-flash", "gemini-3.1-pro"],
     "deepseek_direct": ["DeepSeek-V4-Flash", "deepseek-v4-flash", "deepseek-chat", "DeepSeek-V4-Pro"],

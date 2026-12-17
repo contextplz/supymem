@@ -772,11 +772,6 @@ def review_test_run(venture_id: str, payload: dict) -> dict[str, Any]:
     row = ledger.get(exp_id, venture_id)
     if row is None:
         return _reply("I could not find that test. Ask me to prepare the plan again.", [_link(venture_id)])
-    if payload.get("plan_only") and payload.get("fixed_group"):
-        return question_reply(founder_copy(
-            f"Prepared your experiment: {row['hypothesis']}\n\nYour plan: {row['action']}\n\n"
-            f"Readout: {row['measure']}\n\nNothing was sent, published or built. "
-            "When you have observations, tell me what happened here."), [_link(venture_id)])
     from app.db.models import Venture
     from app.experiments import coach
 
@@ -786,6 +781,12 @@ def review_test_run(venture_id: str, payload: dict) -> dict[str, Any]:
         venture = session.get(Venture, venture_id)
     customer, problem = _norm(audience.get("who")), _norm(audience.get("problem"))
     script = coach.interview_script(customer, problem, row["hypothesis"], row["action"])
+    if payload.get("plan_only") and (payload.get("fixed_group") or (not script and not re.search(
+            r"\b(?:interview\w*|recruit\w*|outreach|linkedin|e-?mails?)\b", row["action"], re.I))):
+        return question_reply(founder_copy(
+            f"Prepared your experiment: {row['hypothesis']}\n\nYour plan: {row['action']}\n\n"
+            f"Readout: {row['measure']}\n\nNothing was sent, published or built. "
+            "When you have observations, tell me what happened here."), [_link(venture_id)])
     missing = ("the problem you want to test" if customer else "your customer" if problem else
                "your customer and the problem you want to test")
     placeholder = (f"I need {missing} to write specific interview questions." if customer or problem else
@@ -986,7 +987,11 @@ async def record_prepare(venture_id: str, text: str) -> dict[str, Any]:
         candidates = [item for item in open_rows if item["direction"] == direction]
         named = [item for item in candidates if item["hypothesis"].casefold() in text.casefold()]
         if (len(candidates) > 1 and len(named) != 1) or (not candidates and open_rows):
-            return _reply("Which test did you run? Open Experiments and choose Record result on that test so your observations go to the right place.", [_link(venture_id)])
+            choices = [{"label": _clip(item["hypothesis"], 90), "action": "experiment.record",
+                        "payload": {"query": f"Test results: {item['id']}\nWhat happened: {text}"}}
+                       for item in (candidates or open_rows)[:3]]
+            return question_reply("Which test did you run? Choose the test to use the observations you just shared.",
+                          [*choices, _link(venture_id)])
         row = (named or candidates or [None])[0]
     else:
         row = recruitment.selected(venture_id) or _pick(rows, text)
@@ -1838,8 +1843,9 @@ async def execute(venture_id: str, name: str, payload: dict, actor_subject: str 
             customer = scope.get("customer") or ""
             limits_requested = _plan_limits(text, customer)
             groups = [int(limit.split()[0]) for limit in limits_requested if limit.endswith(" participants")]
+            # Revenue and other explicit decision rules need the full measure, not a headcount proxy.
             size = groups[0] if len(groups) == 1 and not re.search(
-                r"\b(?:pass|fail|threshold|criteria|interviews?|at least|at most|per group)\b|%", text, re.I) else None
+                r"\b(?:pass|fail|threshold|criteria|interviews?|at least|at most|per group|revenue|break[ -]?even|profit)\b|%", text, re.I) else None
             response_schema = (_CountedTest if size else ProposedTest).model_json_schema()
             user = f"Your request:\n{text}\nSaved context:\n{json.dumps(scope, ensure_ascii=False)}"
             if size:

@@ -120,6 +120,10 @@ def approval_digest(task):
     return hashlib.sha256(json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+class RoutineBlocked(ValueError):
+    """A safe, actionable explanation for a schedule we cannot run."""
+
+
 def local_blocker(task, parent=None):
     if parent is not None and approval_digest(task) != approval_digest(parent):
         return "Your routine changed. In your private chat, delete this routine and save your updated request again."
@@ -217,7 +221,7 @@ async def create(venture_id, goal, *, timezone=None, quiet=None):
     if not work:
         raise ValueError("What should your routine do?")
     with timezone_context(zone):
-        contract = await planner.preview(work, timezone=zone, now=moment, workspace_id=wid, venture_id=venture_id)
+        contract = await planner.preview(work, timezone=zone, now=moment, workspace_id=wid, venture_id=venture_id, routine=is_local())
     contract.kind, contract.trigger = "one_time", {"tz": zone}
     with db()() as session:
         _owner(session, venture_id)
@@ -230,7 +234,7 @@ async def create(venture_id, goal, *, timezone=None, quiet=None):
         task.scope_json = json.dumps(scope)
         task.goal = work
         if is_local() and (reason := local_blocker(task)):
-            raise ValueError(reason)
+            raise RoutineBlocked(reason)
         task.next_fire_at = upcoming(trigger, moment)
         schedule(session, task)
         session.commit()
@@ -572,7 +576,10 @@ async def action(venture_id, name, payload):
     if resolve(venture_id).visibility != "private":
         raise HTTPException(403, "Manage your routines in your private chat.")
     if name == "routines.create":
-        item = await create(venture_id, payload["goal"], timezone=payload.get("timezone"), quiet=payload.get("quiet_hours"))
+        try:
+            item = await create(venture_id, payload["goal"], timezone=payload.get("timezone"), quiet=payload.get("quiet_hours"))
+        except RoutineBlocked as exc:
+            return {"kind": "text", "body_md": f"No routine was saved. {exc}", "actions": []}
         if is_local():
             return {"kind": "text", "body_md": f"Your routine is saved: {item['title']} ({item['id']}).\nNext run: {item['next_fire_at']} ({item['timezone']}).\nYou can pause it in your private chat.", "actions": []}
         return {"kind": "text", "body_md": f"Your routine is saved: {item['title']} ({item['id']}).\nNext run: {item['next_fire_at']} ({item['timezone']}).\nYou will be asked before work without a standing approval.", "actions": [approval_card(item)]}

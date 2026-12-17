@@ -1121,3 +1121,15 @@ def test_long_message_addressing_charlie_still_reaches_the_router(customer_chat,
     response = client.post(f"/ventures/{data['vid']}/chat", json={"message": request_text})
     assert response.status_code == 200, response.text
     assert request_text in routed
+
+
+def test_record_result_interrupts_onboarding(monkeypatch):
+    from tests.company_os_harness import load_company_os_app
+    load_company_os_app()
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    from app.chat.idea_bridge import split_question_reply
+
+    request = "Record this result for the renewal experiment. I checked my renewal ledger today after 30 days. Seven of the eight paid $60 and one cancelled. No decisions outstanding. Monthly revenue is $420."
+    assert split_question_reply(request) == ("", request)
+    answer = "We record music for independent studios."
+    assert split_question_reply(answer) == (answer, "")

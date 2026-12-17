@@ -285,7 +285,12 @@ export function CompanyOffice({ ventureId, pathname, standalone = false, onSetti
   function go(next: HomeTab) { setSelected(next); router.push(`${homeHref}${next === "home" ? "" : `?office=${next}`}`); }
   // The chat stays mounted under the company tabs (as in #1248); from other pages these only open it.
   async function newChat() {
-    if (!ventureId) { document.getElementById("entry-message")?.focus(); return; }
+    if (!ventureId) {
+      const entry = document.getElementById("entry-message");
+      if (entry) entry.focus();
+      else nativeRouter.push("/new?fresh=1");
+      return;
+    }
     if (history.busy || !await history.newConversation?.()) return;
     setSelected("");
     setArchived(false);

@@ -2258,6 +2258,10 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
     if routine:
         if saved_user is None:
             append_message(venture_id, role="user", body_md=text)
+        from app.chat.conversations import resolve as resolve_conversation
+        if is_local() and resolve_conversation(venture_id).visibility != "private":
+            return append_message(venture_id, role="assistant",
+                body_md="Routines belong to a private chat. Select New chat in the sidebar, then repeat your request there. Nothing changed.")
         reply = await execute_action(venture_id, routine[0], payload=routine[1], actor_subject=actor_subject)
         return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"], actions=reply["actions"], citations=reply.get("citations"))
 

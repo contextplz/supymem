@@ -67,3 +67,13 @@ def test_foundry_json_mode_carries_anyof_schema_contract_without_mutating_messag
 def test_escalate_on_invalid() -> None:
     with pytest.raises(SchemaFailure):
         apply_schema_or_escalate("not-json", SCHEMA, escalate=True)
+
+
+def test_openai_discovery_uses_json_for_optional_fields_and_checks_results_locally():
+    from app.gtm.discovery import Plan
+
+    schema = Plan.model_json_schema()
+    assert json_schema_response_format(schema, provider="openai", model="gpt-6.3-astra") == {"type": "json_object"}
+    with pytest.raises(ValueError):
+        Plan.model_validate({"queries": []})
+    assert json_schema_response_format(SCHEMA, provider="openai", model="gpt-6.3-astra")["type"] == "json_schema"

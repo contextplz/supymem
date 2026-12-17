@@ -221,6 +221,8 @@ def direct_request(text: str, *, revise: bool = False, question: ClarifierTurn |
 
     text = answer_metadata(text)["founder_text"]
     command = request_text(text)
+    if re.match(r"^(?:record|log|save)\b", command, re.I) and classify_intent(command) == "experiment_record":
+        return True
     first_clause = next(iter(_split_clauses(_CONVERSATIONAL_LEAD.sub("", _command_evidence(text).strip()), question_reply=True)), "")
     outreach = re.sub(_WORK_PREFIX, "", command, flags=re.I)
     clause = next(iter(_split_clauses(text, question_reply=True)), text) if question is not None else text

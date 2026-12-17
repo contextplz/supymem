@@ -2418,8 +2418,12 @@ def test_payment_experiment_outreach_and_results_stay_in_chat(chat_experiment_ma
     if is_local():
         ambiguous = client.post(f"/ventures/{venture_id}/chat", json={"message": report})
         assert ambiguous.status_code == 200 and "Which test did you run?" in ambiguous.json()["body_md"]
+        assert any(item.get("question") for item in ambiguous.json()["citations"])
         assert ledger.list_for_venture(venture_id) == previous
+        choices = [action["payload"]["query"] for action in ambiguous.json()["actions"]
+                   if action.get("action") == "experiment.record"]
         message = f"Test results: {identifier}\nWhat happened: {report}"
+        assert message in choices
     reported = client.post(f"/ventures/{venture_id}/chat", json={"message": message})
     assert reported.status_code == 200
     final = {row["id"]: row for row in ledger.list_for_venture(venture_id)}

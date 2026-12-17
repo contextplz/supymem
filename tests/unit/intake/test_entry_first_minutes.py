@@ -1632,3 +1632,17 @@ def test_paid_venture_keeps_the_requested_test(tmp_path, monkeypatch, opening, g
         assert receipt["founder_stage"]["stage"] == "traction"
         assert receipt["action"]["href"].endswith("/experiments")
         assert client.post("/entry/chat/confirm", json=payload).json() == receipt
+
+
+def test_paid_venture_reuses_the_onboarding_answer(tmp_path, monkeypatch):
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
+        assert client.post("/local/providers/sample", json={}).is_success
+        opening = ("We help independent bakeries plan tomorrow’s batch sizes from unsold stock. "
+                   "We already have five paying bakeries and need to test a new price.\n"
+                   "Context: They pay $29 a month today. We want to test $39 at renewal without losing revenue.")
+        proposal = preview(client, opening)["proposal"]
+        receipt = client.post("/entry/chat/confirm", json={"proposal_id": proposal["id"], "name": "Proof"}).json()
+        assert "What do customers pay" not in receipt["message"]
+        assert "price" in receipt["message"]
+        assert receipt["button_label"] == "Plan the test"

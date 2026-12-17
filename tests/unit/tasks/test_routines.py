@@ -1106,3 +1106,15 @@ def test_local_native_goal_routine_dispatches_prepared_work_without_a_card(local
         assert step.job_id and step.state == "verifying"
         assert session.get(Job, step.job_id).venture_id == case["venture"]
         assert not session.scalar(select(ChatMessage.id))
+
+
+def test_local_summary_respects_private_scope(local_routine_env):
+    from app.tasks import planner
+    from app.tasks.contracts import Contract
+
+    for suffix, expected in [(" in this private chat. No outreach.", "tasks.waitlist_summary"),
+                             (" and send them an email.", "task.run")]:
+        goal = "Summarize my waitlist signups" + suffix
+        plan = Contract(title="Signup report", goal=goal, steps=[
+            {"title": "Review signups", "skill": "tasks.waitlist_summary"}])
+        assert planner.validate_contract(plan, goal=goal).steps[0].skill == expected

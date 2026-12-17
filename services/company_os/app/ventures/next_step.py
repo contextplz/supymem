@@ -482,6 +482,12 @@ def _founder_resolve(venture_id: str, base: str, f: dict[str, Any]) -> dict[str,
             if destination["key"] == "research.start" and f.get("research_report_ready"):
                 return _step("research.review", "Your priority", "Your research is ready", "Review the saved evidence, then tell me which question you want to test next.",
                              "Read research", base + "/research")
+            if (destination["key"] == "research.start" and f.get("idea_confirmed") is False
+                    and not (f.get("journey_overrides") or {}).get("skipped")
+                    and f.get("dossier_state") not in {"running", "pending"}):
+                return _step("idea.review", "Research", "Review your idea before research",
+                             "Check the customer and problem that will guide your research.",
+                             "Review your idea", base + "/idea", "idea.review")
             if destination["key"] != "research.start" or f.get("dossier_state") not in {"running", "pending"}:
                 return _step(destination["key"], "Your priority", destination["title"],
                              "Your goal is to book a first call with a potential customer or an industry person who can give insights. Nothing is sent without you."
