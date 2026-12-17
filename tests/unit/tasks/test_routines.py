@@ -1188,7 +1188,9 @@ def test_private_founder_review_changes_only_on_saved_evidence(local_routine_env
     monkeypatch.setattr(ventures, "is_paused", lambda vid: False)
     fire_next()
     local_worker_job(env, "tasks.execute")
-    assert [call["responses"]["signup_count"] for call in calls] == [0, 1]
+    assert len(calls) == 2
+    assert "responses" not in calls[0]
+    assert calls[1]["responses"] == {"source": "app-recorded venture totals", "signup_count": 1}
     # Even when new evidence warrants a call, the same draft should stay quiet.
     env["clock"][0] += timedelta(seconds=30)
     local_worker_job(env, "routines.report")
@@ -1295,6 +1297,10 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
     async def llm(messages, **options):
         assert options["response_schema"] == founder_review.Review.model_json_schema()
         assert options["purpose"] == "task.draft"
+        assert options["max_tokens"] == 2048
+        assert "before suggesting outreach" in messages[0]["content"]
+        assert "Missing data is unknown" in messages[0]["content"]
+        assert "responses" not in json.loads(messages[1]["content"])
         assert json.loads(messages[1]["content"])["idea"] == case["domain"]
         reservation = usage.before_call(120, 200)
         assert reservation
@@ -1302,7 +1308,7 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
         calls.append(options)
         review = {"source": "idea", "why": "The audience is still broad.",
             "next_step": "Check the buyer's current workaround.",
-            "draft": "Walk me through the last time this problem came up."}
+            "draft": "Private draft, Problem discovery interviews\n\nWalk me through the last time this problem came up."}
         return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
             message=SimpleNamespace(content=json.dumps(review)))])
 
@@ -1314,6 +1320,7 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
         assert command == ("routines.create", {"goal": "Run a founder review now."})
         result = asyncio.run(execute_action(case["venture"], command[0], payload=command[1], actor_subject=case["actor"]))
         assert "Walk me through" in result["body_md"], result
+        assert result["body_md"].casefold().count("private draft") == 1
         assert result["actions"] == []
         assert asyncio.run(execute_action(case["venture"], command[0], payload=command[1], actor_subject=case["actor"])) == result
         assert routines.list_routines(case["venture"]) == []
