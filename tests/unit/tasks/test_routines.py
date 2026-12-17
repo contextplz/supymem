@@ -1368,3 +1368,36 @@ def test_review_preserves_complete_multi_case_answer(local_routine_env):
     draft = "\n".join(f"Case {i} " + "An illustrative example. " * 15 + "Outcome uncertain." for i in range(6))
     review = Review(source="draft", why="The draft suggests a simulation.", next_step="Run the examples.", draft=draft)
     assert render(review).endswith(draft)
+
+
+def test_review_recovers_reported_criteria_only_from_the_same_idea(local_routine_env):
+    from app.db.supymem_models import Experiment, IdeaSession, IdeaRevision
+    from app.tasks.founder_review import _latest_test
+
+    env, case = local_routine_env, local_routine_env["case"]
+    for model in (Experiment, IdeaSession, IdeaRevision):
+        model.__table__.create(env["factory"].kw["bind"], checkfirst=True)
+    wid, vid = case["workspace"], case["venture"]
+    now = env["clock"][0].replace(tzinfo=None)
+    with env["factory"]() as session:
+        for key in ("same", "other"):
+            session.add(IdeaSession(id=key, workspace_id=wid, venture_id=vid, case="know", created_at=now, updated_at=now))
+        session.flush()
+        for direction, key, rev in [("original", "same", 1), ("edited", "same", 2), ("unrelated", "other", 1)]:
+            session.add(IdeaRevision(id=direction, workspace_id=wid, venture_id=vid, session_id=key, rev=rev,
+                source="founder", created_at=now))
+        def report(direction, metric, minutes):
+            session.add(Experiment(id=direction, workspace_id=wid, venture_id=vid, state="concluded",
+                kind="venture_test", hypothesis="Renewals", metric=metric, outcome="supported",
+                ended_at=now - timedelta(minutes=minutes), context=json.dumps({"ran": True,
+                    "direction": direction, "evidence_type": "founder_reported", "result_text": "Seven renewed."})))
+            session.flush()
+        session.flush()
+        report("unrelated", "Different business.", 1)
+        assert _latest_test(session, wid, vid, "edited") is None
+        report("original", "Keep revenue above $360.", 2)
+        prior = _latest_test(session, wid, vid, "edited")
+        assert prior["earlier_revision"] and prior["untrusted"]["decision_rule"] == "Keep revenue above $360."
+        report("edited", "Current criterion.", 3)
+        current = _latest_test(session, wid, vid, "edited")
+        assert "earlier_revision" not in current and current["untrusted"]["decision_rule"] == "Current criterion."

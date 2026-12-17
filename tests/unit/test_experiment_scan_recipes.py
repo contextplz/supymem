@@ -232,7 +232,10 @@ def test_empty_scans_are_honest_and_give_a_specific_next_step(research_snapshot,
                 assert "does not tell you there is no demand" in result["insight"]
             else:
                 assert "Absence of evidence" in result["insight"]
-            assert 'Say "find customers"' in result["insight"]
+            if spec["scan"] == "pricing":
+                assert "what each seller charges" in result["insight"] and "find customers" not in result["insight"]
+            else:
+                assert 'Say "find customers"' in result["insight"]
             assert "You have evidence" not in result["insight"] and "You have public reasons" not in result["insight"]
 
 
@@ -253,7 +256,10 @@ def test_result_copy_is_plain_and_keeps_evidence_details(research_snapshot, monk
             "support:", "refute:", "measured", "min_events", "source request failed", ">=", "<=",
             "you have evidence of workaround", "you have public reasons"))
         assert body.count("Next:") == 1
-        assert 'Say "find customers"' in body
+        if spec["scan"] == "pricing":
+            assert "what each seller charges" in body and "find customers" not in body
+        else:
+            assert 'Say "find customers"' in body
         assert result["outcome"] == "inconclusive" and not result["sources"]
         assert result["failed_sources"] == 1 and result["actual_micro"] == 7
         assert "events" in result["measured"] and "by_variant" in result

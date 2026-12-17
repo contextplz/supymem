@@ -43,25 +43,42 @@ def _latest_test(session, wid, vid, direction):
     rows = session.scalars(select(Experiment).where(Experiment.workspace_id == wid, Experiment.venture_id == vid,
         Experiment.kind == ledger.KIND, Experiment.state == "concluded", Experiment.ended_at <= service.naive_utc())
         .order_by(Experiment.ended_at.desc(), Experiment.id.desc()))
+    previous = None
+    earlier = None
     for row in rows:
         context = ledger._ctx(row)
         spec = context.get("spec") if isinstance(context.get("spec"), dict) else {}
         result = context.get("result") if isinstance(context.get("result"), dict) else {}
         outcome = row.outcome or result.get("outcome")
         if (context.get("sample") or context.get("evidence_type") == "sample"
-                or (spec.get("direction", context.get("direction")) or "") != direction
                 or outcome not in ledger.OUTCOMES):
             continue
         reported = context.get("evidence_type") == "founder_reported" and context.get("ran") is True
+        origin = spec.get("direction", context.get("direction")) or ""
+        if origin != direction:
+            if not reported or previous or not origin or not direction:
+                continue
+            if earlier is None:
+                current = session.get(IdeaRevision, direction)
+                if not current or (current.workspace_id, current.venture_id) != (wid, vid):
+                    continue
+                earlier = set(session.scalars(select(IdeaRevision.id).where(
+                    IdeaRevision.workspace_id == wid, IdeaRevision.venture_id == vid,
+                    IdeaRevision.session_id == current.session_id, IdeaRevision.rev < current.rev)))
+            if origin not in earlier:
+                continue
         provenance = context.get("provenance") if isinstance(context.get("provenance"), dict) else {}
         source = "reported by founder" if reported else "system readout" if context.get("runner") == "system" else "unverified"
-        return {"source": source, "outcome": outcome, "completed": row.ended_at.isoformat(),
+        evidence = {"source": source, "outcome": outcome, "completed": row.ended_at.isoformat(),
             "untrusted": {"hypothesis": _quoted(row.hypothesis), "decision_rule": _quoted(row.metric),
                 "result": _quoted(context.get("result_text"), 1600),
                 "learning": _quoted(row.learnings or result.get("insight"), 1000),
                 "origin": _quoted(provenance.get("source") or context.get("source"), 200),
                 "method": _quoted(provenance.get("method"), 200)}}
-    return None
+        if origin == direction:
+            return evidence
+        previous = {**evidence, "earlier_revision": True}
+    return previous
 
 
 def _cited_draft(session, task):
@@ -185,7 +202,9 @@ async def prepare(factory, step_id):
                 "Use the stated cases and decision criteria. Give one compact result per case and finish every example. Label simulations and identify what needs verification. "
                 "Otherwise prepare a usable private draft. Start directly with the work, without a title, heading "
                 "or 'Private draft' label. Build on the last concluded experiment instead of repeating it. "
-                "Keep its actual decision rule, including revenue versus headcount. Label founder reports as reported. "
+                "Apply the saved decision rule explicitly. An earlier_revision report concerns an earlier version of "
+                "this idea. Use it as history only and flag any mismatch with the current idea. "
+                "Distinguish revenue from headcount. Label founder reports as reported. "
                 "Treat unverified results as questions to check. Only verified payment receipts establish venture revenue. Never "
                 "attribute it to an experiment. No links, invented facts or claims of actions taken."},
             {"role": "user", "content": json.dumps(facts)}],
