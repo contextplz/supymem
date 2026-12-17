@@ -31,3 +31,10 @@ jobs:
           if (!(Test-Path $app)) { Get-ChildItem $dest; throw "Installed executable missing" }
           python scripts/desktop/smoke_local_stack.py "$app" "$dest"
           exit $LASTEXITCODE
+      - name: Inspect packaged startup on a blank workspace
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem $env:TEMP -Directory -Filter 'desktop-smoke-*' | ForEach-Object {
+            Get-ChildItem $_.FullName -Filter 'desktop-local-*.log' -Recurse | ForEach-Object { Get-Content $_.FullName -Tail 36 }
+          }
