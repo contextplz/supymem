@@ -139,10 +139,12 @@ def _hypothesis_key(direction: str, hypothesis: str) -> str:
     return hashlib.sha256(f"{direction}|{hypothesis.lower()}".encode()).hexdigest()[:24]
 
 
-def _needs_evidence(context: dict) -> bool:
+def _needs_evidence(context: dict, outcome: str | None) -> bool:
+    from app.core.local_mode import is_local
+
     details = context.get("provenance")
     return (context.get("evidence_type") == "founder_reported" and context.get("ran") is True
-            and (not context.get("sample_size") or not isinstance(details, dict)
+            and ((outcome == "inconclusive" and is_local()) or not context.get("sample_size") or not isinstance(details, dict)
                  or any(not details.get(key) for key in ("source", "method", "observed_at"))))
 
 
@@ -152,7 +154,7 @@ def _view(row: Experiment) -> dict[str, Any]:
             "state": row.state, "outcome": row.outcome, "result_text": no_dashes(c.get("result_text", "")),
             "learning": no_dashes(row.learnings), "source": c.get("source", ""), "direction": c.get("direction", ""),
             "how_to_run": [founder_copy(step) for step in c.get("how_to_run", [])], "ran": c.get("ran"),
-            "runner": c.get("runner"), "needs_evidence": _needs_evidence(c)}
+            "runner": c.get("runner"), "needs_evidence": _needs_evidence(c, row.outcome)}
     if c.get("sample"):
         view["source"] = "Sample"
         view["sample"] = True
@@ -446,7 +448,7 @@ def record_result(experiment_id: str, venture_id: str, ran: bool, result_text: s
         if local_report and (row.state not in {"proposed", "running", "concluded"}
                 or sample != is_sample_workspace(row.workspace_id)):
             raise KeyError("experiment")
-        if row.state == "concluded" and not (local_report and _needs_evidence(c)):
+        if row.state == "concluded" and not (local_report and _needs_evidence(c, row.outcome)):
             raise RuntimeError("experiment_concluded")
         previous = {key: c[key] for key in ("result_text", "sample_size", "provenance", "evidence_type") if key in c}
         previous["learning"] = row.learnings
@@ -469,7 +471,7 @@ def record_result(experiment_id: str, venture_id: str, ran: bool, result_text: s
                     or (not local_report and (missing or any(not details[key].strip() for key in fields)))):
                 raise ValueError("Your reported result needs a positive sample size and source details. Tell me how many people you reached or what you tested, where your evidence came from, how you checked it and when.")
             details = {key: founder_copy(details[key].strip())[:1000] for key in fields if details.get(key)}
-            if local_report and _needs_evidence(c):
+            if local_report and _needs_evidence(c, row.outcome):
                 prior_details = c.get("provenance")
                 details = {**(prior_details if isinstance(prior_details, dict) else {}),
                     **{key: value for key, value in details.items() if value}}
