@@ -83,6 +83,25 @@ def _private_directory(path: Path) -> None:
         os.close(descriptor)
 
 
+@contextmanager
+def _private_staging(parent: Path, prefix: str):
+    if os.name == "nt":
+        from app.core.local_windows import private_directory
+
+        # Elevated Windows processes can otherwise create an Administrators-owned folder.
+        staging = parent / f"{prefix}{uuid.uuid4().hex}"
+        private_directory(staging, exist_ok=False)
+        try:
+            yield staging
+        finally:
+            shutil.rmtree(staging)
+    else:
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as temporary:
+            staging = Path(temporary)
+            _private_directory(staging)
+            yield staging
+
+
 def _plaintext_settings(path: PurePosixPath, root: Path) -> bool:
     from app.secrets.dotenv_file import secrets_env_path
 
@@ -437,6 +456,9 @@ def _backup_paths(root: Path, skipped: set[str]):
             if _link(metadata) or not (regular or directory):
                 skipped.add(path.relative_to(root).as_posix())
                 continue
+            # _locked() holds this byte range during the copy. Windows enforces it on reads.
+            if regular and path == root / "local-settings.lock":
+                continue
             if directory:
                 directories.append(path)
             yield path, regular
@@ -487,15 +509,15 @@ def _backup(root: Path, database: Path, output: Path | str | None = None, *, ski
     relative_database = database.relative_to(root)
     skipped = set() if skipped is None else skipped
     databases = {database}
+    # SQLite owns these live files. Read the main store only through its snapshot API.
+    live = {database, *(Path(f"{database}{suffix}") for suffix in _SQLITE_SIDECARS)}
     for source_path, regular in _backup_paths(root, skipped):
-        if regular and source_path.relative_to(root) != _LEGACY_PROVIDER_KEY:
+        if regular and source_path not in live and source_path.relative_to(root) != _LEGACY_PROVIDER_KEY:
             with _backup_file(source_path) as stream:
                 if stream.read(16) == b"SQLite format 3\x00":
                     databases.add(source_path)
     sidecars = {Path(f"{store}{suffix}") for store in databases for suffix in _SQLITE_SIDECARS}
-    with tempfile.TemporaryDirectory(prefix=".backup-", dir=destination) as temporary:
-        staging = Path(temporary)
-        _private_directory(staging)
+    with _private_staging(destination, ".backup-") as staging:
         for store in sorted(databases):
             _check_database_files(store)
             snapshot = staging / "snapshots" / store.relative_to(root)
@@ -713,9 +735,7 @@ def _restore(archive: Path | str, root: Path, database: Path, *, relocate: bool 
     from app.db.local_sqlite import _version_marker
 
     root.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".restore-", dir=root.parent) as temporary:
-        staging = Path(temporary)
-        _private_directory(staging)
+    with _private_staging(root.parent, ".restore-") as staging:
         try:
             with tarfile.open(archive, "r:gz") as contents:
                 members = contents.getmembers()
@@ -815,8 +835,8 @@ def _finish_restore(restored: Path, root: Path, database: Path, manifest: dict, 
 
 
 def _restore_database(archive: Path, database: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix=".upgrade-restore-", dir=database.parent) as temporary:
-        snapshot = Path(temporary) / "database.sqlite3"
+    with _private_staging(database.parent, ".upgrade-restore-") as staging:
+        snapshot = staging / "database.sqlite3"
         with tarfile.open(archive, "r:gz") as contents:
             with contents.extractfile("manifest.json") as stream:
                 manifest = json.load(stream)

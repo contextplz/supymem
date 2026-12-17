@@ -2323,6 +2323,28 @@ def test_windows_relocation_holds_shared_locks_and_preserves_identity(monkeypatc
     assert (target / "database.sqlite3").read_text() == domain
 
 
+@pytest.mark.parametrize("custom", [True, False])
+def test_windows_fresh_workspace_is_created_with_explicit_owner(monkeypatch, tmp_path, isolate_app_imports, custom):
+    monkeypatch.syspath_prepend(str(ROOT / "services/company_os"))
+    from app.core import local_windows
+    code = (ROOT / "src-tauri/src/local_stack.rs").read_text().split('const WINDOWS_RELOCATION: &str = r#"', 1)[1].split('"#;', 1)[0]
+    target = tmp_path / "New workspace"
+    legacy = tmp_path / "old" / "workspace"
+    private = []
+    monkeypatch.setattr(local_windows, "private_directory", private.append)
+    args = ["relocate", str(tmp_path / "payload"), str(legacy), str(target)]
+    if custom:
+        args.append("--init-only")
+    monkeypatch.setattr(sys, "argv", args)
+    if custom:
+        with pytest.raises(SystemExit) as done:
+            exec(code, {})
+        assert done.value.code == 0 and not legacy.parent.exists()
+    else:
+        exec(code, {})
+    assert private == [target]
+
+
 @pytest.mark.parametrize("domain", ["warehouse.example", "hiking.test"])
 def test_windows_checkout_paths_are_literal(domain):
     launcher = (ROOT / "scripts/run_local.ps1").read_text()

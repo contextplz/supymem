@@ -356,6 +356,49 @@ def test_backup_does_not_change_chosen_directory_mode(local_cli, recovery_domain
     assert archive.stat().st_mode & 0o077 == 0
 
 
+def test_windows_backup_staging_is_exclusive_and_cleans_up_on_failure(local_cli, monkeypatch):
+    cli, root, _, _ = local_cli
+    from app.core import local_windows
+
+    def private_directory(path, *, exist_ok):
+        assert not exist_ok
+        path.mkdir(exist_ok=exist_ok)
+
+    monkeypatch.setattr(cli, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(local_windows, "private_directory", private_directory)
+    monkeypatch.setattr(cli, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex="fixed")))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with cli._private_staging(root, ".backup-") as staging:
+            (staging / "work").write_text("partial")
+            raise RuntimeError("interrupted")
+    assert not staging.exists()
+    staging.mkdir()
+    with pytest.raises(FileExistsError):
+        with cli._private_staging(root, ".backup-"):
+            pytest.fail("Staging reused an existing directory")
+    assert staging.is_dir()
+
+
+def test_backup_never_raw_reads_live_sqlite_or_settings_lock(local_cli, monkeypatch):
+    cli, root, database, idea = local_cli
+    seed(database, idea)
+    raw_open = cli._backup_file
+    reserved = {database, root / "local-settings.lock", *(Path(f"{database}{suffix}") for suffix in cli._SQLITE_SIDECARS)}
+
+    def guarded_open(path):
+        assert path not in reserved
+        return raw_open(path)
+
+    monkeypatch.setattr(cli, "_backup_file", guarded_open)
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("BEGIN IMMEDIATE")
+        with tarfile.open(cli.backup()) as archive:
+            assert f"data/{database.name}" in archive.getnames()
+            assert "data/local-settings.lock" not in archive.getnames()
+            assert not any(name.endswith(cli._SQLITE_SIDECARS) for name in archive.getnames())
+
+
 def test_backup_and_export_report_link_omissions(local_cli, recovery_domain, monkeypatch):
     cli, root, database, _ = local_cli
     from app.core import local_data

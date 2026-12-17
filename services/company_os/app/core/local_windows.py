@@ -115,14 +115,14 @@ def protect_private(path: Path, *, directory=False):
         _free(descriptor)
 
 
-def private_directory(path):
+def private_directory(path, *, exist_ok=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = _security(directory=True)
     attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, 0)
     handle = None
     try:
         if not _api("kernel32", "CreateDirectoryW", (ctypes.c_wchar_p, POINTER))(
-                str(path), ctypes.byref(attributes)) and ctypes.get_last_error() != 183:
+                str(path), ctypes.byref(attributes)) and (not exist_ok or ctypes.get_last_error() != 183):
             _check(False)
         handle = _api("kernel32", "CreateFileW", (ctypes.c_wchar_p, DWORD, DWORD, POINTER, DWORD, DWORD, POINTER), POINTER)(
             str(path), 0x60080, 7, None, 3, 0x200000 | 0x2000000, None)

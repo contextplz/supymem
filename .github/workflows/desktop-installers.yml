@@ -36,6 +36,16 @@ jobs:
       - name: Build Windows installer
         if: runner.os == 'Windows'
         run: .\start.ps1 --build
+      - name: Install Windows package and check first launch and restart
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *.exe)
+          if ($setup.Count -ne 1) { throw "Expected a single Windows installer" }
+          $dest = Join-Path $env:RUNNER_TEMP 'Supymem Local'
+          $result = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($result.ExitCode) { throw "Install failed ($($result.ExitCode))" }
+          python scripts/desktop/smoke_local_stack.py "$dest/company-os-desktop.exe" "$dest"
       - uses: actions/upload-artifact@v4
         with:
           name: Supymem-${{ runner.os }}-${{ runner.arch }}
