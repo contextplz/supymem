@@ -350,7 +350,8 @@ def test_backup_does_not_change_chosen_directory_mode(local_cli, recovery_domain
     cli, root, database, _ = local_cli
     seed(database, recovery_domain)
     destination = root.parent / recovery_domain
-    destination.mkdir(mode=0o755)
+    destination.mkdir()
+    destination.chmod(0o755)  # Set the fixture explicitly even under a private process umask.
     archive = cli.backup(destination)
     assert destination.stat().st_mode & 0o777 == 0o755
     assert archive.stat().st_mode & 0o077 == 0
