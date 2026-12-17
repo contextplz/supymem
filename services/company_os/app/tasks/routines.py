@@ -30,6 +30,7 @@ SAFE_ACTIONS = {
     "outreach.draft": ("outreach.draft",),
     "tasks.reply_draft": ("outreach.draft",),
     "tasks.waitlist_summary": ("documents.read",),
+    "tasks.founder_review": ("documents.read",),
 }
 LOCAL_CAPABILITIES = {
     "research.deep": ("research",),
@@ -38,6 +39,7 @@ LOCAL_CAPABILITIES = {
     "outreach.draft": ("content",),
     "tasks.reply_draft": ("content",),
     "tasks.waitlist_summary": (),
+    "tasks.founder_review": ("background_work", "content"),
 }
 
 
@@ -220,8 +222,12 @@ async def create(venture_id, goal, *, timezone=None, quiet=None):
     work = work_text(goal)
     if not work:
         raise ValueError("What should your routine do?")
+    from app.tasks import founder_review
     with timezone_context(zone):
-        contract = await planner.preview(work, timezone=zone, now=moment, workspace_id=wid, venture_id=venture_id, routine=is_local())
+        if founder_review.requested(work):
+            contract = founder_review.contract(work)
+        else:
+            contract = await planner.preview(work, timezone=zone, now=moment, workspace_id=wid, venture_id=venture_id, routine=is_local())
     contract.kind, contract.trigger = "one_time", {"tz": zone}
     with db()() as session:
         _owner(session, venture_id)
@@ -357,6 +363,10 @@ def hold_step(session, task, run):
 def admit_step(session, task, run, step):
     scope = json.loads(task.scope_json)
     identifier = scope.get("routine_id")
+    if not identifier and step.skill == "tasks.founder_review":
+        return (is_local() and enabled() and (task.create_key or "").startswith("review-now:")
+                and bool(scope.get("routine_conversation_id")) and service.active_scope(session, task)
+                and local_blocker(task) is None)
     if not identifier:
         return True
     if not enabled():
@@ -473,6 +483,14 @@ async def fire(payload):
             session.commit()
             post(payload, reason, f"routine-blocked:{identifier}:{due.isoformat()}", conversation)
             return
+        review_digest = None
+        if scope["steps"][0]["skill"] == "tasks.founder_review":
+            from app.tasks import founder_review, reports
+            facts = founder_review.evidence(session, task)
+            review_digest = reports.payload_digest(facts)
+            if not facts or review_digest == trigger.get("review_digest"):
+                session.commit()
+                return
         try:
             contract = Contract.model_validate(definition)
             if not enabled() or not service.active_scope(session, task):
@@ -482,6 +500,8 @@ async def fire(payload):
                 contract=contract, start=False, create_key=f"routine-run:{identifier}:{due.isoformat()}")
             scope = json.loads(child.scope_json)
             scope.update(routine_id=identifier, routine_conversation_id=conversation)
+            if review_digest:
+                scope["review_digest"] = review_digest
             child.scope_json = json.dumps(scope)
             service.start_run(session, child, "initial")
             service.enqueue_owned(session, task, "routines.report", {"routine_id": identifier, "task_id": child.id,
@@ -534,6 +554,10 @@ def report(payload):
                 or (child.workspace_id, child.venture_id, child.owner_person_id) !=
                 (parent.workspace_id, parent.venture_id, parent.owner_person_id)):
             raise PermissionError("routine_result_scope_mismatch")
+        if json.loads(child.scope_json).get("review_digest"):
+            from app.ventures.lifecycle import is_paused
+            if child.state == "canceled" or is_paused(child.venture_id):
+                return
         if child.state not in service.TERMINAL | service.WAITING:
             moment = naive_utc() + timedelta(seconds=30)
             service.enqueue_owned(session, parent, "routines.report", {key: payload[key] for key in
@@ -544,6 +568,11 @@ def report(payload):
         run = session.scalar(select(TaskRun).where(TaskRun.task_id == child.id))
         artifact = (session.get(VentureDocument, "task-report:" + run.id)
                     or session.get(VentureDocument, "task-draft:" + run.id)) if run else None
+        if artifact and json.loads(child.scope_json).get("review_digest"):
+            from app.tasks.reports import verify_report
+            if not verify_report(session, task_id=child.id, run_id=run.id, workspace_id=child.workspace_id,
+                                 venture_id=child.venture_id)["verified"]:
+                return
         reason = json.loads(child.blocker_json) if child.blocker_json else None
         body = artifact.body_md if artifact and artifact.venture_id == child.venture_id else (
             " ".join(filter(None, (reason["reason"], reason.get("unblock_action")))) if reason else (
@@ -556,10 +585,17 @@ def report(payload):
     post(payload, body, f"routine-result:{child.id}", payload.get("conversation_id"), actions)
 
 
+def _manual_review(text):
+    return is_local() and isinstance(text, str) and bool(re.fullmatch(
+        r"run (?:a |my )?founder review now[.!?]?", text.strip(), re.I))
+
+
 def command(text):
     if not enabled():
         return None
     phrase = text.strip()
+    if _manual_review(phrase):
+        return "routines.create", {"goal": phrase}
     if re.fullmatch(r"(?:show|list) (?:my |the )?routines[.!?]?|(?:my )?routines[.!?]?", phrase, re.I):
         return "routines.list", {}
     match = re.fullmatch(r"(pause|delete|remove) (?:my )?routine\s+(.+)", phrase, re.I)
@@ -576,6 +612,9 @@ async def action(venture_id, name, payload):
     if resolve(venture_id).visibility != "private":
         raise HTTPException(403, "Manage your routines in your private chat.")
     if name == "routines.create":
+        if _manual_review(payload.get("goal")):
+            from app.tasks.founder_review import run_now
+            return await run_now(venture_id)
         try:
             item = await create(venture_id, payload["goal"], timezone=payload.get("timezone"), quiet=payload.get("quiet_hours"))
         except RoutineBlocked as exc:

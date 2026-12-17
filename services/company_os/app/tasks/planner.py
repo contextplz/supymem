@@ -178,7 +178,11 @@ def validate_contract(contract, *, goal):
         step.runs_on = skill.runs_on
         words = work_goal(step.subgoal or goal).lower().rstrip(".! ")
         canonical = True
-        if skill.name == "research.deep":
+        if skill.name == "tasks.founder_review":
+            from app.tasks.founder_review import requested
+            if not requested(goal) or len(contract.steps) != 1:
+                raise ValueError("Choose a private founder review in Routines.")
+        elif skill.name == "research.deep":
             canonical = bool(re.fullmatch(r"(?:research|review|analyze|investigate) (?:my|our|this|the) (?:current )?(?:idea|venture|business|startup)(?: in depth)?", words) or words == "research your idea")
         elif skill.name == "gtm.journey.prepare":
             canonical = bool(re.fullmatch(r"(?:find|research) (?:(?:my|our|new) )?(?:customers|prospects)(?: for (?:my|our|this) (?:venture|business))?(?: and (?:prepare|draft) (?:drafts|emails))?", words) or words == "find prospects and prepare drafts")
