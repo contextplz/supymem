@@ -1292,9 +1292,29 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
     env, case = local_routine_env, local_routine_env["case"]
     for model in (Experiment, IdeaSession, IdeaRevision, MoneyLedgerEntry, OpsStripeEvent):
         model.__table__.create(env["factory"].kw["bind"], checkfirst=True)
+    from app.db.models import ChatConversation, ChatMessage
+    from app.tasks.service import naive_utc
+    with env["factory"]() as session:
+        now = naive_utc()
+        session.add(ChatConversation(id="another_chat", workspace_id=case["workspace"], venture_id=case["venture"],
+            creator_person_id=case["actor"], visibility="private", title="Separate", creation_key="separate",
+            created_at=now, updated_at=now))
+        session.flush()
+        for index, (chat, body, citations) in enumerate([
+            (case["conversation"], "Pilot cases. " + "x " * 3000 + "Check all twelve outcomes.", [{"href": "https://example.org"}]),
+            ("another_chat", "Unrelated private notes", [{"href": "https://example.org"}]),
+            (case["conversation"], "Previous review", [{"client_request_id": "abc"}]),
+        ]):
+            session.add(ChatMessage(id=f"draft_{index}", venture_id=case["venture"], workspace_id=case["workspace"],
+                conversation_id=chat, role="assistant", kind="text", body_md=body, created_at=now,
+                citations_json=json.dumps(citations)))
+        session.commit()
     calls = []
 
     async def llm(messages, **options):
+        draft = json.loads(messages[1]["content"])["cited_draft"]
+        assert draft.startswith("Pilot cases.") and draft.endswith("Check all twelve outcomes.")
+        assert len(draft) <= 4000
         assert options["response_schema"] == founder_review.Review.model_json_schema()
         assert options["purpose"] == "task.draft"
         assert options["max_tokens"] == 2048

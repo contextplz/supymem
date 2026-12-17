@@ -358,6 +358,31 @@ def _evidence(text: str, *needles: str) -> str:
         for position, needle in zip(positions, needles))[:1000]
 
 
+_APPLICATION_FORM = re.compile(
+    r"\b(?:job application|applying for|cover letter|(?:upload|attach|submit) (?:your )?(?:résumé|resume|cv)|"
+    r"(?:résumé|resume|cv) (?:upload|submission)s?)\b", re.I)
+
+
+def _contact_form(url: str, visible: str) -> str | None:
+    # Job applications commonly include the same name, email and message fields.
+    if re.search(r"/(?:careers?|jobs?|employment|join[-_]our[-_]team)(?:[-_/]|$)", unquote(urlsplit(url).path), re.I):
+        return None
+    forms = re.findall(r"<form\b[\s\S]*?</form>", visible, re.I)
+    if not forms:
+        if _APPLICATION_FORM.search(visible):
+            return None
+        match = re.search(r"\b(?:contact|enquiry) form\b|\bsend (?:us |a |me )?(?:message|enquiry)\b|\b(?:fill (?:out|in)|complete) (?:the |my )?form below\b", visible, re.I)
+        match = match or re.search(r"\b(?:your |first |last )?name\b[\s\S]{0,180}\b(?:your )?email\b[\s\S]{0,180}\b(?:your )?message\b", visible, re.I)
+        return match[0] if match and re.search(r"\b(?:contact|enquiry|message)\b", match[0] + " " + url, re.I) else None
+    for form in forms:
+        if _APPLICATION_FORM.search(form) or re.search(r"""\b(?:name|id)=["'][^"']*\b(?:resume|cv)\b""", form, re.I):
+            continue
+        if re.search(r"\b(?:contact|enquiry|message)\b", form, re.I) or (
+                re.search(r"<textarea\b", form, re.I) and re.search(r"""<input\b[^>]*(?:type|name)=["']email""", form, re.I)):
+            return form
+    return None
+
+
 def extract(host: str, pages: list[tuple[str, str]], *, published_mailboxes: bool = False) -> dict:
     """Facts a company publishes across its pages [(url, html-or-markdown)]. No inference, no network."""
     result: dict = {"name": None, "email": None, "email_page": None, "email_quote": None, "country": None, "country_source": None, "country_page": None, "people": [], "contacts": [], "contact_form": None, "phone": None, "booking": None}
@@ -375,12 +400,8 @@ def extract(host: str, pages: list[tuple[str, str]], *, published_mailboxes: boo
             link = html.unescape(match[1] or match[2])
             if not result["booking"] and booking_url(link):
                 result["booking"] = {"url": link, "source_url": url, "quote": match[0]}
-        form = re.search(r"<form\b[\s\S]*?</form>|\b(?:contact|enquiry) form\b|\bsend (?:us |a |me )?(?:message|enquiry)\b|\b(?:fill (?:out|in)|complete) (?:the |my )?form below\b", visible, re.I)
-        if not form:
-            form = re.search(r"\b(?:your |first |last )?name\b[\s\S]{0,180}\b(?:your )?email\b[\s\S]{0,180}\b(?:your )?message\b", visible, re.I)
-        if not result["contact_form"] and form and (re.search(r"\b(?:contact|enquiry|message)\b", form[0] + " " + url, re.I)
-                or re.search(r'<textarea\b', form[0], re.I) and re.search(r'<input\b[^>]*(?:type|name)=["\']email', form[0], re.I)):
-            result["contact_form"] = {"url": url, "source_url": url, "quote": _evidence(raw, form[0][:100])}
+        if not result["contact_form"] and (form := _contact_form(url, visible)):
+            result["contact_form"] = {"url": url, "source_url": url, "quote": _evidence(raw, form[:100])}
         if not result["phone"]:
             for phone, proof in ld_phones:
                 if 8 <= len(re.sub(r"\D", "", phone)) <= 15:

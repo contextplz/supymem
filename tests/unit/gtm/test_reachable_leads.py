@@ -609,6 +609,23 @@ def test_consumer_people_are_search_only_and_no_company_contacts(journey_db, mon
         assert session.query(GtmTouch).count() == 0
 
 
+def test_job_application_never_becomes_the_business_contact_form(journey_db):
+    from app.gtm import enrich
+
+    host = "bakery.example"
+    careers = "https://bakery.example/careers-at-bakery/"
+    contact = "https://bakery.example/contact/"
+    fields = '<input type="email"><textarea name="message"></textarea>'
+    application = f"<form>I am applying for Baker. Upload your resume. {fields}</form>"
+    general = f"<form>General enquiries {fields}</form>"
+    for page in [(careers, f"<form>{fields}</form>"), (contact, application),
+                 (contact, "Name Email I am applying for Baker Message Upload your resume")]:
+        assert enrich.extract(host, [page])["contact_form"] is None
+    pages = [(careers, application), (contact, application + general)]
+    form = enrich.extract(host, pages)["contact_form"]
+    assert form["url"] == contact and "General enquiries" in form["quote"]
+
+
 def test_published_contacts_stay_first_party_and_attributed(journey_db, monkeypatch):
     from app.gtm import enrich, reachable
     monkeypatch.setattr(enrich, "_FREE_MAIL", enrich._FREE_MAIL | {"personal-mail.example"})

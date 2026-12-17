@@ -64,6 +64,31 @@ def _latest_test(session, wid, vid, direction):
     return None
 
 
+def _cited_draft(session, task):
+    """Only prior sourced work in this private chat. Reviews never cite URLs."""
+    from app.db.models import ChatConversation, ChatMessage
+
+    if isinstance(task, Task):
+        chat = json.loads(task.scope_json).get("routine_conversation_id")
+        owner = task.owner_person_id
+    else:
+        chat, owner = task.id, task.actor_id
+    row = session.scalar(select(ChatMessage.body_md).join(ChatConversation,
+        ChatConversation.id == ChatMessage.conversation_id).where(
+        ChatConversation.id == chat, ChatConversation.creator_person_id == owner,
+        ChatConversation.visibility == "private", ChatConversation.archived_at.is_(None),
+        ChatConversation.venture_id == task.venture_id, ChatConversation.workspace_id == task.workspace_id,
+        ChatMessage.venture_id == task.venture_id, ChatMessage.workspace_id == task.workspace_id,
+        ChatMessage.role == "assistant", ChatMessage.kind == "text",
+        ChatMessage.citations_json.contains('"href"'))
+        .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
+    if not row:
+        return ""
+    # Keep the conclusion and proposed test even when the examples are long.
+    excerpt = row if len(row) <= 4000 else row[:1950] + "\n…\n" + row[-2000:]
+    return _quoted(excerpt, 4000)
+
+
 def evidence(session, task):
     from app.ventures.lifecycle import is_paused
     from app.money.summary import verified_customer_payment
@@ -86,6 +111,8 @@ def evidence(session, task):
     facts = {k: text for k, v in facts.items() if (text := _quoted(v, 1600))}
     if not facts:
         return {}
+    if draft := _cited_draft(session, task):
+        facts["cited_draft"] = draft
     latest = _latest_test(session, wid, vid, (idea.current_revision_id if idea else None) or "")
     if latest:
         facts["experiment"] = latest
@@ -145,6 +172,7 @@ async def prepare(factory, step_id):
                 "and explain the decision using a specific fact. Responses are app-recorded totals, never founder "
                 "self-reports. Missing data is unknown. Never infer zero activity or lack of demand from silence. "
                 "If the founder specified a private test, work through it in the draft before suggesting outreach. "
+                "A cited_draft is prior AI work in this chat, not customer evidence. Advance its proposed test. "
                 "Use the stated cases and decision criteria. Label simulations and identify what needs verification. "
                 "Otherwise prepare a usable private draft. Start directly with the work, without a title, heading "
                 "or 'Private draft' label. Build on the last concluded experiment instead of repeating it. "

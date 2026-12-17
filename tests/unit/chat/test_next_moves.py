@@ -1800,3 +1800,55 @@ def test_explicit_next_step_chooses_from_evidence_without_accepting_model_action
     state["paused"] = True
     assert execute._whats_next(vid)["stage"] == "Paused"
     assert len(calls) == 8
+
+
+def test_private_work_stays_last_until_founder_requests_next_step(env, monkeypatch):
+    from app.chat import conversations, next_moves
+    from app.chat.store import append_message, list_messages
+    from app.db.models import Venture, Workspace
+    from app.state import db
+    from app.tenancy import bind
+
+    _, vid, clock = env
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with db()() as session:
+        workspace_id = session.get(Venture, vid).workspace_id
+        actor = session.get(Workspace, workspace_id).owner_id
+    calls = []
+    action = {"label": "Research your audience", "action": "research.prepare"}
+
+    def compose(*args, **kwargs):
+        calls.append(vid)
+        return {"kind": "next_moves", "body_md": "Research your audience.", "stage": "Idea",
+                "actions": [action], "citations": []}
+
+    def save(role, text, **kwargs):
+        clock["now"] += timedelta(seconds=1)
+        return append_message(vid, role=role, body_md=text, **kwargs)
+
+    monkeypatch.setattr(next_moves, "compose", compose)
+    with bind(workspace_id=workspace_id, venture_id=vid, actor=actor):
+        conversation = conversations.create(vid, idempotency_key="private-review")
+        with conversations.bind_conversation(vid, conversation["id"]):
+            for request, reply, options in [
+                ("Produce the support decision cards here. No external action.",
+                 "Check each fictional refund against its status. Test six tickets privately.", {}),
+                ("How can I try this privately?", "Use fictional data.\n\nYour next step: Test six tickets privately.", {}),
+                ("What changed for refunds?", "The reference can be pending, available or unavailable.",
+                 {"citations": [{"label": "Changelog", "href": "https://example.org/changelog"}],
+                  "actions": [{"label": "Open changelog", "href": "https://example.org/changelog"}]}),
+                ("Every Monday at 9, run a founder review.",
+                 "Your routine is saved: Founder review (task_1).\nNext run: Monday.\nYou can pause it in your private chat.", {}),
+                ("Remind me tomorrow to review this.", "I will remind you tomorrow.", {"kind": "reminder"}),
+            ]:
+                save("user", request)
+                saved = save("assistant", reply, **options)
+                for _ in range(2):
+                    assert not next_moves.post(vid, conversation_id=conversation["id"])
+                assert list_messages(vid)[-1]["id"] == saved["id"]
+                assert not calls
+
+            save("user", "What should I do next?")
+            explicit = save("assistant", "Research your audience.")
+            assert explicit["actions"][0]["action"] == "research.prepare"
+            assert calls == [vid]
