@@ -38,3 +38,24 @@ jobs:
           Get-ChildItem $env:TEMP -Directory -Filter 'desktop-smoke-*' | ForEach-Object {
             Get-ChildItem $_.FullName -Filter 'desktop-local-*.log' -Recurse | ForEach-Object { Get-Content $_.FullName -Tail 36 }
           }
+          $local = Join-Path $env:RUNNER_TEMP 'Supymem Local/local'
+          $python = (Get-ChildItem "$local/runtime/*/python.exe").FullName
+          $env:SUPYMEM_MODE = 'local'
+          $env:APP_ENV = 'local'
+          $env:COMPANY_OS_DATA_DIR = Join-Path $env:RUNNER_TEMP 'clean-example'
+          $env:APP_ROLE = 'api'
+          @'
+          import sys, pathlib, traceback
+          root = pathlib.Path(sys.argv[1])
+          sys.path[:0] = [str(root/"services/company_os"), str(root/"packages"), str(pathlib.Path(sys.executable).parent/"Lib/site-packages")]
+          try:
+              import desktop_runtime.__main__
+              import app.cli_local
+              from desktop_runtime.maintenance import run
+              run()
+          except Exception as exc:
+              traceback.print_tb(exc.__traceback__)
+              print(type(exc).__name__, getattr(exc, 'winerror', None), getattr(exc, 'name', None))
+              raise SystemExit(1)
+          '@ | & $python -I - "$local"
+          Write-Host "Maintenance exit code $LASTEXITCODE"
