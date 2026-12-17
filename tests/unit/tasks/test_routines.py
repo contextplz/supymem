@@ -1301,7 +1301,7 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
             created_at=now, updated_at=now))
         session.flush()
         for index, (chat, body, citations) in enumerate([
-            (case["conversation"], "Pilot cases. " + "x " * 3000 + "Check all twelve outcomes.", [{"href": "https://example.org"}]),
+            (case["conversation"], "Pilot cases. " + "x " * 2200 + "Case six failed." + "y " * 2400 + "Check all twelve outcomes.", [{"href": "https://example.org"}]),
             ("another_chat", "Unrelated private notes", [{"href": "https://example.org"}]),
             (case["conversation"], "Previous review", [{"client_request_id": "abc"}]),
         ]):
@@ -1312,12 +1312,12 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
     calls = []
 
     async def llm(messages, **options):
-        draft = json.loads(messages[1]["content"])["cited_draft"]
+        draft = json.loads(messages[1]["content"])["draft"]
         assert draft.startswith("Pilot cases.") and draft.endswith("Check all twelve outcomes.")
-        assert len(draft) <= 4000
+        assert "Case six failed." in draft and len(draft) <= 16000
         assert options["response_schema"] == founder_review.Review.model_json_schema()
         assert options["purpose"] == "task.draft"
-        assert options["max_tokens"] == 2048
+        assert options["max_tokens"] == 3072
         assert "before suggesting outreach" in messages[0]["content"]
         assert "Missing data is unknown" in messages[0]["content"]
         assert "responses" not in json.loads(messages[1]["content"])
@@ -1356,3 +1356,11 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
 def test_schedule_receipt_converts_utc_to_the_routine_timezone(local_routine_env):
     item = {"timezone": "Asia/Kolkata", "next_fire_at": "2026-12-17T18:55:00+00:00"}
     assert local_routine_env["routines"]._next_run(item) == "18 Dec 2026, 00:25 (Asia/Kolkata)"
+
+
+def test_review_preserves_complete_multi_case_answer(local_routine_env):
+    from app.tasks.founder_review import Review, render
+
+    draft = "\n".join(f"Case {i} " + "An illustrative example. " * 15 + "Outcome uncertain." for i in range(6))
+    review = Review(source="draft", why="The draft suggests a simulation.", next_step="Run the examples.", draft=draft)
+    assert render(review).endswith(draft)

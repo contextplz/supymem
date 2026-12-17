@@ -270,7 +270,7 @@ pub(crate) fn private_windows(file: &std::fs::File) -> bool {
             let mut ace = std::ptr::null_mut();
             if GetAce(acl, 0, &mut ace) == 0 || ace.is_null() { return false; }
             let header = ace.cast::<u8>();
-            *header == 0 && *header.add(1) == 0 && EqualSid(header.add(8).cast_mut().cast(), sid) != 0
+            *header == 0 && *header.add(1) == 0 && EqualSid(header.add(8).cast(), sid) != 0
         })();
         if !token.is_null() { CloseHandle(token); }
         LocalFree(descriptor);
