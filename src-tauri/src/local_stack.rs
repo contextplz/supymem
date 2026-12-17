@@ -148,6 +148,7 @@ pub(crate) fn data_dir(override_path: Option<PathBuf>) -> PathBuf {
 }
 
 pub(crate) fn prepare_data_dir(path: &std::path::Path, _resource_dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(not(windows))]
     if path != data_dir(None) { return Ok(()); }
     let legacy = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."))
         .join(env!("CARGO_PKG_NAME")).join("local");
@@ -171,7 +172,7 @@ pub(crate) fn prepare_data_dir(path: &std::path::Path, _resource_dir: &std::path
 #[cfg(windows)]
 const WINDOWS_RELOCATION: &str = r#"import sys
 from pathlib import Path
-root, legacy, target = map(Path, sys.argv[1:])
+root, legacy, target = map(Path, sys.argv[1:4])
 runtime = Path(sys.executable).parent
 sys.path[:0] = [str(root / "services/company_os"), str(root / "packages"), str(runtime / "Lib/site-packages")]
 import hashlib
@@ -181,6 +182,12 @@ import stat
 from contextlib import ExitStack
 from app.core.local_process import check_private, file_lock, open_private
 from app.core.local_windows import atomic_write, private_directory
+
+# Elevated Windows processes may assign ordinary directories to the Administrators group.
+# Create even a new workspace with its actual user as owner before Rust opens logs.
+if sys.argv[4:] == ["--init-only"]:
+    private_directory(target)
+    sys.exit(0)
 
 def directory_identity(path):
     try:
@@ -242,7 +249,7 @@ with ExitStack() as locks:
         record = legacy / ".data-directory.json"
         if not record.exists():
             atomic_write(record, json.dumps({"source_roots": [str(legacy.resolve())]}).encode())
-    elif target.exists():
+    else:
         private_directory(target)
     if not resuming and any(sources):
         atomic_write(journal, json.dumps(plan).encode())
@@ -273,8 +280,9 @@ fn migrate_windows_data_dir(legacy: &std::path::Path, target: &std::path::Path, 
         if let Some(value) = std::env::var_os(name) { command.env(name, value); }
     }
     set_openssl_conf(&mut command, resources);
-    let output = command.args(["-I", "-c", WINDOWS_RELOCATION]).arg(resources.join("local"))
-        .arg(legacy).arg(target).env("SUPYMEM_MODE", "local").env("APP_ENV", "local")
+    command.args(["-I", "-c", WINDOWS_RELOCATION]).arg(resources.join("local")).arg(legacy).arg(target);
+    if target != data_dir(None) { command.arg("--init-only"); }
+    let output = command.env("SUPYMEM_MODE", "local").env("APP_ENV", "local")
         .current_dir(resources).stdin(Stdio::null()).output()?;
     if output.status.code() == Some(3) {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "Both destinations contain saved work"));

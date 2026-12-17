@@ -97,6 +97,10 @@ test('message selection survives unchanged Markdown polls and pointer handlers l
       assert.equal(next.props.dangerouslySetInnerHTML, first.props.dangerouslySetInnerHTML, 'no innerHTML write can replace the selected text nodes');
       assert.equal(selection.anchorNode, selectedNode);
     }
+    // A native accessibility preview can end at 512 characters within the last text node.
+    const draft = Array.from({length: 36}, (_, i) => `Case ${i + 1}. Check the saved result before recommending a next step.`).join('\n');
+    const review = ChatMessageText({text: `${text}\n\n**Private draft**\n${draft}`});
+    assert.ok(review.props.dangerouslySetInnerHTML.__html.endsWith(`<strong>Private draft</strong>\n${draft}`));
     const changed = ChatMessageText({text: text + ' <script>alert(1)</script>'});
     assert.notEqual(changed.props.dangerouslySetInnerHTML, first.props.dangerouslySetInnerHTML);
     assert.match(changed.props.dangerouslySetInnerHTML.__html, /&lt;script&gt;/);

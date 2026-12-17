@@ -438,7 +438,8 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       }
     };
     if (local) {
-      const stop = watchActivity(activity, poll, false);
+      // Scheduled replies can land after the final activity event.
+      const stop = watchActivity(activity, poll, false, { reconcile: true });
       return () => { live = false; controller.abort(); stop(); };
     }
     timer = window.setTimeout(() => void poll(), delay);

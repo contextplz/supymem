@@ -361,6 +361,11 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
         if visible { ns.orderFrontRegardless(); } else { ns.orderOut(None); }
     }
     script(app, format!("window.__mascotVisible={visible}"));
+    update_menu(app, visible);
+    Ok(())
+}
+
+fn update_menu(app: &AppHandle, visible: bool) {
     if let Some(menu) = app.menu() {
         for entry in menu.items().unwrap_or_default() {
             if let tauri::menu::MenuItemKind::Submenu(submenu) = entry {
@@ -370,7 +375,6 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
             }
         }
     }
-    Ok(())
 }
 
 fn script(app: &AppHandle, js: String) {
@@ -520,6 +524,7 @@ fn context_menu(app: &AppHandle) -> Result<(), String> {
 pub fn install(app: &AppHandle) -> Result<(), String> {
     let visible = crate::charlie_prefs::load(&crate::supervisor::conventional_data_dir());
     VISIBLE.store(visible, Ordering::Release);
+    update_menu(app, visible);
     if let Some(old) = app.get_webview_window("mascot") {
         let _ = old.close();
     }

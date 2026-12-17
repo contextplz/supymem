@@ -614,6 +614,33 @@ def test_builtin_yahoo_reads_product_results_without_navigation_text(local, monk
     assert local.query not in caplog.text and local.url not in caplog.text
 
 
+@pytest.mark.parametrize("backend", ["duckduckgo", "yahoo"])
+def test_builtin_nested_results_keep_their_own_title_link_and_snippet(local, monkeypatch, backend):
+    from ddgs.http_client import HttpClient
+    from app.signals import research
+
+    # An unclosed result wrapper makes the rest of the search page its descendants.
+    cards = [
+        ("DoughOps, Less Waste. A <b>Better</b> Bakery Day.", "First <em>snippet</em>"),
+        ("Bakery Unsold Tracker", "Second snippet"),
+        ("SmartBakes | AI Bakery Demand Forecasting", "Third snippet"),
+    ]
+    page = "<main>"
+    for index, (title, snippet) in enumerate(cards):
+        link = f"{local.url}/{index}"
+        page += (f'<div class="result__body"><h2>{title}</h2><a href="{link}">{snippet}</a>'
+                 if backend == "duckduckgo" else
+                 f'<section class="algo"><div class="compTitle"><h3><a href="{link}">{title}</a></h3></div>'
+                 f'<div class="compText">{snippet}</div>')
+    monkeypatch.setattr(HttpClient, "request", lambda *args, **kwargs: SimpleNamespace(status_code=200, text=page))
+    rows = research._ddgs_text(local.query, backend=backend)
+    assert [(row["href"], row["title"], row["body"]) for row in rows] == [
+        (f"{local.url}/0", "DoughOps, Less Waste. A Better Bakery Day.", "First snippet"),
+        (f"{local.url}/1", "Bakery Unsold Tracker", "Second snippet"),
+        (f"{local.url}/2", "SmartBakes | AI Bakery Demand Forecasting", "Third snippet"),
+    ]
+
+
 def test_builtin_search_filters_and_ranks_recorded_engine_rows(local, monkeypatch):
     from html import escape
     from urllib.parse import quote, urlsplit

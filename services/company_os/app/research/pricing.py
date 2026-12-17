@@ -8,7 +8,7 @@ _NUMBER = r"\d+(?:[.,]\d+)*(?:[KMB])?"
 _MONEY = rf"(?:[$€£₹]\s*{_NUMBER}|\b(?:USD|EUR|GBP|INR)\s*{_NUMBER}|\b{_NUMBER}\s*(?:USD|EUR|GBP|INR))"
 _AMOUNT = re.compile(_MONEY + r"(?!\w|[.,]\d)", re.I)
 _OFFER = re.compile(r"\b(?:pric(?:e|es|ing)|plans?|tiers?|subscriptions?|licen[cs]es?|packages?|fees?|billed|billing|one[- ]time)\b|\bper[- ](?:seat|user|license|request)\b|/(?:seat|user|license|request)\b", re.I)
-_DIRECT_COST = re.compile(r"\bcosts?\s*(?:(?:is|are|starts? at)\s*|:\s*)?" + _MONEY + r"(?!\w|[.,]\d)", re.I)
+_DIRECT_COST = re.compile(r"\b(?:software|app|tool|service|product|platform|membership)\s+costs?\s*(?:(?:is|are|starts? at)\s*|:\s*)?" + _MONEY + r"(?!\w|[.,]\d)", re.I)
 _BILLING = re.compile(r"\b(?:per month|per year|monthly|annually|yearly)\b|/(?:mo|month|yr|year)\b", re.I)
 _TIER_ROW = re.compile(r"^(?:\|\s*)?(?:basic|starter|standard|pro|premium|team|business|growth|enterprise)\b\s*(?:(?:plan|tier)\s*)?(?:[:|—–-]\s*|\s+(?=[$€£₹]|\d|USD|EUR|GBP|INR))", re.I)
 _FREE = re.compile(r"\b(?:free (?:plan|tier)|(?:plan|tier) is free|no[- ]cost (?:plan|tier))\b", re.I)

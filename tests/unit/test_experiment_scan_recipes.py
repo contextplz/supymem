@@ -688,3 +688,19 @@ def test_scan_topic_wins_over_generic_review(request_text, expected):
     from app.chat.experiments import scan_request
 
     assert scan_request(request_text) == expected
+
+
+def test_pricing_uses_the_products_own_offer_not_calculator_costs_or_demo_hosting():
+    from tests.company_os_harness import load_company_os_app
+    load_company_os_app()
+    from app.experiments import autonomous
+    from core.clock import utcnow
+
+    icp = {"problem": "bakery production planning", "competitors": []}
+    hit = {"title": "Bakery production planning", "url": "https://seller.example/"}
+    demo = {**hit, "title": hit["title"] + " · Built with Example", "url": "https://builder.example/p/demo"}
+    quote = "You can start building on the free tier with a preview URL; production hosting and a custom domain start at Starter ($25/mo)."
+    assert autonomous._price(icp, demo, quote, {}, utcnow(), {}) is None
+    page = "Current monthly waste cost$936\nLabor cost: $40/month\nThe Pro plan costs $49/month."
+    result = autonomous._price(icp, hit, page, {}, utcnow(), {})
+    assert [point["price"] for point in result["price_points"]] == ["$49"]

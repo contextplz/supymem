@@ -201,7 +201,7 @@ def _builtin_search_sync(query: str, limit: int, deadline: float) -> list[dict]:
 
     global _builtin_next_at
     ENGINES["text"].setdefault("bing", Bing)
-    key = cache_key("builtin", "search-v8", [query, limit])
+    key = cache_key("builtin", "search-v9", [query, limit])
 
     def load(cache_id):
         try:

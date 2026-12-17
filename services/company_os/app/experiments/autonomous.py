@@ -366,7 +366,7 @@ def _pricing_queries(icp):
     return [f'"{name}" pricing plans' for name in names] if names else [
         f'{category} software pricing plans',
         f'{category} app subscription pricing',
-        f'{category} service pricing',
+        f'{icp.get("who") or category} software "per month" pricing',
     ]
 
 
@@ -470,7 +470,7 @@ RECIPES = {
         "hypothesis_template": "Public alternatives for {task} give {who} observable price anchors.",
         "query_builder": _pricing_queries, "recency": "", "pages": MAX_PAGES, "extractor": "price",
         "metric": "priced_products", "thresholds": _thresholds(2, 1, 2),
-        "method": "Read up to {pages} public offering pages; record only explicit product prices, billing periods and source links. Revenue and salaries are not prices."},
+        "method": "Read up to {pages} public pages for product offers, billing periods and sources. Exclude operating costs, revenue, salaries and demo hosting."},
     "workarounds": {"title": "Workaround inventory", "question": "Q1", "catalog_key": "E05_workarounds",
         "hypothesis_template": "{who} already pay for workarounds for {problem}.",
         "query_builder": _workaround_queries, "recency": "", "pages": MAX_PAGES, "extractor": "workaround",
@@ -1078,6 +1078,9 @@ def _price(icp, hit, text, metadata, now, context):
     from app.research.pricing import pricing_evidence_quote, pricing_point
     from app.research.selection import _offering_page
 
+    # Builder galleries quote the cost to host or clone a demo, not its selling price.
+    if re.search(r"\b(?:built|made|created) (?:with|using|on)\b", str(hit.get("title") or ""), re.I):
+        return None
     competitors = _competitor_names(icp)
     names = [name for name in competitors if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", str(hit.get("title") or ""), re.I)]
     mentioned = [name for name in competitors if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.I)]

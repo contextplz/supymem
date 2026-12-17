@@ -134,9 +134,18 @@ def evidence(session, task):
 class Review(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     source: str = Field(min_length=1, max_length=40)
-    why: str = Field(min_length=1, max_length=360)
-    next_step: str = Field(min_length=1, max_length=240)
-    draft: str = Field(min_length=1, max_length=6000)
+    why: str = Field(min_length=1, max_length=360, description="Explain the decisive fact in one sentence under 35 words.")
+    next_step: str = Field(min_length=1, max_length=240, description="One short sentence under 15 words. Put details in the draft.")
+    draft: str = Field(min_length=1, max_length=6000, description="Finish the work in under 700 words.")
+
+    @classmethod
+    def response_schema(cls):
+        # Constrained generation can close a JSON string mid-sentence at maxLength.
+        # Let the model finish, then enforce storage limits in model_validate_json.
+        schema = cls.model_json_schema()
+        for name in ("next_step", "why", "draft"):
+            schema["properties"][name].pop("maxLength")
+        return schema
 
 
 def render(review):
@@ -181,7 +190,7 @@ async def prepare(factory, step_id):
                 "attribute it to an experiment. No links, invented facts or claims of actions taken."},
             {"role": "user", "content": json.dumps(facts)}],
             purpose="task.draft", workspace_id=wid, venture_id=vid, tier="pro", max_tokens=3072,
-            request_id="founder-review:" + rid, response_schema=Review.model_json_schema())
+            request_id="founder-review:" + rid, response_schema=Review.response_schema())
     if len(result.choices) != 1 or result.choices[0].finish_reason != "stop":
         raise ValueError("founder_review_incomplete")
     review = Review.model_validate_json(result.choices[0].message.content)
@@ -254,7 +263,7 @@ async def run_now(venture_id):
         if not facts:
             return reply("Review unavailable. Open an active venture with a saved idea and try again.")
         digest = reports.payload_digest(facts)
-        key = "review-now:" + reports.payload_digest([workspace.id, venture_id, person.id, chat.id, digest])
+        key = "review-now:v2:" + reports.payload_digest([workspace.id, venture_id, person.id, chat.id, digest])
         task = service.create(session, workspace_id=workspace.id, venture_id=venture_id, owner_person_id=person.id,
             contract=contract("run a founder review"), start=False, create_key=key)
         if reason := routines.local_blocker(task):

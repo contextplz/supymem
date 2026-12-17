@@ -31,7 +31,7 @@ Model calls can include your idea, saved preferences, research, build status and
 
 ## Work while you’re away
 
-Open **New chat** in a venture and ask “Run a founder review now.” Charlie uses saved evidence to choose a next step and prepare a private draft. For a recurring review, ask “Every morning run a founder review.” Keep the desktop app open and the computer awake. An unchanged review can skip a model call. Open **Company controls** to adjust time zones and quiet hours. Ask “Pause routine Private founder review” to stop it. Reviews can use your model budget. They can’t send, publish or spend on your behalf.
+In a private chat, ask “Run a founder review now.” Charlie uses saved evidence to choose a next step and prepare a private draft. To build on a draft with sources, ask in the same chat. Charlie can use the latest cited draft there. For a recurring review, ask “Every morning run a founder review.” Keep the desktop app open and the computer awake. An unchanged review can skip a model call. Open **Company controls** to adjust time zones and quiet hours. Ask “Pause routine Private founder review” to stop it. Reviews can use your model budget. They can’t send, publish or spend on your behalf.
 
 ## Draft a form on Mac
 
@@ -59,7 +59,7 @@ Use `./start --build` on Mac or `.\start.ps1 --build` on Windows. Look in `src-t
 
 ## Known issues
 
-Customer search and requested scans are available. Both completed in offline fixture checks on November 18, 2026, but customer searches and requested scans did not complete in live checks on November 15, 2026. Live acceptance is still pending. If your request stalls, open **Settings > Capabilities** and check **Research**, plus **Find customers** for a search or **Run your experiments** for a scan. Follow the setup steps shown, then retry and verify that the work finishes. Partial leads or a scan plan alone are not completed results.
+Customer searches can return fewer matches than requested. In a live Mac trial, one of three requested bakeries matched. Check each candidate against its source. Requested scans still need live verification. If your request stalls, open **Settings > Capabilities** and check **Research**, plus **Find customers** for a search or **Run your experiments** for a scan. Follow the setup steps shown, then retry and verify that the work finishes. Partial leads or a scan plan alone are not completed results.
 
 A failed page build cannot be published. Connect a supported tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
 

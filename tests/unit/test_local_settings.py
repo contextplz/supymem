@@ -382,6 +382,12 @@ def test_windows_directory_acl_preserves_data_and_rejects_foreign_owners_and_lin
     local_windows.private_directory(root)
     assert opened[-1] == 0x60080
     assert validated[-1] == {"directory": True}
+    functions["CreateDirectoryW"] = lambda *_: False
+    monkeypatch.setattr(local_windows.ctypes, "get_last_error", lambda: 183, raising=False)
+    monkeypatch.setattr(local_windows.ctypes, "WinError", lambda code: FileExistsError(code, "exists"), raising=False)
+    with pytest.raises(FileExistsError):
+        local_windows.private_directory(root, exist_ok=False)
+    assert saved.read_text() == domain
 
 
 def test_windows_local_storage_uses_native_permissions_and_locks(local_settings, monkeypatch):
