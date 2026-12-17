@@ -728,3 +728,20 @@ def test_compound_fees_and_review_sites_cannot_supply_a_standalone_price():
     assert report["outcome"] == "inconclusive"
     reply = autonomous.result_reply({**spec, "result": report})
     assert all(action.get("action") != "experiment.page.prepare" for action in reply["actions"])
+
+
+def test_local_scan_explains_search_limits_without_recommending_an_unrelated_action(research_snapshot):
+    from app.experiments import autonomous
+    from app.research.local_providers import SearchEngineLimited, SEARCH_LIMITED
+
+    if not autonomous.is_local():
+        pytest.skip("Built-in search belongs to desktop workspaces.")
+
+    async def search(query, **kwargs):
+        raise SearchEngineLimited("provider exception details")
+
+    provider = SimpleNamespace(name="duckduckgo", search_micro=0, scrape_micro=0, search=search)
+    spec = next(item for item in autonomous.select_runnable(research_snapshot, provider) if item["scan"] == "pricing")
+    assert asyncio.run(autonomous._scan(spec, provider))["error"] == SEARCH_LIMITED
+    line = autonomous._outcome_line(spec, {"priced_products": 0, "events": 0})
+    assert "what each seller charges" in line and "these people" not in line
