@@ -366,7 +366,7 @@ def _pricing_queries(icp):
     return [f'"{name}" pricing plans' for name in names] if names else [
         f'{category} software pricing plans',
         f'{category} app subscription pricing',
-        f'{category} service pricing',
+        f'{icp.get("who") or category} software "per month" pricing',
     ]
 
 

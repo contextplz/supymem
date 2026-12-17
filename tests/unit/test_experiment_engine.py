@@ -61,6 +61,10 @@ def test_ranking_scores_reasons_and_guardrails_across_domains():
         done = {**experiment, "state": "concluded", "ended_at": now - timedelta(days=13)}
         assert "14 days" in engine.blocked_reason(experiment, [done], now)
         assert "14 days" in engine.blocked_reason({**experiment, "window_end": "tomorrow", "fingerprint": "daily"}, [done], now)
+        old = {**done, "runner": "scan", "queries": ["bakery pricing"]}
+        scan = {**experiment, "runner": "scan", "queries": ["bakery pricing"]}
+        assert "14 days" in engine.blocked_reason(scan, [old], now)
+        assert not engine.blocked_reason({**scan, "queries": ["bakery annual subscription"]}, [old], now)
         assert not engine.blocked_reason({**experiment, "icp": {"who": "different"}}, [done], now)
         assert not engine.blocked_reason({**experiment, "angles": [{"replies": 1}]}, [done], now)
         assert not engine.blocked_reason({**experiment, "input_fingerprint": "new"}, [{**done, "input_fingerprint": "old"}], now)
