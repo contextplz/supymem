@@ -22,11 +22,12 @@ _PROPOSED_PRICE = re.compile(r"\b(?:suggested|proposed|hypothetical|estimated)\s
 _CLAUSE_BREAK = re.compile(r";\s*|,\s+|\s+(?:and|but|while|whereas)\s+", re.I)
 
 
-def _offer_clause(clause: str) -> bool:
+def _offer_clause(clause: str, product: str = "") -> bool:
     return not (_financial_clause(clause) or _MISSING_PRICE.search(clause)
                 or _PROPOSED_PRICE.search(clause)) and bool(
         _FREE.search(clause) or (_AMOUNT.search(clause) and (
             _OFFER.search(clause) or _DIRECT_COST.search(clause)
+            or (product and re.search(r"(?<!\w)" + re.escape(product) + r"\s+costs\s+" + _MONEY, clause, re.I))
             or (_TIER_ROW.match(clause) and _BILLING.search(clause)))))
 
 
@@ -34,7 +35,7 @@ def _financial_clause(clause: str) -> bool:
     return bool(_FINANCIAL_METRIC.search(clause) or _FINANCIAL_AMOUNT_VERB.search(clause))
 
 
-def pricing_evidence_quote(quote: str | None) -> str | None:
+def pricing_evidence_quote(quote: str | None, product: str = "") -> str | None:
     """Keep only an excerpt sentence that actually states a product price or free tier.
 
     Money and a billing period alone can describe revenue, wages or funding.
@@ -48,7 +49,7 @@ def pricing_evidence_quote(quote: str | None) -> str | None:
         sentence = sentence.strip()
         if len(sentence) > 2000:
             continue
-        if _offer_clause(sentence):
+        if _offer_clause(sentence, product):
             amount = _AMOUNT.search(sentence)
             period = _BILLING.search(sentence, amount.end()) if amount else None
             if period and re.search(r"\b(?:demo|youtube|subscribers|tap to unmute)\b", sentence, re.I):
@@ -61,7 +62,7 @@ def pricing_evidence_quote(quote: str | None) -> str | None:
         if _financial_clause(sentence):
             for clause in _CLAUSE_BREAK.split(sentence):
                 clause = clause.strip()
-                if _offer_clause(clause):
+                if _offer_clause(clause, product):
                     return clause
     return None
 
@@ -78,7 +79,7 @@ def review_metrics(rating_quote: str | None, count_quote: str | None) -> tuple[f
 
 
 def pricing_point(value: str | None, product: str, source: str) -> dict | None:
-    quote = pricing_evidence_quote(value)
+    quote = pricing_evidence_quote(value, product)
     if not quote:
         return None
     amounts = list(_AMOUNT.finditer(quote))

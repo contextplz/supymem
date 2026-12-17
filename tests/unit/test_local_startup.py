@@ -2326,7 +2326,7 @@ def test_windows_relocation_holds_shared_locks_and_preserves_identity(monkeypatc
 @pytest.mark.parametrize("custom", [True, False])
 def test_windows_fresh_workspace_is_created_with_explicit_owner(monkeypatch, tmp_path, isolate_app_imports, custom):
     monkeypatch.syspath_prepend(str(ROOT / "services/company_os"))
-    from app.core import local_windows
+    local_windows = importlib.import_module("app.core.local_windows")
     code = (ROOT / "src-tauri/src/local_stack.rs").read_text().split('const WINDOWS_RELOCATION: &str = r#"', 1)[1].split('"#;', 1)[0]
     target = tmp_path / "New workspace"
     legacy = tmp_path / "old" / "workspace"

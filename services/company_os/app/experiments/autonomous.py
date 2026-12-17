@@ -1094,8 +1094,12 @@ def _price(icp, hit, text, metadata, now, context):
     roundup = _ROUNDUP_TITLE.search(str(hit.get("title") or ""))
     points, quotes = [], []
     for passage in _passages(text):
-        quote = pricing_evidence_quote(passage)
-        quoted = [name for name in competitors if quote and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", quote, re.I)]
+        quoted = [name for name in mentioned if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", passage, re.I)]
+        quote = pricing_evidence_quote(passage, quoted[0] if len(quoted) == 1 else "")
+        if not quote:
+            continue
+        if quote != passage:
+            quoted = [name for name in quoted if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", quote, re.I)]
         if roundup and len(quoted) != 1:
             continue
         product = quoted[0] if len(quoted) == 1 else names[0] if len(names) == 1 else hit.get("title")
