@@ -506,7 +506,15 @@ def test_export_import_fresh_directory_restores_venture_and_starts(local_cli, mo
             assert response.json()["name"] == domain
 
 
-def test_broken_current_database_refuses_to_discard_unreadable_opt_outs(local_cli, monkeypatch):
+@pytest.fixture
+def file_backed_keys(local_cli, monkeypatch):
+    from app.core import local_secrets
+
+    monkeypatch.delenv("SUPYMEM_LOCAL_KEY_PIPE", raising=False)
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
+
+
+def test_broken_current_database_refuses_to_discard_unreadable_opt_outs(local_cli, monkeypatch, file_backed_keys):
     cli, root, database, domain = local_cli
     from alembic import command
     from app.core import local_data, local_secrets
@@ -556,9 +564,8 @@ def test_broken_current_database_refuses_to_discard_unreadable_opt_outs(local_cl
     archive = cli._backup_directory(root) / name
     recovered_database = recovered / database.name
     recovery_key = root / "local-key.bin"
-    if recovery_key.exists():
-        recovered.mkdir(mode=0o700)
-        shutil.copy2(recovery_key, recovered / recovery_key.name)
+    recovered.mkdir(mode=0o700)
+    shutil.copy2(recovery_key, recovered / recovery_key.name)
     cli._restore(archive, recovered, recovered_database)
     with closing(sqlite3.connect(recovered_database)) as connection:
         assert connection.execute("SELECT body FROM notes").fetchall() == [(domain,)]
@@ -735,12 +742,13 @@ def test_data_directory_matches_os_and_explicit_moves(local_cli, platform, locat
         assert cli.local_data_directory(name, {**environment, "LOCALAPPDATA": str(custom)}, platform) == custom / name
 
 
-def test_moving_data_directory_preserves_saved_keys(local_cli, monkeypatch):
+def test_moving_data_directory_preserves_saved_keys(local_cli, monkeypatch, file_backed_keys):
     cli, root, database, domain = local_cli
     from app.core import local_secrets
 
     seed(database, domain)
     local_secrets.update_settings("smtp", {"host": "mail.example.test"}, {"password": domain})
+    assert (root / "local-key.bin").is_file()
     moved = root.parent / "another-location"
     shutil.move(root, moved)
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(moved))
@@ -751,6 +759,21 @@ def test_moving_data_directory_preserves_saved_keys(local_cli, monkeypatch):
     assert archive.parent == moved.with_name(f"{moved.name}-backups")
     with closing(sqlite3.connect(moved / database.name)) as connection:
         assert connection.execute("SELECT body FROM notes").fetchall() == [(domain,)]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Keychain accounts are scoped to the folder")
+def test_keychain_move_keeps_original_settings_recoverable(local_cli, monkeypatch):
+    _, root, _, domain = local_cli
+    from app.core import local_secrets
+
+    local_secrets.update_settings("smtp", {}, {"password": domain})
+    assert (root / "local-key.keychain").is_file()
+    moved = root.parent / "copy"
+    shutil.copytree(root, moved)
+    with monkeypatch.context() as patch:
+        patch.setenv("COMPANY_OS_DATA_DIR", str(moved))
+        assert local_secrets.read_settings("smtp")["unreadable_secrets"] == ["password"]
+    assert local_secrets.get_secret("smtp", "password") == domain
 
 
 def test_changed_staged_import_never_backs_up_or_replaces_data(local_cli):
