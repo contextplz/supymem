@@ -606,6 +606,14 @@ def command(text):
     return None
 
 
+def _next_run(item):
+    if not item["next_fire_at"]:
+        return "not scheduled"
+    zone = item["timezone"]
+    when = datetime.fromisoformat(item["next_fire_at"]).astimezone(ZoneInfo(zone))
+    return f"{when:%d %b %Y, %H:%M} ({zone})"
+
+
 async def action(venture_id, name, payload):
     require_enabled()
     from app.chat.conversations import resolve
@@ -620,11 +628,11 @@ async def action(venture_id, name, payload):
         except RoutineBlocked as exc:
             return {"kind": "text", "body_md": f"No routine was saved. {exc}", "actions": []}
         if is_local():
-            return {"kind": "text", "body_md": f"Your routine is saved: {item['title']} ({item['id']}).\nNext run: {item['next_fire_at']} ({item['timezone']}).\nYou can pause it in your private chat.", "actions": []}
+            return {"kind": "text", "body_md": f"Your routine is saved: {item['title']}.\nNext run: {_next_run(item)}.\nOpen Company controls to change the schedule or pause it.", "actions": []}
         return {"kind": "text", "body_md": f"Your routine is saved: {item['title']} ({item['id']}).\nNext run: {item['next_fire_at']} ({item['timezone']}).\nYou will be asked before work without a standing approval.", "actions": [approval_card(item)]}
     if name == "routines.list":
         items = list_routines(venture_id)
-        body = "\n".join(f"- {item['title']} ({item['id']}): {item['state']}, {item['next_fire_at'] or 'not scheduled'}" for item in items) or "You have no saved routines."
+        body = "\n".join(f"- {item['title']} ({item['id']}): {item['state']}, {_next_run(item)}" for item in items) or "You have no saved routines."
         return {"kind": "text", "body_md": body, "actions": [] if is_local() else [approval_card(item) for item in items if item["state"] == "submitted"]}
     elif name == "routines.approve":
         body = approve(venture_id, payload["routine_id"], payload.get("approval_digest"))

@@ -1351,3 +1351,8 @@ def test_manual_private_founder_review_uses_saved_work_without_scheduling(local_
         assert session.scalars(select(TaskRun)).one().cost_micro == 80
         assert session.scalars(select(VentureDocument)).one().body_md == result["body_md"]
         assert not session.scalars(select(Job)).all()
+
+
+def test_schedule_receipt_converts_utc_to_the_routine_timezone(local_routine_env):
+    item = {"timezone": "Asia/Kolkata", "next_fire_at": "2026-12-17T18:55:00+00:00"}
+    assert local_routine_env["routines"]._next_run(item) == "18 Dec 2026, 00:25 (Asia/Kolkata)"

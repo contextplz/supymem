@@ -1,5 +1,6 @@
 "use client";
 
+import { RoutinesSettings } from "@/components/settings/RoutinesSettings";
 import { GodModeRequestCard } from "@/components/settings/GodModeRequestCard";
 import { useContext, useEffect, useRef, useState } from "react";
 import { FounderUIContext } from "@/lib/founderUI";
@@ -193,7 +194,10 @@ export default function VenturePage() {
     {errors.map((error, index) => <ErrorNotice key={index} error={error} source="cockpit.load" />)}
     {errors.length > 0 && <button type="button" disabled={busy} onClick={() => void load()}>Refresh</button>}
     {loadOverview && !snapshot && !errors.length && <p role="status"><InlineSpinner /> Opening the company.</p>}
-    {(local || snapshot) && <details onToggle={local ? event => setControlsOpen(event.currentTarget.open) : undefined}><summary>Company controls</summary>{loadOverview && companyControls}</details>}
+    {(local || snapshot) && <details onToggle={local ? event => setControlsOpen(event.currentTarget.open) : undefined}><summary>Company controls</summary>
+      {local && controlsOpen && snapshot?.company.workspace_id && <RoutinesSettings key={godModeScope} workspaceId={snapshot.company.workspace_id} ventureId={ventureId} />}
+      {loadOverview && companyControls}
+    </details>}
   </AppShell>;
   return <AppShell title={snapshot?.company.name || "Company"} ventureId={ventureId} stage={snapshot?.company.stage}>
     <div className={styles.cockpit}>

@@ -60,20 +60,20 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
   }
 
   if (loaded !== owner || !enabled) return null;
-  return <section className="panel-card" aria-label="Your routines">
+  return <section className="panel-card" aria-label="Your routines" style={{overflowWrap: "anywhere"}}>
     <h3>Your routines</h3>
-    <p>Save a repeating request in chat. Your standing approvals cover only eligible preparation. Other actions still need your review.</p>
+    <p>To schedule a private draft, open New chat and ask “Every morning run a founder review.”</p>
     {!items.length && !error && <p>You have no saved routines.</p>}
     <ul>{items.map(item => <li key={item.id}>
       <strong>{item.title}</strong> <span>{item.state}</span>
       <p>{item.next_fire_at ? `Next run: ${new Date(item.next_fire_at).toLocaleString(undefined, { timeZone: item.timezone })} (${item.timezone})` : "Not scheduled"}</p>
-      <form key={`${owner}:${item.id}:${item.timezone}:${item.quiet_hours.start}:${item.quiet_hours.end}`} onSubmit={event => {
+      <form style={{display: "grid", gap: 8, gridTemplateColumns: "minmax(0, 1fr)"}} key={`${owner}:${item.id}:${item.timezone}:${item.quiet_hours.start}:${item.quiet_hours.end}`} onSubmit={event => {
         event.preventDefault(); const values = new FormData(event.currentTarget);
         void change(item, "PATCH", { timezone: String(values.get("timezone")), quiet_hours: { start: String(values.get("start")), end: String(values.get("end")) } });
       }}>
-        <label>Timezone <input name="timezone" required maxLength={80} defaultValue={item.timezone} disabled={Boolean(busy)} /></label>
-        <label>Quiet hours start <input name="start" type="time" required defaultValue={item.quiet_hours.start} disabled={Boolean(busy)} /></label>
-        <label>Quiet hours end <input name="end" type="time" required defaultValue={item.quiet_hours.end} disabled={Boolean(busy)} /></label>
+        <label>Timezone <input style={{maxWidth: "100%", boxSizing: "border-box"}} name="timezone" required maxLength={80} defaultValue={item.timezone} disabled={Boolean(busy)} /></label>
+        <label>Quiet hours start <input style={{maxWidth: "100%", boxSizing: "border-box"}} name="start" type="time" required defaultValue={item.quiet_hours.start} disabled={Boolean(busy)} /></label>
+        <label>Quiet hours end <input style={{maxWidth: "100%", boxSizing: "border-box"}} name="end" type="time" required defaultValue={item.quiet_hours.end} disabled={Boolean(busy)} /></label>
         <button type="submit" className="secondary sm" disabled={Boolean(busy)}>Save schedule settings</button>
       </form>
       <button type="button" className="secondary sm" aria-label={`Pause ${item.title}`} disabled={Boolean(busy) || item.state === "paused"} onClick={() => void change(item, "POST")}>Pause</button>
