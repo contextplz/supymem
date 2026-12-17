@@ -143,8 +143,15 @@ def test_saved_idea_copy_gives_one_real_next_step_without_starting_work(client, 
     assert any(action.get("action") == "idea.confirm" for action in skipped["actions"])
     confirmed = _click(client, venture_id, skipped, "idea.confirm")
     assert get_session(session_id)["state"] == "confirmed"
-    assert parse_speaker(confirmed["body_md"])[1] == "Your idea is saved. Ask me what to do next."
-    assert [action["action"] for action in confirmed["actions"]] == ["whats_next"]
+    from app.core.local_mode import is_local
+
+    body = parse_speaker(confirmed["body_md"])[1]
+    assert body.startswith("Your idea is saved.")
+    if is_local():
+        assert "Ask me what to do next" not in body
+        assert confirmed["actions"] and all(a.get("action") != "whats_next" for a in confirmed["actions"])
+    else:
+        assert [a["action"] for a in confirmed["actions"]] == ["whats_next"]
     reviewed = _send(client, venture_id, "Continue clarifying")
     assert parse_speaker(reviewed["body_md"])[1].startswith("Your idea is saved.")
     assert parse_speaker(reviewed["body_md"])[1].endswith("Ask me what to do next.")
@@ -170,7 +177,7 @@ def test_skipped_questions_confirmation_moves_on_to_an_experiment(client, monkey
     assert intake_pending(venture_id) is False
     with db()() as session:
         assert not answers_pending(session, session.get(Venture, venture_id))
-    next_step = _click(client, venture_id, confirmed, "whats_next")
+    next_step = confirmed if is_local() else _click(client, venture_id, confirmed, "whats_next")
     offered = [item.get("action") for item in next_step["actions"]]
     assert "idea.review" not in offered
     if is_local():
@@ -253,3 +260,11 @@ def test_confirmed_with_unfinished_review_prepares_the_requested_experiment(clie
     assert not any(action.get("confirmation") for action in experiment["actions"])
     assert "confirm your idea" not in experiment["body_md"].lower()
     assert len(planned) == 1 and "Design an experiment" in planned[0]
+
+
+def test_written_deliverable_during_intake(client):
+    from app.chat.idea_bridge import written_request
+
+    assert written_request("Produce the support decision cards here. Test six fictional cases. No external action.")
+    assert not written_request("We produce reports for clinics.")
+    assert not written_request("Produce the report and send it to the team.")

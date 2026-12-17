@@ -1338,6 +1338,13 @@ def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str |
         if request.get("action") in GATED_ACTIONS and isinstance(request.get("payload"), dict):
             return {"kind": "text", "body_md": "Your idea is saved. I am preparing the test you requested.",
                 "actions": [], "citations": [], "experiment_request": request}
+    if is_local() and questions_skipped:
+        # Confirmation is already saved. Show the recommendation in this turn.
+        try:
+            move = _whats_next(venture_id)
+            return {**move, "body_md": "Your idea is saved.\n\n" + move["body_md"]}
+        except Exception as exc:
+            log_founder_exception(exc, venture_id, "idea.next_step")
     if new_path or questions_skipped:
         follow = {"label": "Choose my next step", "action": "whats_next", "style": "primary"}
     else:

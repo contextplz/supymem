@@ -56,7 +56,7 @@ _WORK_REQUEST = re.compile(
 )
 _WRITTEN_REQUEST = re.compile(
     _WORK_PREFIX +
-    r"(?:(?:write|compose|draft)\b(?!\s+(?:(?:me|some|the|my|our|a|an)\s+)*(?:code|software|app(?:lication)?|program)\b)|"
+    r"(?:(?:write|compose|draft|produce)\b(?!\s+(?:(?:me|some|the|my|our|a|an)\s+)*(?:code|software|app(?:lication)?|program)\b)|"
     r"i\s+(?:need|want|would\s+like)\s+(?:a|an|the|my|our)\s+(?:[\w-]+\s+){0,3}"
     r"(?:checklist|brief|document|worksheet|agenda|outline|handout)\b|"
     r"(?:give\s+me|outline|list|design|create|make|prepare|generate)\b"

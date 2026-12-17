@@ -1199,7 +1199,12 @@ async def answer_question(
     from app.chat.navigation_map import purchase_help
     if not supplied_evidence_only and (help_reply := purchase_help(venture_id, question)):
         return help_reply
-    if post_draft or written_request(question) or any(written_request(clause) for clause in _split_clauses(question)):
+    written = written_request(question) or any(written_request(clause) for clause in _split_clauses(question))
+    from app.chat.link_context import reference_request, draft_sources
+    from app.core.local_mode import is_local
+    cited = not (post_draft or supplied_evidence_only) and is_local() and reference_request(question)
+    if post_draft or written or cited:
+        sources, citations = await draft_sources(question) if cited else ("", [])
         brief = get_venture_state_brief(venture_id, mark_visit=True)
         messages = await question_messages(venture_id, question, brief=brief, workspace_id=workspace_id,
             request_id=request_id, deep_answer=post_draft, guidance=guidance + "\nWrite the requested material in this reply, including every "
@@ -1210,6 +1215,8 @@ async def answer_question(
             "For requested email copy, keep source disclosure, opt-out and sender identity; mark missing details "
             "as unknown rather than inventing them. "
             "Do not claim interviews, payments or other work happened. Finish with one concrete next step you can take.")
+        if cited:
+            messages.insert(-1, {"role": "user", "content": sources})
         body = await _complete(messages, workspace_id=workspace_id or brief.get("workspace_id"),
                                venture_id=venture_id, request_id=request_id, **({"raw": True} if post_draft else {}))
         if post_draft:
@@ -1231,7 +1238,9 @@ async def answer_question(
         body, next_label = split_next_step(body)
         if next_label:
             body += "\n\nYour next step: " + next_label
-        return {"kind": "text", "body_md": _finalize_body(body, question), "actions": [], "citations": []}
+        if cited and not citations:
+            body = "I could not verify the linked source.\n\n" + body
+        return {"kind": "text", "body_md": _finalize_body(body, question), "actions": [], "citations": citations}
     from app.chat.intent import _ANSWER_ONLY, find_customers_request, declines_gtm
     from app.tasks import reasoning
     from app.core.local_mode import is_local
@@ -1620,7 +1629,11 @@ def _assistant_output_cap(config, *, tools=None, diagrams: bool = False) -> int:
 
     if config.api_mode == "responses":
         config.reasoning_effort = "low"
-    cap = (2304 if tools else 3072) if config.api_mode == "responses" else ASSISTANT_MAX_TOKENS
+    from app.core.local_mode import is_local
+    # Reasoning tokens share the output allowance even over Chat Completions.
+    model = getattr(config, "deployment_flash", "") or ""
+    reasoning = config.api_mode == "responses" or (is_local() and model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")))
+    cap = (2304 if tools else 3072) if reasoning else ASSISTANT_MAX_TOKENS
     if diagrams and not tools:
         cap = max(cap, 2000)
     config.max_output_tokens = sol_output_cap(config, cap)

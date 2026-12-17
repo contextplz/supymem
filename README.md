@@ -11,7 +11,7 @@ If you have a trusted installer, open the disk image, drag **Supymem Local** to 
 To run from source, open Terminal and run these commands.
 
 ```sh
-git clone https://github.com/contextplz/supymem.git
+git clone --branch codex/local-download https://github.com/contextplz/supymem.git
 cd supymem
 ./start
 ```
@@ -28,6 +28,16 @@ Choose **Connect a model** and enter your provider's key and model name. You can
 4. Ask what to do next. Where multiple steps are available, your model can choose one and explain why. The app supplies the button and decides which actions are available. A recommendation alone starts no work.
 
 Model calls can include your idea, saved preferences, research, build status and results. Search services receive queries. Connected tools receive the inputs needed for the work you request. You can review connections in **Settings > Keys and connections**.
+
+## Work while you’re away
+
+Open **New chat** in a venture and ask “Run a founder review now.” Charlie uses saved evidence to choose a next step and prepare a private draft. For a recurring review, ask “Every morning run a founder review.” Keep the desktop app open and the computer awake. An unchanged review can skip a model call. Ask “Pause routine Private founder review” to stop it. Reviews can use your model budget. They can’t send, publish or spend on your behalf.
+
+## Draft a form on Mac
+
+Choose **Fill a form** and review the prefilled company facts. Try the practice application or enter a public HTTPS address. Supymem opens a temporary Chrome window and sends the facts, field labels and an image of the blank draft to your vision model. It checks the entered values and shows which questions it skipped.
+
+The draft uses an offline copy of blank text fields. It can’t access your signed-in browser, run website scripts or submit. Check the answers before using them. Keep private details out of the facts box.
 
 ## Build with your own coding tool
 
