@@ -1138,8 +1138,8 @@ async def record_run(venture_id: str, payload: dict) -> dict[str, Any]:
             if (plan or {}).get("measure") else
             " Decide what would count as success, then test it before you change direction.")
     if outcome == "supported":
-        actions.insert(0, {"label": "Design your follow-up test", "action": "chat.prefill",
-            "payload": {"text": "Design a follow-up experiment based on my reported result and saved criteria."}, "style": "primary"})
+        actions.insert(0, {"label": "Design your follow-up test", "action": "experiment.start",
+            "payload": {"follow_up_id": saved["id"], "text": "Design a follow-up experiment based on my reported result and saved criteria."}, "style": "primary"})
     return _reply(body, _direction_buttons() + actions if outcome == "refuted" else actions)
 
 
@@ -1699,6 +1699,19 @@ def _plan_limits(text: str, customer: str) -> set[str]:
     return limits
 
 
+def _design_evidence(rows: list[dict[str, Any]], direction: str, text: str, selected: str | None) -> list[dict[str, Any]]:
+    """An explicit follow-up stays attached to its result across idea edits."""
+    reports = [row for row in rows if not row.get("sample") and (row.get("result_text")
+               or row["state"] == "concluded" and row.get("outcome"))]
+    if selected:
+        return [row for row in reports if row["id"] == selected]
+    current = [row for row in reports if row["direction"] == direction]
+    if not current and len(reports) == 1 and reports[0].get("result_text") and re.search(
+            r"\bfollow[ -]?up\b.*\b(?:my|our) (?:reported |saved )?results?\b", text, re.I):
+        return reports
+    return current
+
+
 async def execute(venture_id: str, name: str, payload: dict, actor_subject: str | None) -> dict[str, Any]:
     from app.core.local_mode import is_local
 
@@ -1834,13 +1847,15 @@ async def execute(venture_id: str, name: str, payload: dict, actor_subject: str 
                 "problem": icp.get("problem") or (snapshot or {}).get("idea_text") or (snapshot or {}).get("idea_problem"), "offer": (snapshot or {}).get("idea_offer")}
             with db()() as session:
                 direction = ledger.current_direction(session, venture_id)
+            reports = _design_evidence(ledger.evidence_for_venture(venture_id), direction, text, payload.get("follow_up_id"))
+            if payload.get("follow_up_id") and not reports:
+                return _reply("I could not find that result. Choose your test in Experiments.", [_link(venture_id)])
             previous_results = [
                 {**{key: row.get(key) for key in ("hypothesis", "action", "measure", "outcome", "result_text", "learning", "provenance")},
                  "status": "finished" if row["state"] == "concluded" and not row["needs_evidence"] else "partial",
                  "evidence": ("reported by you, not independently verified" if row["runner"] != "system" else "recorded readout"),
                  "sources": row["result"].get("sources", [])}
-                for row in ledger.evidence_for_venture(venture_id) if row["direction"] == direction and not row.get("sample")
-                and (row.get("result_text") or row["state"] == "concluded" and row.get("outcome"))]
+                for row in reports]
             if previous_results:
                 scope = {**scope, "previous_results": previous_results}
             customer = scope.get("customer") or ""

@@ -515,3 +515,17 @@ def test_supplement_inconclusive_founder_report(market):
     assert final["outcome"] == "supported" and not final["needs_evidence"]
     with pytest.raises(RuntimeError, match="experiment_concluded"):
         ledger.record_result(identifier, venture, True, "I checked again.", "refuted", "Overwrite")
+
+
+def test_follow_up_keeps_the_selected_result_after_an_idea_revision(market):
+    from app.chat.experiments import _design_evidence
+
+    old = {"id": "prior", "direction": "old", "result_text": "Seven renewed", "state": "concluded"}
+    current = dict(old, id="current", direction="new", result_text="Three renewed")
+    sample = dict(current, id="sample", sample=True)
+    rows = [old, current, sample]
+    assert _design_evidence(rows, "new", "Design a test", None) == [current]
+    assert _design_evidence(rows, "new", "Design a test", "prior") == [old]
+    assert _design_evidence(rows, "new", "Design a test", "sample") == []
+    assert _design_evidence(rows, "new", "Design a test", "foreign") == []
+    assert _design_evidence([old], "new", "Design a follow-up experiment based on my reported result", None) == [old]
