@@ -86,7 +86,7 @@ test("hover keeps the mascot visible without a microphone glyph", () => {
   assert.doesNotMatch(html, /#mic|id="mic"/);
 });
 
-test("Charlie shows a static fallback without JavaScript or WebGL2", async () => {
+test("Charlie shows a fallback without JavaScript or WebGL2", async () => {
   for (const file of [path.join(root, "splashscreen/swing/poster.png"), path.join(__dirname, "../../../public/charlie/poster.png")]) {
     if (!fs.existsSync(file)) continue;
     const png = fs.readFileSync(file);
@@ -264,6 +264,13 @@ test("reduced motion and context loss pause the player and keep the poster", asy
   state.events.webglcontextlost();
   assert.ok(state.classes.has("fallback"));
   assert.equal(state.player.playing, false);
+  assert.ok(state.classes.has("sway"));
+  state.window.__mascotVisible = false;
+  assert.ok(!state.classes.has("sway"));
+  state.window.__mascotVisible = true;
+  state.motion.matches = true;
+  state.events["motion:change"]();
+  assert.ok(!state.classes.has("sway"));
 });
 
 test("an action received before the GLB loads is applied after loading", async () => {

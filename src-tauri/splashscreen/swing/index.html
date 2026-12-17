@@ -15,6 +15,10 @@
     #poster img { display: block; width: 100%; height: 100%; object-fit: contain; }
     html:not(.fallback) #poster { display: none; }
     html.fallback #swing { visibility: hidden; }
+    @media (prefers-reduced-motion: no-preference) {
+      html.sway #poster { transform-origin: top center; animation: sway 1.2s ease-in-out infinite alternate; }
+      @keyframes sway { from { transform: rotate(-9deg); } to { transform: rotate(9deg); } }
+    }
     @media (prefers-reduced-motion: reduce) {
       #spin { transition: none; }
     }
@@ -43,7 +47,9 @@
     let level = null;
     let visible = window.__mascotVisible;
     const updateVisibility = () => {
-      const paused = failed || motion.matches || !(visible ?? !document.hidden);
+      const active = !motion.matches && (visible ?? !document.hidden);
+      const paused = failed || !active;
+      root.toggle("sway", failed && active);
       root.toggle("paused", paused);
       root.toggle("fallback", failed || motion.matches || !player);
       if (player) { if (paused) player.pause(); else player.play(); }
