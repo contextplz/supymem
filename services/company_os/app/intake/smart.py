@@ -1661,7 +1661,9 @@ Keep offer and customer under 120 characters each. The fifth field is """
 _WEBSITE_SIGNAL = """phrase. Pick a service where a visible workflow suggests a problem you could solve.
 Give one short phrase (2 to 6 words) likely to appear verbatim on the buyers' own public websites,
 such as Download application form. No quotes or punctuation. Name the segment independently of this
-signal. Its frequency in a small sample is a proxy only and cannot establish demand or willingness to pay.
+signal. Pick a buyer type you can verify on a homepage, such as commercial printers in Leeds.
+Avoid private criteria like headcount or revenue unless the founder requires them.
+Phrase frequency is a clue about a workflow. It cannot establish demand or willingness to pay.
 If the founder rules out web research, return an empty phrase."""
 
 _OFFLINE = "Use one fictional example to draft the deliverable offline. Stop if it needs real customer data."

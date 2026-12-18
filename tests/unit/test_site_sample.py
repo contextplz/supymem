@@ -196,3 +196,23 @@ def test_built_in_rate_limit_suppresses_the_extra_query(sample, monkeypatch):
     from app.research.site_sample import read_sites
     assert asyncio.run(read_sites("payroll sites for pricing", 3)) == []
     search.assert_awaited_once()
+
+
+def test_keep_footer_location_and_visible_signal_outside_opening_text(sample):
+    query = "public websites of commercial printers in Leeds for the phrase “request a quote”"
+    text = ("<h1>Ink House</h1>" + " product" * 400 +
+            '<a href="/quote">Request a quote</a>' + " services" * 400 +
+            "<footer>Ink House, Leeds</footer>")
+    rows, _ = sample({"https://inkhouse.co.uk": (text, {})}, 1, query=query)
+    excerpt = rows[0]["excerpt"]
+    assert "Request a quote" in excerpt
+    assert "Ink House, Leeds" in excerpt and len(excerpt) <= 1800
+    assert "request a quote" not in sample.search.await_args.args[0].lower()
+
+
+@pytest.mark.parametrize("position", [0, 990, 1020, 1430, 1590, 1780, 2015, 2200])
+def test_excerpt_boundaries_cannot_split_the_signal(position):
+    from app.research.site_sample import _passages
+
+    text = " " * position + "Request a quote" + " " * (2300 - position)
+    assert "Request a quote" in _passages(text, "request a quote")

@@ -77,6 +77,18 @@ def _segment(query: str) -> str:
     return " ".join(part for part in (audience, re.sub(r"^of\s+", "", location.strip(), flags=re.I)) if part) or query
 
 
+def _passages(text: str, phrase: str) -> str:
+    """Keep the business introduction, a literal match and the address within the model budget."""
+    if len(text) <= 1800 or not phrase:
+        return text[:1800]
+    match = re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text, re.I)
+    if not match:
+        return text[:1390] + " … " + text[-400:]
+    if match.end() <= 1390 or match.start() >= len(text) - 400:
+        return text[:1390] + " … " + text[-400:]
+    return " … ".join((text[:1000], text[match.start() - 140:match.end() + 140], text[-400:]))
+
+
 async def read_sites(query: str, limit: int) -> list[dict]:
     """Read up to 20 distinct sites. Only unbilled reads can replace failed pages."""
     from app.autopilot.outreach import _AGGREGATORS
@@ -88,13 +100,15 @@ async def read_sites(query: str, limit: int) -> list[dict]:
     settings = local_providers._values()
     provider = settings.get("provider") or "builtin"
     segment = _segment(query.strip())
+    signal = re.search(r'for the phrase [“"]([^”"]{1,64})[”"]', query, re.I)
+    phrase = signal[1] if signal else ""
     # Preserve configured search limits for providers that bill by batch or cap result counts.
     pool = 2 * limit if provider in {"builtin", "openai"} else limit
     attempts = limit if settings.get("firecrawl_url") or provider in {"tavily", "firecrawl"} else 2 * limit
     queries = [f"{segment} official websites"]
     if provider == "openai":
         queries = [f"Find {pool} distinct official websites for {segment}. "
-                   "One URL per business. Exclude directories and lists. Keep snippets short."]
+                   "One official homepage per business. Exclude directories and lists. Keep snippets short."]
     elif provider == "builtin":
         queries.append(segment)
 
@@ -111,7 +125,7 @@ async def read_sites(query: str, limit: int) -> list[dict]:
                 return None
             title, text = _excerpt(page, final, metadata)
             if text and classify(final, title) == "company":
-                return {"url": final, "title": _plain(title)[:200], "excerpt": text[:1800]}
+                return {"url": final, "title": _plain(title)[:200], "excerpt": _passages(text, phrase)}
         except (ValueError, OSError, httpx.HTTPError, etree.ParserError):
             return None
         return None
