@@ -48,7 +48,9 @@ Under **Your search and page reader**, choose **Built-in**, save, test, and chec
 
 ## Customer search stops, page QA fails, or a requested scan never runs
 
-In live checks on November 15, 2026, customer search stopped around 75% with partial leads, a page failed its action checks, and a requested demand scan returned a plan instead of running. See [Known issues](../../README.md#known-issues) for newer offline results and the settings to check before retrying. Keep your reviewed page text and existing files until a new build passes its checks.
+In live checks on November 15, 2026, customer search stopped around 75% with partial leads, a page failed its action checks, and a requested demand scan returned a plan instead of running. Search and scan checks passed offline on November 18. A later Mac search found one of three requested matches.
+
+Open the experiment and check how many pages were read, how many qualified and which matched. A printer’s site might show a quote form without stating its headcount. Use a buyer description that a public page can verify. A visible workflow alone cannot tell you who will pay. Keep your reviewed page text and existing files until a new build passes its checks.
 
 ## Email does not send or replies are missing
 

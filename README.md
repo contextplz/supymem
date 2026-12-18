@@ -1,6 +1,6 @@
 # Supymem
 
-Supymem is an open-source desktop app for founders. Charlie, your AI assistant, uses your research and experiment results to recommend what to try next. Open **Idea** to see the plan, what changed and why.
+Supymem is an open-source desktop app for running a business experiment while you’re away. Give Charlie a goal, a budget and a reason to stop. Charlie can research buyers, draft a prototype and use the results to choose the next test. Ask “What’s our plan and why?” or open **Idea** to see what changed.
 
 Your workspace stays on your computer. Bring your own model and accounts. No Supymem account or server is required. Cloud models receive prompts and relevant context, search services receive queries, and connected tools receive task inputs.
 
@@ -24,14 +24,14 @@ Choose **Connect a model** and enter your provider’s model name and API key, o
 
 ## Try one experiment
 
-For this walkthrough, enable **Run your experiments**, **Routines** and **Background work** in [Settings > Capabilities](docs/self-hosting/configuration.md#your-capabilities). Keep **Research** and **Draft content** on.
+Enable **Research**, **Draft content** and **Run your experiments** in [Settings > Capabilities](docs/self-hosting/configuration.md#your-capabilities).
 
 1. Start a venture. “I want to help freight brokers spot duplicate charges on carrier invoices.”
 2. Ask “Run a competitor scan. Find tools that already check freight invoices.” Open the sources and check what each product does.
 3. Ask “Design a test I can run with three brokers before I build anything.” Record what happened in **Experiments**.
 4. Choose **New chat** and ask “Run a founder review now.” Use **Add pilot result** to compare your outcome with the target. Label simulations clearly.
 
-Schedule or pause daily reviews in **Company controls**. Keep the app open and the computer awake. Reviews use your model budget and prepare private drafts without sending or publishing.
+For daily reviews, enable **Routines** and **Background work**, then schedule or pause them in **Company controls**. Keep the app open and the computer awake. Reviews use your model budget and prepare private drafts without sending or publishing.
 
 ## Build and draft
 
@@ -55,7 +55,7 @@ Open **Settings > Keys and connections > Your data and recovery** to export your
 
 ## Known issues
 
-- On November 15, 2026, customer searches and requested scans did not complete in live checks. Both passed offline checks on November 18. A later Mac search found one of three requested matches. Check the sources and [troubleshoot incomplete work](docs/self-hosting/troubleshooting.md).
+- Customer searches and website checks can return incomplete samples. On one Mac run, Charlie read six websites and could verify only one against the buyer criteria. Check the sources before drawing conclusions. [Troubleshoot incomplete work](docs/self-hosting/troubleshooting.md#customer-search-stops-page-qa-fails-or-a-requested-scan-never-runs).
 - A failed page build cannot be published. Connect a tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
 
 ## Contribute
