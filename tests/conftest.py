@@ -328,9 +328,6 @@ _PRIVATE_INPUTS = {
         "test_email_tokens_match_console": ("apps/console/public/email/supymem-logo.png",),
         "test_gateway_adds_branded_html_without_changing_plain_text": ("services/gateway/app/mail.py",),
     },
-    "tests/unit/infra/test_ci_budget_guard.py": {
-        "test_reservation_covers_workflow_timeout_cost_bound": (_PRIVATE_WORKFLOW,),
-    },
     "tests/integration/test_postgres_planning.py": {
         "test_operator_probe_reads_the_failed_context_without_changing_its_hold_or_result": ("scripts/infra/probe_preserved_plan.py",),
     },

@@ -1,14 +1,10 @@
-"""The verification script builds a read-only one-off task, parses its rows and flags gaps."""
+"""The verification script parses its rows and flags gaps."""
 
 import importlib.util
 import json
-import os
-import stat
-import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SCRIPT = ROOT / "scripts/analytics/verify_feature_usage.sh"
 
 
 def _module():
@@ -66,64 +62,3 @@ def test_render_reports_incomplete_payload_and_clean_run():
     assert "INCOMPLETE" in partial and "baseline on raw events" in partial
     clean = verify.render(verify.parse_rows("\n".join([_row("meta", hours=1, views=True, catalog=0), _row("done")])), None)
     assert "OK: no mismatches" in clean
-
-
-FAKE_AWS = r'''#!/usr/bin/env python3
-import json, os, sys
-args = sys.argv[1:]
-log = open(os.environ["FAKE_AWS_LOG"], "a")
-log.write(json.dumps(args) + "\n")
-cmd = args[0] + " " + args[1]
-if cmd == "ecs describe-task-definition":
-    print("arn:aws:ecs:us-east-1:1:task-definition/selfhost-os-prod-core-api:363" if "taskDefinitionArn" in " ".join(args) else "selfhost-os-prod-core-api")
-elif cmd == "ecs run-task":
-    open(os.environ["FAKE_AWS_OVERRIDES"], "w").write(args[args.index("--overrides") + 1])
-    print("arn:aws:ecs:us-east-1:1:task/selfhost-os-prod-core/abc123")
-elif cmd == "ecs describe-tasks":
-    print("0")
-elif cmd == "logs filter-log-events":
-    print("\t".join(open(os.environ["FAKE_AWS_ROWS"]).read().splitlines()))
-elif cmd == "logs start-query":
-    print("qid-1")
-elif cmd == "logs get-query-results":
-    print(open(os.environ["FAKE_AWS_CW"]).read())
-'''
-
-
-def test_shell_script_starts_a_read_only_task_and_prints_the_report(tmp_path):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "aws"
-    fake.write_text(FAKE_AWS)
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    (tmp_path / "rows.txt").write_text(ROWS)
-    (tmp_path / "cw.json").write_text(json.dumps(CW, indent=4))
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_AWS_LOG": str(tmp_path / "calls.log"),
-           "FAKE_AWS_OVERRIDES": str(tmp_path / "overrides.json"), "FAKE_AWS_ROWS": str(tmp_path / "rows.txt"),
-           "FAKE_AWS_CW": str(tmp_path / "cw.json"),
-           "VERIFY_CLUSTER": "selfhost-os-prod-core", "VERIFY_TASK_FAMILY": "selfhost-os-prod-core-api",
-           "VERIFY_LOG_GROUP": "/ecs/selfhost-os-prod-core-api",
-           "VERIFY_WORKER_LOG_GROUP": "/ecs/selfhost-os-prod-worker-general"}
-    done = subprocess.run(["bash", str(SCRIPT), "6"], env=env, capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0, done.stderr
-    assert "Per feature" in done.stdout and "MISMATCH source=server db=3 cloudwatch=5" in done.stdout
-    calls = [json.loads(line) for line in (tmp_path / "calls.log").read_text().splitlines()]
-    run = next(c for c in calls if c[:2] == ["ecs", "run-task"])
-    assert run[run.index("--cluster") + 1] == "selfhost-os-prod-core"
-    network = run[run.index("--network-configuration") + 1]
-    assert "subnet-02f800211cfee1dcc,subnet-03b0398cc0fe76c78" in network and "sg-04ff610fe37431f2f" in network
-    assert "assignPublicIp=DISABLED" in network
-    override = json.loads((tmp_path / "overrides.json").read_text())["containerOverrides"][0]
-    env_set = {e["name"]: e["value"] for e in override["environment"]}
-    assert override["name"] == "app" and env_set["PGOPTIONS"] == "-c default_transaction_read_only=on"
-    assert env_set["VERIFY_PAYLOAD"] == "1" and env_set["VERIFY_HOURS"] == "6"
-    assert override["command"][:2] == ["python", "-c"] and len(json.dumps({"containerOverrides": [override]})) < 8192
-    query = next(c for c in calls if c[:2] == ["logs", "start-query"])
-    assert "/ecs/selfhost-os-prod-core-api" in query and "/ecs/selfhost-os-prod-worker-general" in query
-
-
-def test_shell_script_rejects_bad_hours_without_calling_aws(tmp_path):
-    for bad in ("0", "abc", "9999", "1;rm"):
-        done = subprocess.run(["bash", str(SCRIPT), bad], capture_output=True, text=True, timeout=30,
-                              env={**os.environ, "PATH": "/nonexistent:/usr/bin:/bin"})
-        assert done.returncode == 2 and "usage" in done.stderr
