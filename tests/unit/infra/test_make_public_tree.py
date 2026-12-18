@@ -368,8 +368,12 @@ def test_gitleaks_document_and_fixture_paths_are_scoped(tmp_path, domain):
         source_file = ROOT / name
         if not source_file.is_file():
             continue
+        # The scanner decodes JSON escapes in the synthetic boundary fixtures.
+        body = source_file.read_text()
+        if source_file.suffix == ".json":
+            body = json.dumps(json.loads(body), ensure_ascii=False)
         for pattern in allowlist["regexes"]:
-            match = re.search(pattern[2:-1], source_file.read_text())
+            match = re.search(pattern[2:-1], body)
             assert match is not None
             value = match.group()
             assert _allowed({"allowlists": [allowlist]}, name, value, "")

@@ -653,8 +653,26 @@ MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF6PZGBw=\
 \-\-\-\-\-END\ RSA\ PRIVATE\ KEY\-\-\-\-\-$''']
 
 [[rules]]
+id = "slack-bot-token"
+
+# Synthetic test-only credential or redaction fixture; only these exact values at this exact path.
+[[rules.allowlists]]
+description = "Reviewed release-scan false positive: synthetic test-only credential or redaction fixture"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''\Atests/fixtures/boundary/positives\.json$''']
+regexes = ['''\A[x]oxb\-1234567890\-123456789012\-abcdefghijklmnopqrstuvwx$''']
+
+[[rules]]
 id = "stripe-access-token"
 
+# Synthetic test-only credential or redaction fixture; only these exact values at this exact path.
+[[rules.allowlists]]
+description = "Reviewed release-scan false positive: synthetic test-only credential or redaction fixture"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''\Atests/fixtures/boundary/positives\.json$''']
+regexes = ['''\A[s]k_live_abcdefghijklmnopqrstuvwx$''']
 
 # Synthetic test-only credential or redaction fixture; only these exact values at this exact path.
 [[rules.allowlists]]
