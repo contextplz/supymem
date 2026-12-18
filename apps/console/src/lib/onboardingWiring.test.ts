@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { guideContent } from "./capabilityGuide.ts";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 
@@ -33,10 +32,8 @@ test("first-run cards reflow without idea example chips while the composer stays
   assert.match(entry, /share your website or describe your first customers/);
   assert.match(entry, /No idea yet.*Pick a service I could sell and tell me how to test it/);
   assert.ok(!entry.includes("BetaPathStrip"));
-  assert.match(read("../components/guide/CapabilityGuide.tsx"), /content\.quickStart\.map/);
-  assert.deepEqual(guideContent().quickStart.map(step => step.id), ["start-idea", "start-customers", "start-experiment"]);
-  assert.deepEqual(guideContent(true).quickStart.map(step => step.id), ["clarify", "research", "customers"]);
-  assert.match(read("../components/guide/CapabilityGuide.module.css"), /@media \(max-width: 720px\)[^\n]*\.quickStart \{ grid-template-columns: 1fr/);
+  assert.match(read("../components/guide/CapabilityGuide.tsx"), /SITUATIONS\.map/);
+  assert.match(read("../components/guide/CapabilityGuide.module.css"), /@container \(max-width: 640px\)[^}]*\.walkthrough[^}]*grid-template-columns: 1fr/);
   assert.doesNotMatch(entry, /styles\.examples/);
   assert.doesNotMatch(entry, /setDraft\(example\); answerRef\.current\?\.focus\(\)/);
   assert.match(tokens, /\.beta-path \{[^}]*repeat\(auto-fit, minmax\(min\(100%, 180px\), 1fr\)\)/);

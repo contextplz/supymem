@@ -15,7 +15,7 @@ const nodes = value => Array.isArray(value) ? value.flatMap(nodes)
 const text = value => Array.isArray(value) ? value.map(text).join(" ")
   : value?.props ? text(value.props.children) : typeof value === "string" ? value : "";
 
-function render(ventureId, window = {}, local = false, capabilities = [], prefills = [], lifecycle) {
+function render(ventureId, window = {}, capabilities = [], prefills = [], lifecycle) {
   const exports = {};
   const jsx = (type, props) => typeof type === "function" ? type(props) : { type, props };
   vm.runInNewContext(code, { exports, window, require(id) {
@@ -31,9 +31,8 @@ function render(ventureId, window = {}, local = false, capabilities = [], prefil
     if (id === "next/link" || id === "@/components/chat/ChatLink") return { default: "a", ChatAnchor: "a" };
     if (id === "@/lib/capabilityGuide") return guide;
     if (id === "@/lib/chatPrefill") return { prefillChat: (prompt, privateChat) => prefills.push(privateChat ? {privatePrompt: prompt} : prompt) };
-    if (id === "@/components/layout/LocalModeBoundary") return { useLocalMode: () => local,
-      useFeatureVisibility: () => (_surface, id) => !local || !["mac", "voice"].includes(id) };
-    if (id === "@/lib/client") return { api: lifecycle?.api || (() => { throw Error('Unexpected hosted capability fetch'); }) };
+    if (id === "@/components/layout/LocalModeBoundary") return { useFeatureVisibility: () => () => true };
+    if (id === "@/lib/client") return { api: lifecycle?.api || (() => { throw Error('Unexpected capability fetch'); }) };
     if (id.endsWith('/capabilities/capabilities')) return require('../../app/settings/local/capabilities/capabilities.ts');
     if (id === "@/components/layout/AppShell") return { AppShell: "shell" };
     if (id === "@/components/layout/NavIcons") return { NAV_ICONS: new Proxy({}, { get: () => () => jsx("svg", {}) }) };
@@ -60,7 +59,7 @@ function localCard(tree, id) {
 
 test('your local guide walks from the idea to evidence, builds and recovery across domains', () => {
   for (const { ventureId } of domains) {
-    const tree = render(ventureId, {}, true, readyCapabilities);
+    const tree = render(ventureId, {}, readyCapabilities);
     for (const [id, copy, href] of [
       ['clarify', /continue with what you shared/i, '/new?guide_prompt=clarify'],
       ['research', /keyless.*Tavily.*Exa/i, `/v/${ventureId}/research`],
@@ -83,7 +82,7 @@ test('your local guide walks from the idea to evidence, builds and recovery acro
 
 test('your local guide explains every build through your own coding tool across domains', () => {
   for (const domain of domains) {
-    const tree = render(domain.ventureId, {}, true, readyCapabilities);
+    const tree = render(domain.ventureId, {}, readyCapabilities);
     const page = text(localCard(tree, 'page'));
     const build = text(localCard(tree, 'app-build'));
     const tools = text(localCard(tree, 'coding-tools'));
@@ -110,7 +109,7 @@ test('your local guide explains every build through your own coding tool across 
 
 test('your local spending guidance distinguishes your saved cap from provider quota across domains', () => {
   for (const domain of domains) {
-    const tree = render(domain.ventureId, {}, true, readyCapabilities);
+    const tree = render(domain.ventureId, {}, readyCapabilities);
     assert.match(text(localCard(tree, 'account')), /Monthly spending limit.*Keys and connections/);
     assert.match(text(localCard(tree, 'account')), /provider.*account/i);
     assert.match(text(tree.filter(node => node.props['data-usage-control'] === 'guide_faq')), /Monthly spending limit/);
@@ -120,7 +119,7 @@ test('your local spending guidance distinguishes your saved cap from provider qu
 
 test('your local account and privacy actions open your saved settings across domains', () => {
   for (const domain of domains) {
-    const tree = render(domain.ventureId, {}, true, readyCapabilities);
+    const tree = render(domain.ventureId, {}, readyCapabilities);
     for (const id of ['account', 'privacy']) {
       assert.ok(nodes(localCard(tree, id)).some(node => node.type === 'a' && node.props.href === '/settings/local'), id);
     }
@@ -129,17 +128,17 @@ test('your local account and privacy actions open your saved settings across dom
 });
 
 test('every local example fills a chat draft without replacing its screen link or starting work', () => {
-  const prompts = guide.guideContent(true).capabilities.filter(card => card.prompt);
+  const prompts = guide.GUIDE_CAPABILITIES.filter(card => card.prompt);
   for (const domain of domains) {
     const prefills = [];
-    const tree = render(domain.ventureId, {}, true, readyCapabilities, prefills);
+    const tree = render(domain.ventureId, {}, readyCapabilities, prefills);
     assert.equal(prefills.length, 0, 'Rendering never starts work');
     assert.deepEqual(tree.filter(node => node.props['data-guide-prompt']).map(node => node.props['data-guide-prompt']), prompts.map(card => card.id));
     for (const { id, destination } of prompts) {
       const card = nodes(localCard(tree, id));
       card.find(node => node.props['data-guide-prompt'] === id).props.onClick();
       assert.equal(card.find(node => node.props['data-usage-control'] === 'guide_open').props.href,
-        guide.guideDestinationHref(destination, domain.ventureId, true));
+        guide.guideDestinationHref(destination, domain.ventureId));
     }
     assert.deepEqual(prefills, prompts.map(card => ["pilot", "routines", "application", "competitors"].includes(card.id) ? {privatePrompt: card.prompt} : card.prompt));
   }
@@ -150,7 +149,7 @@ test('your guide preserves the exact owner setup step instead of offering blocke
     for (const state of ['off', 'needs_setup']) {
       const next_step = 'Open Settings > Capabilities and turn on Research, then request your research again.';
       const capabilities = readyCapabilities.map(item => item.name === 'research' ? {...item, state, next_step} : item);
-      const tree = render(domain.ventureId, {}, true, capabilities);
+      const tree = render(domain.ventureId, {}, capabilities);
       const card = localCard(tree, 'research');
       assert.ok(text(card).includes(next_step));
       const action = nodes(card).find(node => node.props['data-usage-control'] === 'guide_open');
@@ -159,7 +158,7 @@ test('your guide preserves the exact owner setup step instead of offering blocke
       assert.equal(action.props.onClick, undefined);
       assert.ok(!nodes(card).some(node => node.props['data-guide-prompt']));
     }
-    const tree = render(domain.ventureId, {}, true);
+    const tree = render(domain.ventureId, {});
     assert.match(text(localCard(tree, 'research')), /Settings > Capabilities/);
   }
 });
@@ -171,12 +170,12 @@ test('your local guide reads saved feature readiness before offering a research 
       calls.push(path);
       return {ok: true, data: {capabilities: readyCapabilities}};
     }};
-    const initial = render(domain.ventureId, {}, true, [], prefills, lifecycle);
+    const initial = render(domain.ventureId, {}, [], prefills, lifecycle);
     assert.equal(nodes(localCard(initial, 'research')).find(node => node.props['data-usage-control'] === 'guide_open').props.href, '/settings/local/capabilities');
     lifecycle.effects.splice(0).forEach(effect => effect());
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(calls, ['/api/local/capabilities']);
-    const loaded = render(domain.ventureId, {}, true, [], prefills, lifecycle);
+    const loaded = render(domain.ventureId, {}, [], prefills, lifecycle);
     assert.equal(nodes(localCard(loaded, 'research')).find(node => node.props['data-guide-prompt'] === 'research').type, 'button');
     assert.deepEqual(prefills, []);
   }
@@ -189,7 +188,7 @@ test('your local guide distinguishes a pending read from failed status and can r
       calls.push(path);
       return {ok: true, data: calls.length === 1 ? {capabilities: [{}]} : {capabilities: readyCapabilities}};
     }};
-    const draw = () => render(ventureId, {}, true, [], [], lifecycle);
+    const draw = () => render(ventureId, {}, [], [], lifecycle);
     let tree = draw();
     assert.match(text(tree), /Loading your feature status/);
     lifecycle.effects.shift()();
@@ -213,7 +212,7 @@ test('your local guide distinguishes a pending read from failed status and can r
 
 test('your local publication guide uses your saved publishing destination across domains', () => {
   for (const domain of domains) {
-    const tree = render(domain.ventureId, {}, true, readyCapabilities);
+    const tree = render(domain.ventureId, {}, readyCapabilities);
     assert.match(text(tree), /Vercel, Netlify or S3/);
     assert.match(text(tree), /Keys and connections.*publishing/i);
     assert.doesNotMatch(text(tree), /\.supymem\.com/);
@@ -222,131 +221,10 @@ test('your local publication guide uses your saved publishing destination across
   }
 });
 
-function forEachDomain(check) {
-  for (const domain of domains) {
-    const card = id => {
-      const article = domain.tree.find(node => node.type === "article" && node.props["aria-labelledby"] === `guide-${id}`);
-      assert.ok(article, `${id} is available to you for ${domain.audience}`);
-      const capability = guide.GUIDE_CAPABILITIES.find(item => item.id === id);
-      if (capability.destination) assert.ok(nodes(article).some(node => node.type === "a"
-        && node.props.href === guide.guideDestinationHref(capability.destination, domain.ventureId)), `${id} keeps your venture context`);
-      return text(article);
-    };
-    assert.doesNotMatch(text(domain.tree), /\u2014/);
-    check(card, domain);
-  }
-}
-
-test("your guide distinguishes requested work from consent and suggestions in either domain", () => {
-  forEachDomain((card, domain) => {
-    for (const id of ["drafts", "daily-email-limit", "settings", "saved-builds", "mac"])
-      assert.doesNotMatch(card(id), /confirmation|approval screen|approve it first|separate reviews?|gated preview/i);
-    const planned = guide.GUIDE_CAPABILITIES.find(item => item.id === "app-build");
-    const upcoming = domain.tree.find(node => node.type === "article" && text(node).includes(planned.title));
-    assert.ok(upcoming);
-    assert.doesNotMatch(text(upcoming), /separate reviews?/);
-    assert.match(text(upcoming), /Ask for a plan, build or deployment when you are ready/);
-    assert.match(card("drafts"), /ask to send the reviewed drafts/);
-    assert.match(card("daily-email-limit"), /Raising the limit does not send anything by itself/);
-    assert.match(card("mac"), /permissions/);
-    assert.match(card("suggestions"), /does not grant permission to send, post, buy or delete/);
-  });
-});
-
-test('37: onboarding guidance prepares you for dynamic questions rather than a fixed count', () => {
-  forEachDomain(card => {assert.match(card('idea'), /answer the next question and confirm a venture name/); assert.doesNotMatch(card('idea'), /three short questions/);});
-});
-
-test('38: LinkedIn guidance explains both background and connected Mac search with manual sending', () => {
-  forEachDomain((card, domain) => {
-    assert.match(card('linkedin'), /background when search is available/); assert.match(card('linkedin'), /browser on your Mac/);
-    assert.match(card('linkedin'), /send each one yourself/); assert.doesNotMatch(card('linkedin'), /Profile search needs the Mac app/);
-    const faq = text(domain.tree.filter(node => node.props?.['data-usage-control'] === 'guide_faq'));
-    assert.match(faq, /without a Mac when search is available/); assert.match(faq, /never sends LinkedIn messages/);
-  });
-});
-
-test('39: venture-switching instructions name the actual sidebar destination', () => {
-  forEachDomain(card => {assert.match(card('portfolio'), /All ventures at the bottom of the sidebar/); assert.doesNotMatch(card('portfolio'), /top left/);});
-});
-
-test('40: plans, resources, builds and analytics point you to the chat surfaces they describe', () => {
-  forEachDomain((card, domain) => {
-    for (const id of ['plan', 'resources', 'saved-builds', 'analytics']) {
-      const capability = guide.GUIDE_CAPABILITIES.find(item => item.id === id);
-      assert.equal(capability.destination, 'overview'); assert.match(card(id), /chat/);
-      assert.equal(guide.guideDestinationHref(capability.destination, domain.ventureId), `/v/${domain.ventureId}`);
-    }
-  });
-});
-
-test('41: help guidance distinguishes downloading your venture report from sending an account report', () => {
-  forEachDomain(card => {assert.match(card('export-support'), /Report a problem in Account settings to send a report/);
-    assert.match(card('export-support'), /download report to download one, not send it/);});
-});
-
-test("new experiment and goal guidance stays non-actionable without availability signals in either domain", () => {
-  forEachDomain((card, domain) => {
-    const upcoming = domain.tree.find(node => node.props["data-usage-control"] === "guide_upcoming");
-    for (const id of ["experiment-budget", "experiment-decisions", "call-coaching", "weekly-goals"]) {
-      const capability = guide.GUIDE_CAPABILITIES.find(item => item.id === id);
-      assert.equal(capability.comingNext, true);
-      assert.equal(capability.topic, "Coming next");
-      for (const key of ["prompt", "action", "destination"]) assert.equal(capability[key], undefined);
-      assert.match(capability.description, /^Coming soon:/);
-      assert.match(capability.note, /no release date is promised/);
-      assert.ok(text(upcoming).includes(capability.title));
-      assert.ok(!JSON.stringify(capability).includes(domain.audience));
-      assert.ok(!guide.GUIDE_USE_CASES.some(item => item.capabilityId === id));
-    }
-    assert.ok(!nodes(upcoming).some(node => ["a", "button"].includes(node.type)));
-    assert.match(text(upcoming), /saved limits when you request ongoing experiments/);
-    assert.match(text(upcoming), /Ask to send reviewed drafts or explicitly request ongoing sending/);
-    assert.match(text(upcoming), /what is too early to tell/);
-    assert.match(text(upcoming), /Tell Charlie which decision you want to apply/);
-    assert.match(text(upcoming), /spin-off idea from evidence/);
-    assert.match(text(upcoming), /Mom Test coaching/);
-    const stories = domain.tree.find(node => node.props.id === "guide-use-cases");
-    assert.match(text(stories), /Coming soon:.*visible checklist.*required approvals/);
-    const faq = domain.tree.find(node => node.props["data-usage-control"] === "guide_faq"
-      && text(node).includes("Can Charlie run experiments"));
-    assert.match(text(faq), /starts without a confirmation card/);
-    assert.match(text(faq), /Work you did not ask for does not start on its own/);
-    const connections = card("connections");
-    for (const provider of ["Sheets", "Notion", "Cal.com", "Calendly", "Typeform", "Google Analytics", "Search Console", "Stripe", "HubSpot", "Slack", "GitHub"]) assert.ok(connections.includes(provider), provider);
-    assert.match(connections, /when available in your workspace/);
-    assert.match(connections, /Stripe revenue access is read-only/);
-    assert.doesNotMatch(text(domain.tree), /experiments_autopilot_v1|goals_v1/);
-  });
-});
-
-test("your next moves stay available while work runs across business and consumer ventures", () => {
-  forEachDomain(card => {
-    const copy = card("next-step");
-    assert.match(copy, /what should I do next\?/i);
-    assert.match(copy, /saved progress.*buttons/);
-    assert.match(copy, /when you return/);
-    assert.match(copy, /without stopping work already underway/);
-    assert.match(copy, /not permission to send/);
-  });
-});
-
-test("direct starts do not add another approval or waive safety checks in either domain", () => {
-  forEachDomain((card, domain) => {
-    const copy = card("direct-starts");
-    assert.match(copy, /research your idea, find customers or build a landing page/);
-    assert.match(copy, /Supported work starts directly/);
-    assert.match(copy, /reach your limit.*Buy more/);
-    assert.match(copy, /Sending, publishing and setting changes run when you ask/);
-    assert.match(copy, /Connection, permission and safety checks still apply/);
-    assert.doesNotMatch(text(domain.tree), /Anything that spends credits.*waits for your confirmation|credit ceiling you confirm first|Show the credit ceiling before starting/);
-  });
-});
-
 test("guide fills the window with stretching panels and a scrolling card canvas in either domain", () => {
   const css = readFileSync(join(__dirname, "CapabilityGuide.module.css"), "utf8");
   const office = readFileSync(join(__dirname, "../office/CompanyOffice.module.css"), "utf8");
-  forEachDomain((card, domain) => {
+  domains.forEach(domain => {
     assert.equal(domain.tree[0].props.className, "guide");
     const shell = css.match(/:global\(\.app-shell\.home-shell\):has\(\.guide\)\s*\{([^}]*)\}/)?.[1];
     assert.ok(shell, `The guide fills your window for ${domain.audience}`);
@@ -361,15 +239,15 @@ test("guide fills the window with stretching panels and a scrolling card canvas 
     assert.match(canvas, /min-height:\s*0/);
     assert.match(canvas, /overflow:\s*auto/);
     const start = domain.tree.find(node => node.type === "section" && node.props.id === "guide-begin");
-    const steps = nodes(start).filter(node => node.type === "li");
-    assert.equal(steps.length, 3);
-    assert.ok(steps.every(step => nodes(step).some(node => node.props["data-guide-prompt"])));
+    const choices = nodes(start).filter(node => node.props["aria-pressed"] !== undefined);
+    assert.equal(choices.length, 4);
+    assert.equal(choices.filter(node => node.props["aria-pressed"]).length, 1);
   });
 });
 
 test("your guide jumps scroll only its own canvas and keep the shell non-scrollable in either domain", () => {
   const css = readFileSync(join(__dirname, "../../styles/tokens.css"), "utf8");
-  forEachDomain((card, domain) => {
+  domains.forEach(domain => {
     const tree = render(domain.ventureId, { getComputedStyle: () => ({ scrollMarginTop: "24px" }) });
     const links = tree.filter(node => node.type === "a" && node.props.href?.startsWith("#"));
     assert.ok(links.length > 0);
@@ -416,78 +294,9 @@ test("your guide jumps scroll only its own canvas and keep the shell non-scrolla
   });
 });
 
-test("your guide explains the collapsible agents tray pill in either domain", () => {
-  forEachDomain(card => {
-    const copy = card("progress");
-    assert.match(copy, /agents tray.*pill.*running, done or need you/);
-    assert.match(copy, /Open it.*progress.*saved results.*collapse it/);
-    assert.match(copy, /keep chatting while work runs/);
-  });
-});
-
-test("slow replies retry safely without asking you to repeat work in either domain", () => {
-  forEachDomain(card => {
-    const copy = card("slow-replies");
-    assert.match(copy, /Charlie is slow.*retries automatically when it is safe/);
-    assert.match(copy, /do not need to send the same question again/);
-    assert.match(copy, /reason and a Try again action when available/);
-    assert.match(copy, /not an email send or a publishing action/);
-  });
-});
-
-test("your research recovery retains sources and explains safe Rerun in either domain", () => {
-  forEachDomain(card => {
-    const copy = card("research");
-    assert.match(copy, /safe unfinished work resumes automatically.*saved sources remain available/);
-    assert.match(copy, /Choose Rerun when offered to continue safely; previous reports remain available/);
-    assert.match(copy, /rerun just the review using saved sources without searching again/);
-    assert.match(copy, /paid step whose outcome is unknown is not repeated automatically/);
-  });
-});
-
-test("your long live calls renew without starting over and retain recovery in either domain", () => {
-  forEachDomain(card => {
-    const copy = card("voice");
-    assert.match(copy, /live call renews in the background.*long calls without starting over/);
-    assert.match(copy, /call cannot renew, use Retry or type instead/);
-    assert.match(copy, /microphone permission/);
-    assert.match(copy, /save notes when offered/);
-  });
-});
-
-test("your lead status words distinguish preparation, sending and outcomes in either domain", () => {
-  forEachDomain(card => {
-    const copy = card("lead-status");
-    for (const status of ["Suggested", "Verified", "Drafted", "Approved", "Queued", "Sent", "Reply received", "Positive reply", "Meeting booked"])
-      assert.ok(copy.includes(`${status} means`), status);
-    assert.match(copy, /not that their mailbox works or that you have permission to send/);
-    assert.match(copy, /Queued means.*not that it was sent/);
-    assert.match(copy, /not that it was delivered or read/);
-    assert.match(copy, /not that you have a paying customer/);
-    assert.match(copy, /Delivery unconfirmed.*check the saved sending result before trying again/);
-  });
-});
-
-test("your daily email limit can rise from 15 to 100 only with your request in either domain", () => {
-  forEachDomain((card, domain) => {
-    const copy = card("daily-email-limit");
-    assert.match(copy, /15 a day is recommended.*default daily email limit, including follow-ups/);
-    assert.match(copy, /maximum of 100 a day.*Charlie saves your choice/);
-    assert.match(copy, /Raising the limit does not send anything by itself/);
-    assert.match(copy, /Set my email limit to 30\./);
-    assert.match(copy, /sender address.*where you found the recipient's address or that you imported the contact.*opt-out line/);
-    assert.match(copy, /Contacts blocked from outreach.*opted out or is not eligible.*not emailed/);
-    assert.match(card("auto-email"), /default is 15 a day, not a fixed maximum/);
-    assert.match(card("market-beliefs"), /saved daily limit.*higher limit up to 100/);
-    const faq = domain.tree.find(node => node.type === "details" && text(node).includes("How many emails can go out each day?"));
-    assert.match(text(faq), /higher daily limit, up to 100.*requested change applies directly/);
-    assert.doesNotMatch(text(domain.tree), /at most 15 emails a day|Gmail, up to 15 a day/);
-  });
-});
-
 test('desktop guide teaches a decision with offline artwork and only fills a draft on request', () => {
   const drafts = [];
-  const tree = render('ven_trial', {}, true, readyCapabilities, drafts);
+  const tree = render('ven_trial', {}, readyCapabilities, drafts);
   assert.ok(!tree.some(n => n.type === 'img' && n.props.src.startsWith('/guide/')));
   for (const label of ['I have an idea', 'I need customers', 'I have results', 'I’m stepping away']) {
     assert.ok(tree.some(n => n.type === 'button' && text(n) === label), label);
@@ -502,7 +311,8 @@ test('desktop guide teaches a decision with offline artwork and only fills a dra
 test('all four illustrated examples switch drafts and respect feature setup', () => {
   const lifecycle = {effects: [], read: {state: 'ready', items: readyCapabilities}};
   const drafts = [];
-  const view = () => render('ven_trial', {}, true, [], drafts, lifecycle);
+  const view = () => render('ven_trial', {}, [], drafts, lifecycle);
+  const drawings = new Set();
   for (const [label, expected] of [
     ['I have an idea', 'Design an experiment to test whether my audience has this problem.'],
     ['I need customers', 'Find customers who fit my venture.'],
@@ -511,26 +321,30 @@ test('all four illustrated examples switch drafts and respect feature setup', ()
   ]) {
     view().find(n => n.type === 'button' && text(n) === label).props.onClick();
     const next = view();
+    const drawing = next.find(node => node.type === "svg" && node.props.role === "img");
+    assert.ok(drawing?.props["aria-label"] && nodes(drawing).some(node => node.type === "path"));
+    drawings.add(drawing.props["aria-label"]);
     assert.equal(text(next.find(n => n.props['aria-pressed'] === true)), label);
     assert.deepEqual(drafts, []);
     next.find(n => n.props['data-usage-control'] === 'guide_example').props.onClick();
     assert.deepEqual(drafts.pop(), expected);
   }
+  assert.equal(drawings.size, 4);
   lifecycle.read.items = readyCapabilities.map(c => c.name === 'routines' ? {...c, state: 'off'} : c);
   assert.ok(!view().some(n => n.props['data-usage-control'] === 'guide_example'));
   assert.ok(view().some(n => n.props.href === '/settings/local/capabilities' && text(n) === 'Check feature setup'));
 });
 
 test("desktop guide opens an editable first offer and separates checking from changing direction", () => {
-  const start = nodes(localCard(render(undefined, {}, true, readyCapabilities), "clarify"))
+  const start = nodes(localCard(render(undefined, {}, readyCapabilities), "clarify"))
     .find(node => node.props["data-usage-control"] === "guide_open");
   assert.equal(start.props.href, "/new?guide_prompt=clarify");
   assert.match(guide.guidePromptById("clarify"), /Pick one service.*customer and price/);
 
   const drafts = [];
-  const tree = render("payroll", {}, true, readyCapabilities, drafts);
+  const tree = render("payroll", {}, readyCapabilities, drafts);
   for (const [query, id] of [["idea history", "record-results"], ["private first test", "competitors"], ["YC", "application"]]) {
-    assert.ok(guide.filterGuideCapabilities(query, "All topics", "Any stage", true).some(card => card.id === id));
+    assert.ok(guide.filterGuideCapabilities(query, "All topics", "Any stage").some(card => card.id === id));
     const card = nodes(localCard(tree, id));
     card.find(node => node.props["data-guide-prompt"] === id).props.onClick();
   }

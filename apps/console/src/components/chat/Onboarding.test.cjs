@@ -154,7 +154,8 @@ test('empty chat explains Charlie and offers one first action and your guide', (
 
 test('How to use Supymem prompts open new conversations as drafts and never replace saved writing', () => {
   const guide = require('../../lib/capabilityGuide.ts');
-  const items = [...guide.GUIDE_QUICK_START, ...guide.GUIDE_USE_CASES, ...guide.GUIDE_TIPS];
+  const items = guide.GUIDE_CAPABILITIES.filter(card => card.destination === "new");
+  assert.deepEqual(items.map(card => card.id), ["clarify"]);
   for (const item of [...items, {id: 'forged-prompt', prompt: ''}]) for (const saved of ['', 'My own unsent idea']) {
     setup();
     window.location.search = `?guide_prompt=${item.id}`;

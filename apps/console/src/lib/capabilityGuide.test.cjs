@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 test("local landing-page guide uses your tool and the shared build activity", async () => {
-  const { guideContent } = await import("./capabilityGuide.ts");
-  const page = guideContent(true).capabilities.find((card) => card.id === "page");
+  const { GUIDE_CAPABILITIES } = await import("./capabilityGuide.ts");
+  const page = GUIDE_CAPABILITIES.find((card) => card.id === "page");
   assert.match(page.description, /own connected coding tool/);
   assert.match(page.result, /Watch or stop.*Build activity/);
   assert.match(page.note, /Settings > Keys and connections > Coding tools/);
@@ -12,9 +12,8 @@ test("local landing-page guide uses your tool and the shared build activity", as
 });
 
 test("local guide links match the headings in Keys and connections", async () => {
-  const { guideContent, guideDestinationHref } = await import("./capabilityGuide.ts");
+  const { GUIDE_CAPABILITIES: capabilities, GUIDE_FAQS: faqs, guideDestinationHref } = await import("./capabilityGuide.ts");
   for (const venture of ["warehouse-inventory", "weekend-baking"]) {
-    const { capabilities, faqs } = guideContent(true);
     const publishing = capabilities.find(card => card.id === "publish");
     const apps = capabilities.find(card => card.id === "connections");
     const search = faqs.find(faq => faq.question === "Do I need a search key?");
@@ -26,6 +25,6 @@ test("local guide links match the headings in Keys and connections", async () =>
       assert.ok(copy.includes(`${title}.`) || copy.includes(`${title} and`));
       assert.deepEqual(entry.settingsLink, { title, href: `/settings/local#${section}-title` });
     }
-    assert.equal(guideDestinationHref(apps.destination, venture, true), `/connections?venture=${venture}`);
+    assert.equal(guideDestinationHref(apps.destination, venture), `/connections?venture=${venture}`);
   }
 });
