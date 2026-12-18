@@ -765,7 +765,7 @@ async def _execute_action(
         request = reply.pop("experiment_request", None)
         if request:
             return await execute_action(venture_id, request["action"], payload=request["payload"], actor_subject=actor_subject)
-        return reply
+        return await _first_site_test(venture_id, payload, reply)
 
     if action_name == "pagebuilder.build":
         return await asyncio.to_thread(_build_landing_page, venture_id, payload, actor_subject)
@@ -888,7 +888,8 @@ async def _execute_action(
         from app.chat import idea_proposal
 
         handler = idea_proposal.approve if action_name == "idea.proposal.approve" else idea_proposal.edit
-        return await asyncio.to_thread(handler, venture_id, payload)
+        reply = await asyncio.to_thread(handler, venture_id, payload)
+        return await _first_site_test(venture_id, payload, reply)
 
     if action_name == "job.retry":
         from app.chat import failed_jobs
@@ -1303,6 +1304,30 @@ def _skip_and_confirm(venture_id: str, payload: dict[str, Any], actor_subject: s
     return _confirm_idea(venture_id, {"session_id": payload["session_id"], "revision_id": revision_id}, actor_subject)
 
 
+async def _first_site_test(venture_id: str, payload: dict, reply: dict) -> dict:
+    # Freeform confirmations can contain limits such as "do not research yet".
+    revision_id = reply.pop("_first_test_revision", None)
+    if not revision_id or not is_local() or set(payload) != {"session_id", "revision_id"}:
+        return reply
+    from app.chat import site_trial
+
+    try:
+        trial = await site_trial.delegated(venture_id, revision_id)
+    except Exception as exc:
+        log_founder_exception(exc, venture_id, "idea.first_test")
+        trial = {"body_md": "I could not finish the website check. The result is unknown."}
+    if not trial:
+        return reply
+    if reply["kind"] == "idea_clarification_pending":
+        body = reply["body_md"] + "\n\n" + trial["body_md"]
+    else:
+        body = "Your idea is saved.\n\n" + trial["body_md"]
+        if reply["kind"] == "startup_review":
+            body += "\n\nReview your saved answers below, then choose your priorities."
+    return {**reply, "body_md": body, "actions": trial.get("actions") or reply["actions"],
+            "citations": reply["citations"] + trial.get("citations", [])}
+
+
 def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str | None) -> dict[str, Any]:
     from app.idea.service import confirm
 
@@ -1344,13 +1369,20 @@ def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str |
             return _pagebuilder_start(venture_id, actor_subject, quote["quote_fingerprint"])
         return _pagebuilder_quote_card(venture_id, quote)
     new_path = confirmed.get("next_href") == f"/v/{venture_id}/context"
-    questions_skipped = ((confirmed["session"].get("current_revision") or {}).get("structured") or {}).get("_questions_skipped")
+    revision = confirmed["session"].get("current_revision") or {}
+    fields = revision.get("structured") or {}
+    questions_skipped = fields.get("_questions_skipped")
+    first_test = {}
+    if (not questions_skipped and not confirmed.get("already_confirmed")
+            and fields.get("_test_requested") is True and fields.get("_selected_test")
+            and revision.get("id") == payload["revision_id"]):
+        first_test["_first_test_revision"] = revision["id"]
     if new_path and not (is_local() and questions_skipped):
         from app.chat.build_path import startup_review_reply
         from app.ventures.startup_review import get as startup_context
         if not startup_context(venture_id)["complete"]:
             handoff = startup_review_reply(venture_id)
-            return {**handoff, "body_md": "Your idea is saved. " + handoff["body_md"]}
+            return {**handoff, **first_test, "body_md": "Your idea is saved. " + handoff["body_md"]}
     request = payload.get("experiment_request")
     if isinstance(request, dict):
         from app.chat.experiments import GATED_ACTIONS
@@ -1370,7 +1402,7 @@ def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str |
     else:
         follow = {"label": "Build my landing page now", "action": "pagebuilder.build", "payload": {"prepare": True}, "style": "primary"}
     return {"kind": "navigation" if new_path else "text", "body_md": "Your idea is saved. " + ("Ask me what to do next." if new_path or questions_skipped else "Ask me to build your landing page."),
-            "actions": [follow], "citations": []}
+            "actions": [follow], "citations": [], **first_test}
 
 
 def _build_landing_page(venture_id: str, payload: dict[str, Any], actor_subject: str | None) -> dict[str, Any]:

@@ -1603,7 +1603,7 @@ def confirm(session_id: str, *, revision_id: str | None = None, name: str | None
             if not revision_id or revision_id != row.current_revision_id or revision_id != row.confirmed_revision_id:
                 raise RuntimeError("idea_review_conflict")
             saved = get_session(session_id)
-            return {"venture_id": row.venture_id, "dossier_job_id": None, "session": saved,
+            return {"venture_id": row.venture_id, "dossier_job_id": None, "session": saved, "already_confirmed": True,
                     **({"next_href": saved["next_href"]} if saved.get("next_href") else {})}
         rev = session.get(IdeaRevision, row.current_revision_id) if row.current_revision_id else None
         structured = _loads(rev.structured if rev else None)

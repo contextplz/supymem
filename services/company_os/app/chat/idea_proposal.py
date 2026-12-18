@@ -322,6 +322,8 @@ def approve(venture_id: str, payload: dict) -> dict[str, Any]:
     reply = _reply("Thanks. I'm starting the review of this proposal. I'll ask a few questions "
                   "here in chat; you can answer or skip them. Nothing was built or sent.", "idea_clarification_pending")
     reply["citations"] = idea_references(structured)
+    if structured.get("_test_requested") is True and structured.get("_selected_test") and not structured.get("_questions_skipped"):
+        reply["_first_test_revision"] = rid
     return reply
 
 
