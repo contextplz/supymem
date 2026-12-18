@@ -62,7 +62,7 @@ test('your local guide walks from the idea to evidence, builds and recovery acro
   for (const { ventureId } of domains) {
     const tree = render(ventureId, {}, true, readyCapabilities);
     for (const [id, copy, href] of [
-      ['clarify', /continue with what you shared/i, '/new'],
+      ['clarify', /continue with what you shared/i, '/new?guide_prompt=clarify'],
       ['research', /keyless.*Tavily.*Exa/i, `/v/${ventureId}/research`],
       ['drafts', /source disclosure.*opt-out.*send caps.*Send a test to yourself/i, `/gtm?venture=${ventureId}`],
       ['experiments', /design.*Record what actually happened/i, `/v/${ventureId}/experiments`],
@@ -141,7 +141,7 @@ test('every local example fills a chat draft without replacing its screen link o
       assert.equal(card.find(node => node.props['data-usage-control'] === 'guide_open').props.href,
         guide.guideDestinationHref(destination, domain.ventureId, true));
     }
-    assert.deepEqual(prefills, prompts.map(card => ["pilot", "routines"].includes(card.id) ? {privatePrompt: card.prompt} : card.prompt));
+    assert.deepEqual(prefills, prompts.map(card => ["pilot", "routines", "application", "competitors"].includes(card.id) ? {privatePrompt: card.prompt} : card.prompt));
   }
 });
 
@@ -519,4 +519,27 @@ test('all four illustrated examples switch drafts and respect feature setup', ()
   lifecycle.read.items = readyCapabilities.map(c => c.name === 'routines' ? {...c, state: 'off'} : c);
   assert.ok(!view().some(n => n.props['data-usage-control'] === 'guide_example'));
   assert.ok(view().some(n => n.props.href === '/settings/local/capabilities' && text(n) === 'Check feature setup'));
+});
+
+test("desktop guide opens an editable first offer and separates checking from changing direction", () => {
+  const start = nodes(localCard(render(undefined, {}, true, readyCapabilities), "clarify"))
+    .find(node => node.props["data-usage-control"] === "guide_open");
+  assert.equal(start.props.href, "/new?guide_prompt=clarify");
+  assert.match(guide.guidePromptById("clarify"), /Pick one service.*customer and price/);
+
+  const drafts = [];
+  const tree = render("payroll", {}, true, readyCapabilities, drafts);
+  for (const [query, id] of [["idea history", "record-results"], ["private first test", "competitors"], ["YC", "application"]]) {
+    assert.ok(guide.filterGuideCapabilities(query, "All topics", "Any stage", true).some(card => card.id === id));
+    const card = nodes(localCard(tree, id));
+    card.find(node => node.props["data-guide-prompt"] === id).props.onClick();
+  }
+  const idea = localCard(tree, "record-results");
+  assert.match(text(idea), /Why did we pivot.*Pivot our audience to small law firms/);
+  assert.ok(nodes(idea).some(node => node.props.href === "/v/payroll/idea/current"));
+  assert.match(text(localCard(tree, "competitors")), /20.*incomplete.*unknown/i);
+  assert.match(text(localCard(tree, "application")), /practice.*Nothing is submitted/i);
+  assert.deepEqual(drafts, ["Show our current market plan", {
+    privatePrompt: "Run a private test. Check 10 public payroll software websites for a published price. Stop if fewer than 3 qualify.",
+  }, {privatePrompt: "Draft YC application answers."}]);
 });

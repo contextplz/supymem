@@ -19,6 +19,7 @@ export type GuideCapability = {
   action?: string;
   comingNext?: boolean;
   requires?: readonly string[];
+  privateChat?: boolean;
   settingsLink?: GuideSettingsLink;
   /** Illustration in public/guide, shown on the card. */
   image?: "idea" | "research" | "page" | "customers" | "mac" | "credits";
@@ -128,6 +129,7 @@ export const GUIDE_FAQS = [
 ] as const;
 
 export function guidePromptById(id: string | null): string | undefined {
+  if (id === "clarify") return LOCAL_PROMPTS.clarify;
   return [...GUIDE_QUICK_START, ...GUIDE_USE_CASES, ...GUIDE_TIPS].find(item => item.id === id)?.prompt;
 }
 
@@ -141,7 +143,7 @@ const LOCAL_BUILD_WATCH = "Watch or stop your build in Build activity. In your d
 const LOCAL_PRIVACY = "Your workspace is stored on your laptop. Supymem sends no telemetry, and automatic updates are off by default. Web search sends your query to the web. The model, coding tool, mail or publishing service you choose receives the data it needs for that request. Use a model on your laptop to keep model requests local.";
 
 const LOCAL_PROMPTS = {
-  "clarify": "Start a new venture: a tool to help local groups organize shared equipment.",
+  "clarify": "Start a new venture. Pick one service I can sell in five hours a week. Choose the customer and price.",
   "research": "Research the market for my idea.",
   "customers": "Find customers who fit my venture.",
   "drafts": "Draft outreach emails for my saved contacts. Do not send them.",
@@ -153,34 +155,42 @@ const LOCAL_PROMPTS = {
 };
 
 const LOCAL_GUIDE_CAPABILITIES: readonly GuideCapability[] = [
+  { id: "clarify", title: "Choose a first offer", topic: "Start & shape", stages: ["Exploring", "An idea"], image: "idea",
+    description: "Share your idea or ask Charlie to pick one. Give a limit, like the hours you have each week.",
+    result: "Select the suggested offer to review it and name the venture. The first test is a proposal. If Charlie asks questions, answer them or choose to continue with what you shared.",
+    prompt: LOCAL_PROMPTS.clarify, destination: "new", action: "Start with an idea" },
+  { id: "record-results", title: "Check the plan or change direction", topic: "Start & shape", stages: allStages,
+    description: "Open Idea to see what to test next and why. After a change, look under “How the idea changed” for your idea history.",
+    result: "Ask “Why did we pivot?” to check status without changing anything. To change direction, give a direct instruction like “Pivot our audience to small law firms because agencies declined.”",
+    note: `Record results in chat using your own numbers. For example, “${LOCAL_PROMPTS["record-results"]}”`,
+    prompt: "Show our current market plan", destination: "idea", action: "Open Idea" },
+  { id: "competitors", title: "Run a private first test", topic: "Research", stages: allStages,
+    description: "Check up to 20 public websites. Say what counts as a match and when to stop. For a saved website check, say “Run the first test.”",
+    result: "Review the pages Charlie read and the quotes behind each match. If the sample is incomplete, missing sites stay unknown and the next step waits.",
+    note: "Nobody is contacted. For a broader comparison, ask “Run a competitor scan for my venture.”",
+    prompt: "Run a private test. Check 10 public payroll software websites for a published price. Stop if fewer than 3 qualify.",
+    privateChat: true, destination: "overview", action: "Open chat", requires: ["research", "run_for_me_experiments"] },
+  { id: "application", title: "Draft YC application answers", topic: "Work & memory", stages: allStages,
+    description: "Use your confirmed idea for practice questions. For your own application, add the questions below the request, one per line.",
+    result: "Charlie flags missing answers for your input. Nothing is submitted. Review the facts before using a draft.",
+    note: "For a visual preview, choose Fill a form in the sidebar. Your vision model sees your facts, labels and a screenshot of the blank draft. Charlie fills an offline copy in Chrome.",
+    prompt: "Draft YC application answers.", privateChat: true, destination: "overview", action: "Open chat" },
   { id: "pilot", title: "Decide what to do with a pilot result", topic: "Research", stages: allStages,
     description: "Run a founder review in a private chat. Choose Add pilot result, then give Charlie the numbers, your target and what changed.",
     result: "Charlie uses the previous review in this chat to recommend whether to continue, revise or stop. Mark simulations clearly. Only verified payment receipts establish revenue.",
-    prompt: "Run a founder review now.", destination: "overview", action: "Open chat", requires: ["routines"] },
+    prompt: "Run a founder review now.", destination: "overview", action: "Open chat", privateChat: true, requires: ["routines"] },
   { id: "routines", title: "Schedule a morning review", topic: "Work & memory", stages: allStages,
     description: "Keep Supymem open and your computer awake. Charlie can check saved evidence and draft the next step in a private chat.",
     result: "Check the schedule and quiet hours in Company controls. Reviews can use your model budget. To stop, ask Charlie to pause the routine.",
-    prompt: "Every morning run a founder review.", destination: "overview", action: "Open chat", requires: ["routines"] },
+    prompt: "Every morning run a founder review.", destination: "overview", action: "Open chat", privateChat: true, requires: ["routines"] },
   { id: "model-build", title: "Build a small app with your model", topic: "Website", stages: allStages,
     description: "In Builds, choose Build with my model. Describe one task, such as checking an invoice against a purchase order. No coding subscription is required.",
     result: "Review the ZIP, then open index.html. The prototype runs in a browser and resets on reload. The included guide explains deployment on your own account.",
     destination: "builds", action: "Open Builds" },
-  { id: "application", title: "Fill a form in Chrome", topic: "Work & memory", stages: allStages,
-    description: "Choose Fill a form in the sidebar. Start with the practice application, a public link or pasted questions. Review your company facts first.",
-    result: "Your vision model sees the facts, labels and a screenshot of the blank draft. Charlie fills an offline copy and flags missing answers. Review the answers yourself. Nothing is submitted.",
-    destination: "overview", action: "Back to venture" },
   { id: "documents", title: "Turn a reply into a Mac document", topic: "Work & memory", stages: allStages,
     description: "On macOS, choose Use on Mac under a longer saved answer or a CSV table. Ask for a spreadsheet in Numbers, a brief in Pages or notes in TextEdit.",
     result: "Look in Desktop drafts. Revise a copy starts from the last generated version in chat and preserves the original. Edits in the native app stay private. Allow Automation in Mac settings for readback.",
     destination: "overview", action: "Open chat" },
-  { id: "competitors", title: "Check competing products", topic: "Research", stages: allStages,
-    description: "Name the job you want to research. A competitor scan looks for alternative products and first-person complaints. A quiet search can be inconclusive.",
-    result: "Read the linked pages and check the fit. If search is limited, change the search service in Keys and connections and review the updated plan before retrying.",
-    prompt: "Run a competitor scan for my venture.", destination: "experiments", action: "Open Experiments", requires: ["research", "run_for_me_experiments"] },
-  { id: "clarify", title: "Start with an idea", topic: "Start & shape", stages: ["Exploring", "An idea"], image: "idea",
-    description: "Tell Charlie what you want to make, who it is for and what you already know. A rough idea is enough.",
-    result: "Answer or edit the clarification questions. At any question, choose to continue with what you shared. Check the resulting brief before moving on.",
-    prompt: LOCAL_PROMPTS.clarify, destination: "new", action: "Start with an idea" },
   { id: "research", title: "Research your idea", topic: "Research", stages: allStages, image: "research",
     description: "Built-in keyless web search and page reading are on by default. If search is limited, select OpenAI with your existing connection or add a Tavily or Exa key in Settings > Keys and connections > Your search and page reader.",
     result: "Review sources and what they suggest about demand and alternatives. Missing evidence does not mean your idea failed.", prompt: LOCAL_PROMPTS.research,
@@ -198,9 +208,6 @@ const LOCAL_GUIDE_CAPABILITIES: readonly GuideCapability[] = [
     description: "Name what you want to learn. Charlie helps you design a small test and decide what result would change your mind.",
     result: "Run the test you choose. Record what actually happened, then open Experiments to review your evidence and decide what to do next.",
     prompt: LOCAL_PROMPTS.experiments, destination: "experiments", action: "Open Experiments" },
-  { id: "record-results", title: "Record your experiment results", topic: "Research", stages: allStages,
-    description: "In chat, say what you tried, how many people took part and what you observed. Replace the example numbers and observations with your own.",
-    result: "Open Experiments to review what you recorded. An observation is not proof of demand.", prompt: LOCAL_PROMPTS["record-results"], destination: "experiments", action: "Open Experiments" },
   { id: "page", title: "Build a landing page with your tool", topic: "Website", stages: allStages, image: "page",
     description: "Your own connected coding tool builds your page. Charlie writes the brief from your saved idea, audience and offer, starts your tool when you ask and checks the result.",
     result: `${LOCAL_BUILD_WATCH} Charlie asks your tool for one fix round if needed. In Website, review your private preview and export the ZIP.`,
@@ -277,7 +284,7 @@ export function guideDestinationHref(destination: GuideDestination, ventureId?: 
   if (destination === "data") return "/settings/local#your-data-title";
   if (local && ["settings", "account", "download"].includes(destination)) return "/settings/local";
   if (local && destination === "browser-tasks") return "/connections";
-  if (destination === "new") return "/new";
+  if (destination === "new") return local ? "/new?guide_prompt=clarify" : "/new";
   if (destination === "ventures") return "/";
   if (destination === "account" || destination === "download") return `/${destination}`;
   if (destination === "connections") return ventureId ? `/connections?venture=${encodeURIComponent(ventureId)}` : "/connections";
@@ -285,5 +292,6 @@ export function guideDestinationHref(destination: GuideDestination, ventureId?: 
   if (!ventureId) return "/";
   const base = `/v/${encodeURIComponent(ventureId)}`;
   if (destination === "browser-tasks") return `${base}/settings#settings-computer-use`;
+  if (local && destination === "idea") return base + "/idea/current";
   return destination === "overview" ? base : `${base}/${destination}`;
 }

@@ -99,7 +99,7 @@ function DesktopGuideStart({ ventureId, capabilities }: { ventureId?: string; ca
   const [choice, setChoice] = useState<string>("experiments");
   const example = SITUATIONS.find(item => item.id === choice) || SITUATIONS[0];
   const card = guideContent(true).capabilities.find(item => item.id === example.id);
-  const privateChat = card?.requires?.includes("routines");
+  const privateChat = card?.privateChat;
   const pending = card?.requires?.length && capabilities.state === "loading";
   const blocked = card?.requires?.length && (capabilities.state !== "ready" || guideBlockedMessage(card, capabilities.items));
   return <section className={styles.start} id="guide-begin" tabIndex={-1} aria-labelledby="guide-begin-title">
@@ -257,7 +257,7 @@ export function CapabilityGuide({ ventureId }: { ventureId?: string }) {
         const needsSetup = blocked || (local && capabilities.state !== "ready" && card.requires?.length);
         const destination = card.destination && guideDestinationHref(card.destination, ventureId, local);
         const prompt = card.prompt;
-        const privateChat = card.requires?.includes("routines");
+        const privateChat = card.privateChat;
         const promptLabel = privateChat ? "Try in private chat" : "Try this in chat";
         return <article key={card.id} className={styles.card} data-guide-reveal="ready" style={{ animationDelay: `${Math.min(index, 8) * 60}ms` }} aria-labelledby={`guide-${card.id}`}>
         {!local && card.image ? <img className={styles.cardImg} src={`/guide/${card.image}.webp`} width={1200} height={800} loading="lazy" decoding="async" alt={IMAGE_ALT[card.image]} onError={event => { event.currentTarget.style.display = "none"; }} /> : <div className={styles.band} data-topic={card.topic} aria-hidden="true" />}

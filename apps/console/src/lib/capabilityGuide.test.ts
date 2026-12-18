@@ -110,7 +110,7 @@ test("guide destinations point to mounted screens and retain venture context wit
   const local = process.env.SUPYMEM_MODE === "local";
   const hrefFor = (destination: guide.GuideDestination, ventureId?: string) => guide.guideDestinationHref(destination, ventureId, local);
   const expected = {
-    new: "/new", ventures: "/", overview: "/v/ven_fixture", idea: "/v/ven_fixture/idea", research: "/v/ven_fixture/research",
+    new: local ? "/new?guide_prompt=clarify" : "/new", ventures: "/", overview: "/v/ven_fixture", idea: local ? "/v/ven_fixture/idea/current" : "/v/ven_fixture/idea", research: "/v/ven_fixture/research",
     site: "/v/ven_fixture/site", gtm: "/gtm?venture=ven_fixture", leads: "/v/ven_fixture/leads", experiments: "/v/ven_fixture/experiments",
     "market-map": "/v/ven_fixture/market-map",
     now: "/v/ven_fixture/now", tasks: "/v/ven_fixture/tasks", suggestions: "/v/ven_fixture/suggestions", settings: local ? "/settings/local" : "/v/ven_fixture/settings",
@@ -133,7 +133,8 @@ test("guide destinations point to mounted screens and retain venture context wit
   }
   for (const destination of ["overview", "idea", "research", "site", "leads", "experiments", "now", "tasks", "suggestions", "plan", "analytics", "builds"] as const)
     assert.equal(hrefFor(destination), "/", `${destination} asks for a venture first`);
-  for (const destination of ["new", "gtm", "connections"] as const)
+  assert.equal(hrefFor("new"), expected.new);
+  for (const destination of ["gtm", "connections"] as const)
     assert.equal(hrefFor(destination), `/${destination}`);
   for (const destination of ["account", "download"] as const)
     assert.equal(hrefFor(destination), local ? "/settings/local" : `/${destination}`);
