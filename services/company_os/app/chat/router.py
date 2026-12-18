@@ -230,16 +230,36 @@ def strip_invented_rules(body: str) -> str:
     return " ".join(kept).strip() + " Starting a new venture never archives or replaces this one."
 
 
-def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "") -> str:
+_EXAMPLE_DATA = re.compile(
+    r"\b(?:fictional|synthetic|hypothetical|simulated|mock)\s+(?:\w+\s+){0,2}"
+    r"(?:data|cases?|examples?|scenarios?|invoices?|bills?|shipments?|transactions?|records?|rows?|orders?)\b", re.I,
+)
+
+
+def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "", *, request: str = "") -> str:
     """Strip unverified dollar amounts / past-tense publish claims at L1; stated and proposed product prices stay.
 
     Internal field assignments such as ``paused=True`` never reach a founder at any autonomy level."""
     body = strip_invented_rules(_INTERNAL_FIELD_RE.sub("that setting", body))
     if (ctx.governance.get("autonomy") or "L1") == "L1":
+        # A worksheet can contain computed amounts absent from its inputs.
+        # Only the current founder request can declare a fictional dataset.
         given = _stated_dollars(known)
         proposed = {match.start("amount") for match in _PROPOSED_PRICE_RE.finditer(body)}
-        body = _DOLLAR_RE.sub(lambda match: given.get(Decimal(match[0].replace(",", "")[1:]),
-            match[0] if match.start() in proposed else "[amount unavailable]"), body)
+        examples = set()
+        if _EXAMPLE_DATA.search(request):
+            for table in re.findall(r"(?im)^(?:```csv\b(?s:.*?)^```|\|.+\|)", body):
+                examples.update(_stated_dollars(table))
+
+        def checked_amount(match: re.Match[str]) -> str:
+            amount = Decimal(match[0].replace(",", "")[1:])
+            if amount in examples:
+                return match[0]
+            return given.get(amount, match[0] if match.start() in proposed else "[amount unavailable]")
+
+        body = _DOLLAR_RE.sub(checked_amount, body)
+        if examples.difference(given):
+            body = "**Illustrative figures from example data. Verify calculations before use.**\n\n" + body
         if not ctx.website.get("published"):
             identifiers = [match.span() for match in re.finditer(r"https?://[^\s<>]+|[^\s<>@]+@[^\s<>@]+\.[A-Za-z]{2,}", body)]
             def publication_claim(match):
@@ -2547,7 +2567,7 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
                             if isinstance(action, dict) and action.get("kind") == "recovery_link"]
     # gtm_review is rendered from saved journey state (real send counts), not model text.
     body = (reply["body_md"] if exact_material or task_reply or saved_outreach or (len(acts) == 1 and acts[0][0] in {"saved_work", "gtm_review"})
-            else scrub_hallucinations(reply["body_md"], ctx, _known_amounts(venture_id, text, reply)))
+            else scrub_hallucinations(reply["body_md"], ctx, _known_amounts(venture_id, text, reply), request=text))
     body = stamp_speaker(body, speaker, preserve_exact=exact_material)
     try:
         saved = append_message(

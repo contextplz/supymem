@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from typing import Any
 import re
 
+from core.copy import prose_only
+
 from app.chat.actions import ChatAction
 
 
@@ -19,6 +21,7 @@ _USAGE_COPY = re.compile(
 _LIMIT_REASON = re.compile(r"\b(?:[\w]+_)?insufficient_credits\b|\b(?:(?:insufficient|not enough)\s+credits?|available\s+credits?\s+(?:do not|cannot|can't|don't)\s+(?:cover|fund))\b", re.I)
 
 
+@prose_only
 def without_usage_copy(text: str) -> str:
     text = re.sub(r"\([^()]*\)", lambda match: "" if _USAGE_COPY.search(match[0]) else match[0], text)
     clean = "".join(part for part in re.split(r"((?<=[.!?])\s+|\n)", text)

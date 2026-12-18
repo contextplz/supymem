@@ -47,6 +47,8 @@ For larger projects, choose **Build with your coding tool**.
 
 Codex, Claude Code, Cursor and OpenCode support builds. Connect your tool in **Settings > Keys and connections > Coding tools** and approve its location. Cursor requires a CLI that supports its sandbox. If no tool is connected, a general app request in chat can use your configured model. Requests naming a specific coding tool still require that tool. [Coding tool setup](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools) explains sign-in and permissions.
 
+To continue in your own Coder workspace, extract the ZIP or open your coding tool’s result folder. Upload the project files through [Coder File Browser](https://coder.com/docs/workspaces/workspace-access/filebrowser) if your workspace offers it. Supymem does not control remote Coder sessions.
+
 ## How it runs
 
 The desktop app starts the interface, background worker, local API and coding tools bridge on this computer. Quit the app to stop them.

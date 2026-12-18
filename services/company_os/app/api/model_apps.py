@@ -63,6 +63,12 @@ Optional public deployment using your own Cloudflare Pages account
    in a private browser window and repeat the same example.
 7. For updates, use Create deployment on the same project and upload the revised folder.
 https://developers.cloudflare.com/pages/get-started/direct-upload/
+
+Optional editing in Coder
+Open your own workspace. If File Browser is enabled, create a new folder,
+upload index.html, and open that folder in your editor. Supymem does not
+run or monitor this remote workspace.
+https://coder.com/docs/workspaces/workspace-access/filebrowser
 """
 
 
