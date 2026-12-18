@@ -1339,3 +1339,41 @@ test('resolved failures disappear from saved tray state even when success finish
     trayHarness.cleanup();
   }
 });
+
+test('local scheduled routine refreshes when due without an open settings panel and clears on pause', async context => {
+  const previous = {window: global.window, document: global.document};
+  context.after(() => Object.assign(global, previous));
+  context.mock.timers.enable({apis: ['setInterval', 'Date'], now: Date.now()});
+  global.window = {setInterval, clearInterval, addEventListener() {}, removeEventListener() {}};
+  global.document = {hidden: false, addEventListener() {}, removeEventListener() {}};
+  const venture = 'print', due = Date.now()+60000;
+  const scheduled = { ...job(venture, 'routines.fire', 0, 'scheduled'), scheduled_for: new Date(due).toISOString() };
+  let active = [scheduled], reads = 0;
+  const page = harness({'@/lib/localMode': {isLocalConsole: () => true}, '@/lib/client': {
+    verifiedSessionSubject: () => 'founder', verifiedSessionEpoch: () => 1,
+    api: async path => {
+      if (path.includes('/jobs?')) { reads++; return {ok:true, data:{items:active}}; }
+      if (path.endsWith('/device-work-orders')) return {ok:true, data:{orders:[]}};
+      if (path.endsWith('/jobs/print_0')) return {ok:true, data:{...scheduled, status:'done'}};
+      if (path.endsWith('/jobs/print_1')) return {ok:true, data:{...scheduled, id:'print_1', status:'cancelled'}};
+      return {ok:true, data:{workspace_id:'wsp_print'}};
+    }
+  }});
+  const {ActivityRefreshContext, createActivityRefresh} = page.load('../../lib/activityRefresh.ts');
+  const feed = createActivityRefresh(venture);
+  ActivityRefreshContext.testValue = feed;
+  feed.setConnected(true);
+  const update = () => { const state = page.hook(venture, true); page.start(); return state; };
+  update(); await tick();
+  assert.equal(update().jobs[0].scheduled_for, scheduled.scheduled_for);
+  context.mock.timers.tick(30000); await tick();
+  assert.equal(reads, 1);
+  active = [{ ...scheduled, id:'print_1', scheduled_for:new Date(due+86400000).toISOString() }];
+  context.mock.timers.tick(30000); await tick();
+  assert.equal(update().jobs.find(j => j.status === 'scheduled')?.id, 'print_1');
+  active = []; feed.changed(); await tick();
+  const state = update(), tray = harness();
+  assert.equal(state.error, '');
+  assert.doesNotMatch(text(tray.render(tray.exports.AgentsTray, {...state, onDismiss() {}})), /1 scheduled/);
+  page.cleanup();
+});

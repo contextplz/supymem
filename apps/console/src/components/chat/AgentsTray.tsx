@@ -41,6 +41,7 @@ type MacReceipt = { state: string; order_id?: string; message?: string; founder_
   evidence?: ProductBuildWatch["evidence"]; changed_files?: ChangedFile[]; product_preview?: ProductPreviewReceipt };
 
 const labels: Record<string, [string, string, string, string]> = {
+  "routines.fire": ["◷", "Checking your routine", "Routine checked", "routine"],
   "browse.web": ["⌕", "Browsing public pages", "Browse notes ready", "web browse"],
   "research.deep": ["⌕", "Researching competitors", "Research ready", "research"],
   "idea.validate": ["⌕", "Researching your idea", "Research ready", "research"],
@@ -75,11 +76,13 @@ const searchStageLabels = new Map([
   ["judging", "Checking fit"], ["contacting", "Finding contact routes"], ["drafting", "Writing drafts"],
 ]);
 const pageAttemptId = (job?: AgentJob) => job?.kind === "pagebuilder.build" ? job.id : job?.build?.jobId;
+const scheduledTime = (job: AgentJob) =>
+  Math.max(...[job.wait?.until, job.scheduled_for].map(value => Date.parse(value || "")).filter(Number.isFinite));
 const trayWaitStatus = (job: AgentJob, now: number) => {
   if (!jobWaitingLabel(job)) return null;
   if (job.wait?.reason === "paused") return "Paused";
   if (job.wait?.reason === "cancel_requested") return "Stopping";
-  const due = Math.max(...[job.wait?.until, job.scheduled_for].map(value => Date.parse(value || "")).filter(Number.isFinite));
+  const due = scheduledTime(job);
   if (due > now) return `Scheduled for ${new Date(due).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"})}`;
   return delayedJobNotice(job, now) ? "Delayed" : "Queued";
 };
@@ -535,7 +538,17 @@ export function useAgentJobs(ventureId: string, visible: boolean, onFinished?: (
     document.addEventListener("visibilitychange", onVisibility);
     return () => { live = false; stopTimer(); window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", onVisibility); };
   }, [activity, ventureId, visible, scope, storageKey, dismissedStorageKey]);
-  return { jobs: saved.scope === scope ? saved.jobs : [], error: saved.scope === scope ? saved.error : "", now: saved.now, refresh: () => refresh.current(),
+  const jobs = saved.scope === scope ? saved.jobs : [];
+  const nextCheck = Math.min(...jobs.filter(job => job.kind === "routines.fire" && jobWaitingLabel(job)
+    && job.wait?.reason !== "paused" && job.wait?.reason !== "cancel_requested").map(scheduledTime).filter(Number.isFinite));
+  useEffect(() => {
+    if (!visible || !activity || !isLocalConsole() || !Number.isFinite(nextCheck)) return;
+    // A clock deadline can pass without a live event. Disconnected feeds already poll.
+    return watchActivity(null, async () => {
+      if (activity.connected() && Date.now() >= nextCheck) activity.changed();
+    }, false);
+  }, [activity, visible, nextCheck]);
+  return { jobs, error: saved.scope === scope ? saved.error : "", now: saved.now, refresh: () => refresh.current(),
     dismiss: (id: string) => {
       if (currentScope.current !== scope || !tracked.current.jobs.some(job => job.id === id && jobFinished(job))) return;
       const selected = tracked.current.jobs.find(job => job.id === id)!;

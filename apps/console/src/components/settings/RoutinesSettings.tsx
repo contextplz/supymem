@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, verifiedSessionEpoch, verifiedSessionSubject } from "@/lib/client";
+import { useActivityRefresh, watchActivity } from "@/lib/activityRefresh";
 import { useLocalMode } from "@/components/layout/LocalModeBoundary";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 
@@ -16,6 +17,13 @@ type Feature = keyof typeof prerequisites;
 type Change = "create" | "pause" | "resume" | "delete" | "edit";
 const field = { maxWidth: "100%", boxSizing: "border-box" } as const;
 
+async function readRoutines(path: string): Promise<Routine[]> {
+  const result = await api(path);
+  const items = (result.data as { items?: Routine[] })?.items;
+  if (!result.ok || !Array.isArray(items)) throw new Error();
+  return items;
+}
+
 function nextCheck(item: Routine) {
   if (!item.next_fire_at) return "Not scheduled";
   const date = new Date(item.next_fire_at);
@@ -26,6 +34,7 @@ function nextCheck(item: Routine) {
 
 export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string; workspaceId: string }) {
   const local = useLocalMode();
+  const activity = useActivityRefresh(ventureId);
   const [items, setItems] = useState<Routine[]>([]);
   const [loaded, setLoaded] = useState<{ owner: string; ok: boolean } | null>(null);
   const [missing, setMissing] = useState<Feature[]>([]);
@@ -55,10 +64,9 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
           setMissing((Object.keys(prerequisites) as Feature[]).filter(key =>
             !features.some(feature => feature.name === key && feature.state === "ready")));
         } else if ((config.data as { routines_v1?: boolean })?.routines_v1 !== true) return;
-        const result = await api(path);
+        const routines = await readRoutines(path);
         if (!current()) return;
-        if (!result.ok || !Array.isArray((result.data as { items?: unknown })?.items)) throw new Error();
-        setItems((result.data as { items: Routine[] }).items);
+        setItems(routines);
         setLoaded({owner, ok: true});
       } catch { if (current()) { setError("Your routines could not be loaded."); setLoaded({owner, ok: false}); } }
     }
@@ -66,9 +74,30 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
     return () => { ++generation.current; flight.current = null; window.removeEventListener("supymem-session-changed", load); };
   }, [owner, local, path, refresh]);
 
+  useEffect(() => {
+    if (!local || !loaded?.ok || loaded.owner !== owner) return;
+    const scheduled = items.filter(item => item.state === "submitted" && item.next_fire_at);
+    if (!scheduled.length) return;
+    let live = true;
+    const stop = watchActivity(activity, async () => {
+      const ticket = generation.current;
+      const current = () => live && !flight.current && generation.current === ticket && sameOwner();
+      const due = scheduled.filter(item => Date.parse(item.next_fire_at ?? "") <= Date.now());
+      if (!due.length || !current()) return;
+      const latest = await readRoutines(path).catch(() => null);
+      if (!latest || !current()) return;
+      if (due.some(item => latest.find(saved => saved.id === item.id)?.next_fire_at !== item.next_fire_at)) {
+        live = false;
+        setItems(latest);
+        activity?.changed();
+      }
+    }, false, { reconcile: true });
+    return () => { live = false; stop(); };
+  }, [activity, items, loaded, local, owner, path]);
+
   async function change(operation: Change, item?: Routine, settings?: object) {
     if (!sameOwner() || flight.current || loaded?.owner !== owner || !loaded.ok) return;
-    const ticket = generation.current, request = {};
+    const ticket = ++generation.current, request = {};
     flight.current = request; setBusy(item?.id || "create"); setError("");
     const current = () => ticket === generation.current && flight.current === request && sameOwner();
     const url = item ? `${path}/${encodeURIComponent(item.id)}` : path;
@@ -92,6 +121,7 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
         setItems(previous => previous.some(saved => saved.id === updated.id)
           ? previous.map(saved => saved.id === updated.id ? updated : saved) : [...previous, updated]);
       }
+      if (local) activity?.changed();
     } catch { if (current()) setError("Your routine change could not be confirmed. Refresh before trying again."); }
     finally { if (current()) { flight.current = null; setBusy(""); } }
   }

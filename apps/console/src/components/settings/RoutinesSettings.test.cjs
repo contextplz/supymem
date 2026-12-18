@@ -9,6 +9,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function harness(domain, local = false) {
   const events = [];
+  const activity = {changes: 0, changed() {this.changes++;}};
+  let observer, pendingRead;
   let off = [], configOK = true;
   const slots = [], effects = [], calls = [], exports = {}, listeners = new Map();
   let cursor = 0, subject = `founder_${domain}`, epoch = 1, flag = true, succeed = true, pending = null;
@@ -31,12 +33,19 @@ function harness(domain, local = false) {
     FormData: class { constructor(values) { this.values = values; } get(name) { return this.values[name]; } },
     require: name => name === 'react' ? react : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
       : name.endsWith('/ErrorNotice') ? { ErrorNotice: ({ error }) => error ? { type: 'p', props: { role: 'alert', children: error } } : null } : {
+      useActivityRefresh: () => activity,
+      watchActivity(feed, callback, initial, {reconcile}) {
+        assert.equal(feed, activity); assert.equal(initial, false); assert.equal(reconcile, true);
+        observer = callback;
+        return () => {observer = null;};
+      },
       useLocalMode: () => local, verifiedSessionSubject: () => subject, verifiedSessionEpoch: () => epoch,
       api: async (url, options) => {
         calls.push({ url, options });
         if (url === '/api/local/capabilities') return {ok: configOK, data: {capabilities:
           ['routines', 'content', 'background_work'].map(name => ({name, state: off.includes(name) ? 'off' : 'ready'}))}};
         if (url === '/api/ui-config') return { ok: configOK, data: flag ? { routines_v1: true } : {} };
+        if (!options && pendingRead) return new Promise(resolve => { pendingRead.finish = () => resolve({ok:true, data:{items: [pendingRead.item]}}); });
         if (!options) return { ok: succeed, data: { items: saved ? [saved] : [] } };
         if (pending) return new Promise(resolve => { pending.resolve = resolve; });
         if (!succeed) return { ok: false };
@@ -50,7 +59,8 @@ function harness(domain, local = false) {
       },
     } });
   const render = () => { cursor = 0; const tree = exports.RoutinesSettings(props); while (effects.length) effects.shift()(); return tree; };
-  return { render, calls, props, listeners, events,
+  return { render, calls, props, listeners, events, activity,
+    refresh: () => observer?.(), deferRead() {pendingRead = {item: saved}; return pendingRead;},
     off(...names) { off = names; }, breakConfig() {configOK = false;}, clear() { saved = null; }, saved(values) { saved = {...saved, ...values}; },
     setFlag(value) { flag = value; }, setSuccess(value) { succeed = value; },
     defer() { pending = {}; return pending; },
@@ -181,4 +191,32 @@ test('setup or load failures do not masquerade as empty schedules', async () => 
   app.off('background_work'); app.render(); await tick();
   assert.equal(find(app, 'Schedule daily founder review'), undefined);
   assert.ok(nodes(app.render()).some(n => n.props.href === '/settings/local/capabilities#background_work-title'));
+});
+
+test('a due private review advances the displayed day and refreshes tasks without reloading settings', async () => {
+  const h = harness('menus', true);
+  h.saved({title: 'Private founder review', next_fire_at: new Date(Date.now()-1000).toISOString()});
+  h.render(); await tick(); h.render();
+  const tomorrow = new Date(Date.now()+86400000);
+  h.saved({next_fire_at: tomorrow.toISOString()});
+  await h.refresh();
+  assert.ok(find(h, 'Next check ' + tomorrow.toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short', timeZone:'UTC'}) + ' (UTC)'));
+  assert.equal(h.activity.changes, 1);
+  await h.refresh();
+  assert.equal(h.calls.length, 3);
+  assert.ok(h.calls.every(c => !c.options));
+});
+
+test('pause refreshes scheduled tasks and outranks an older schedule read', async () => {
+  const h = harness('menus', true);
+  h.saved({title: 'Private founder review', next_fire_at: new Date(Date.now()-1000).toISOString()});
+  h.render(); await tick();
+  const pause = find(h, 'Pause Private founder review');
+  const old = h.deferRead(), pending = h.refresh();
+  pause.props.onClick(); await tick();
+  assert.equal(h.activity.changes, 1);
+  old.finish(); await pending;
+  assert.ok(find(h, 'Paused'));
+  assert.ok(find(h, 'Resume Private founder review'));
+  assert.equal(h.activity.changes, 1);
 });
