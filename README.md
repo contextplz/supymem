@@ -1,78 +1,63 @@
 # Supymem
 
-Charlie helps you decide what to try next with your startup. Describe your idea, bring in research, and record what happened when you tested it. Ask **“What should I do next?”** to get a recommendation you can act on.
+Supymem is an open-source desktop app for founders. Charlie, your AI assistant, uses your research and experiment results to recommend what to try next. Open **Idea** to see the plan, what changed and why.
 
-Supymem is an Apache-2.0 desktop app. It runs on your computer with your model and accounts. You don't need a Supymem account or a Supymem server.
+Your workspace stays on your computer. Bring your own model and accounts. No Supymem account or server is required. Cloud models receive prompts and relevant context, search services receive queries, and connected tools receive task inputs.
 
 ## Start from source
 
-If you have a trusted installer, open the disk image, drag **Supymem Local** to **Applications**, and open it. This repository currently provides source and release candidates.
-
-To run from source, open Terminal and run these commands.
+Clone the desktop branch with Git in Terminal or PowerShell.
 
 ```sh
 git clone --branch codex/local-download https://github.com/contextplz/supymem.git
 cd supymem
-./start
 ```
 
-The first launch downloads packages and can take several minutes. The launcher lists missing tools before installing them. For Windows, use `.\start.ps1` in PowerShell. See [installation](docs/self-hosting/install.md) for prerequisites and troubleshooting.
+| Desktop | Check prerequisites | Launch | Build an installer |
+| --- | --- | --- | --- |
+| macOS | `./start --check` | `./start` | `./start --build` |
+| Windows | `.\start.ps1 --check` | `.\start.ps1` | `.\start.ps1 --build` |
 
-## Connect a model
+Install any tools the check lists. First launch downloads dependencies and can take several minutes. See [installation](docs/self-hosting/install.md) for Linux and installer details.
 
-Choose **Connect a model** and enter your provider's key and model name. You can also use Ollama or LM Studio on your computer with no key. [Model setup and .env settings](docs/self-hosting/keys.md) cover both paths. To explore without a provider, choose **Try without a key**. Sample results are fictional.
+Choose **Connect a model** and enter your provider’s model name and API key, or [run a local model](docs/self-hosting/keys.md#your-ai-provider) with Ollama or LM Studio. **Try without a key** uses fictional data.
 
-1. Describe the problem and who has it. For example, “Warehouse managers lose an hour each day reconciling shift notes.”
-2. Ask Charlie to research alternatives or find potential customers. Review the sources before relying on a finding.
-3. Design a test, then record the outcome in **Experiments**. Include what surprised you.
-4. Ask what to do next. Where multiple steps are available, your model can choose one and explain why. The app supplies the button and decides which actions are available. A recommendation alone starts no work.
+## Try one experiment
 
-Model calls can include your idea, saved preferences, research, build status and results. Search services receive queries. Connected tools receive the inputs needed for the work you request. You can review connections in **Settings > Keys and connections**.
+For this walkthrough, enable **Run your experiments**, **Routines** and **Background work** in [Settings > Capabilities](docs/self-hosting/configuration.md#your-capabilities). Keep **Research** and **Draft content** on.
 
-## Work while you’re away
+1. Start a venture. “I want to help freight brokers spot duplicate charges on carrier invoices.”
+2. Ask “Run a competitor scan. Find tools that already check freight invoices.” Open the sources and check what each product does.
+3. Ask “Design a test I can run with three brokers before I build anything.” Record what happened in **Experiments**.
+4. Choose **New chat** and ask “Run a founder review now.” Use **Add pilot result** to compare your outcome with the target. Label simulations clearly.
 
-In a private chat, ask “Run a founder review now.” Charlie uses saved evidence to choose a next step and prepare a private draft. To build on a draft with sources, ask in the same chat. Charlie can use the latest cited draft there. Choose **Add pilot result** or type “Pilot result: 4 of 10 trials passed. We needed 8.” Charlie compares it with the previous review in that chat and prepares the next private work immediately. Mark simulations explicitly. A reported result is not a verified payment.
+Schedule or pause daily reviews in **Company controls**. Keep the app open and the computer awake. Reviews use your model budget and prepare private drafts without sending or publishing.
 
-For a recurring review, ask “Every morning run a founder review.” Keep the desktop app open and the computer awake. An unchanged review can skip a model call. Open **Company controls** to adjust time zones and quiet hours. Ask “Pause routine Private founder review” to stop it. Reviews can use your model budget. They can’t send, publish or spend on your behalf.
+## Build and draft
 
-## Draft a form on Mac or Windows
+- **Builds > Build with my model** creates a small browser app without a coding subscription. Try “Flag duplicate invoice numbers in a pasted list.” Extract the ZIP, review the code and open **index.html**. Data resets on reload. The deployment guide uses your own Cloudflare Pages account.
+- **Fill a form** drafts answers in a private Chrome window. Your vision model receives the facts, questions and a screenshot of the blank draft. Try the practice application. Supymem cannot submit forms.
+- **Use on Mac** turns a saved reply into a new Numbers, Pages or TextEdit file. **Revise a copy** starts from Charlie’s last draft and leaves manual edits alone.
 
-Choose **Fill a form** and review the prefilled company facts. Try the practice application, enter a public HTTPS address or paste questions from an application behind a login. Supymem opens a temporary Chrome window and sends the facts, field labels and an image of the blank draft to your vision model. It checks the entered values and shows which questions it skipped.
+## Build with your own coding tool
 
-The draft uses an offline copy of blank text fields and dropdowns. It can’t access your signed-in browser, run website scripts or submit. Check the answers before using them. Keep private details out of the facts box.
+Codex, Claude Code, Cursor and OpenCode support builds. Sign in and approve the tool in **Settings > Keys and connections > Coding tools**. Cursor requires a CLI that supports its sandbox. [Check tool requirements and permissions](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools).
 
-## Use a reply on your Mac
-
-On a saved venture reply, choose **Use on Mac**. Describe the document you need or let Charlie choose an app. For example, ask for a follow-up tracker in Numbers or a one-page brief in Pages. Your model receives the selected reply and instructions. Supymem writes a new file in `Desktop drafts` inside its local data folder. It opens only that document in Numbers, Pages or TextEdit and checks what the app read back. macOS may ask for Automation permission. Without it, check the document yourself. Choose **Revise a copy** to ask for another version while the draft is open in chat. Charlie starts from the last generated draft and leaves your manual edits in the native app private. No existing document is edited. This feature does not provide general desktop control.
-
-## Build an app
-
-Open **Builds**, describe one task and choose **Build with my model**. Your configured model receives the request and saved idea. It can make a small, self-contained browser app such as a quote calculator. Download the ZIP, review the source and open `index.html`. The included guide explains how to deploy on your own Cloudflare Pages account. No separate coding subscription is required. Reloading clears in-memory data. This option does not create a backend or shared accounts.
-
-For larger projects, choose **Build with your coding tool**.
-
-Codex, Claude Code, Cursor and OpenCode support builds. Connect your tool in **Settings > Keys and connections > Coding tools** and approve its location. Cursor requires a CLI that supports its sandbox. If no tool is connected, a general app request in chat can use your configured model. Requests naming a specific coding tool still require that tool. [Coding tool setup](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools) explains sign-in and permissions.
-
-To continue in your own Coder workspace, extract the ZIP or open your coding tool’s result folder. Upload the project files through [Coder File Browser](https://coder.com/docs/workspaces/workspace-access/filebrowser) if your workspace offers it. Supymem does not control remote Coder sessions.
+Choose **Builds > Build with your coding tool**. If a named tool is unavailable, Supymem does not fall back to its own builder. General app requests can use your model.
 
 ## How it runs
 
-The desktop app starts the interface, background worker, local API and coding tools bridge on this computer. Quit the app to stop them.
+The desktop app starts and stops the local API and worker. See [desktop architecture](docs/self-hosting/DESKTOP.md) and [release checks](docs/self-hosting/ACCEPTANCE.md).
 
 ## Your data
 
-Your workspace uses SQLite. On a Mac it lives in `~/Library/Application Support/Supymem Local`. On Windows it lives in `%LOCALAPPDATA%\Supymem Local`.
-
-Go to **Settings > Keys and connections > Your data and recovery** to export your data, create a backup, or restore a backup. Importing replaces the current workspace after backing it up. Read [backup and recovery](docs/self-hosting/backups-security.md) before moving data.
-
-## Build an installer
-
-Use `./start --build` on Mac or `.\start.ps1 --build` on Windows. Look in `src-tauri/target/release/bundle/` for the result. The manual **Build desktop installers** workflow makes test artifacts without publishing a release. [Release checks](docs/self-hosting/ACCEPTANCE.md) cover clean installations and live workflows.
+Open **Settings > Keys and connections > Your data and recovery** to export your data, create a backup or restore a backup. A [restore](docs/self-hosting/backups-security.md) replaces your local SQLite workspace.
 
 ## Known issues
 
-Customer searches can return fewer matches than requested. In a live Mac trial, one of three requested bakeries matched. Check each candidate against its source. For a focused search, try “Run a competitor scan. Find existing tools for warehouse inventory planning.” Check each suggested product against its original page. If built-in search is limited, you can choose OpenAI with your existing OpenAI connection, Tavily or Exa under **Settings > Keys and connections > Your search and page reader**. Provider charges may apply. If your request stalls, open **Settings > Capabilities** and check **Research**, plus **Find customers** for a search or **Run your experiments** for a scan. Follow the setup steps shown, then retry and verify that the work finishes. Partial leads or a scan plan alone are not completed results.
+- On November 15, 2026, customer searches and requested scans did not complete in live checks. Both passed offline checks on November 18. A later Mac search found one of three requested matches. Check the sources and [troubleshoot incomplete work](docs/self-hosting/troubleshooting.md).
+- A failed page build cannot be published. Connect a tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
 
-A failed landing page build cannot be published. Connect a supported tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
+## Contribute
 
-Read [Contributing](CONTRIBUTING.md) to work on the app and [Security](SECURITY.md) to report a vulnerability privately. The code is licensed under [Apache-2.0](LICENSE). Keep [NOTICE](NOTICE) and check the [third-party inventory](docs/self-hosting/THIRD_PARTY.md) before redistributing.
+[Contributing](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [Apache-2.0 license](LICENSE) · [Notices](NOTICE) · [Third-party licenses](docs/self-hosting/THIRD_PARTY.md)
