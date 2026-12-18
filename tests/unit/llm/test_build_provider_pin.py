@@ -138,6 +138,7 @@ def test_local_saved_route_survives_an_older_settings_store(tmp_path, monkeypatc
 
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
     monkeypatch.delattr(local_secrets, "_model_snapshot", raising=False)
     providers_local.save_settings(provider="openai_compatible", base_url="https://saved.example/v1",
         api_key="synthetic-owner-key", models={"chat": model})

@@ -15,7 +15,8 @@ from tests.company_os_harness import load_company_os_app
 def local_model(request, monkeypatch, tmp_path):
     monkeypatch.delenv("SUPYMEM_MODE", raising=False)
     load_company_os_app()
-    from app.core import providers_local
+    from app.core import local_secrets, providers_local
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("SUPYMEM_DESKTOP_INSTANCE_ID", raising=False)

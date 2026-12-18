@@ -120,6 +120,8 @@ def guarded(name, *args, **kwargs):
         raise AssertionError("Python must not open the system keychain")
     return original(name, *args, **kwargs)
 builtins.__import__ = guarded
+from app.core import local_secrets
+local_secrets._native_material = lambda **kwargs: None
 from app.core.local_secrets import update_settings, get_secret
 from app.core.providers_local import save_settings, load_local_config
 update_settings("smtp", {"host": sys.argv[1]}, {"password": "test-credential"})
@@ -168,6 +170,10 @@ print("connected", flush=True)
 def local_provider_env(tmp_path, monkeypatch):
     monkeypatch.delenv("SUPYMEM_MODE", raising=False)
     load_company_os_app()
+    from app.core import local_secrets
+
+    # Exercise file-backed storage consistently without using the host keychain.
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("COMPANY_OS_SECRETS_ENV", str(tmp_path / ".env"))
@@ -674,8 +680,13 @@ def test_saved_provider_verification_survives_restart_and_tracks_credentials(aud
     saved_probe = {"provider": payload["provider"]}
     assert client.post("/local/providers/test", json=saved_probe).json()["verified"] is True
 
-    restarted = subprocess.run([sys.executable, "-c", "from app.core.providers_local import _provider_view; "
-                                "assert _provider_view()['verified'] is True"], capture_output=True, timeout=30)
+    code = """
+from app.core import local_secrets
+local_secrets._native_material = lambda **kwargs: None
+from app.core.providers_local import _provider_view
+assert _provider_view()['verified'] is True
+"""
+    restarted = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=30)
     assert restarted.returncode == 0
 
     changed_key = {**saved_probe, "api_key": "synthetic-replacement-private-value"}
