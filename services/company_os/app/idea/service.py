@@ -511,6 +511,8 @@ def open_session(
                         if any(assumption.startswith(f"Assumed: {field} is unclarified;") for assumption in onboarding.get("assumptions", [])):
                             candidate[field] = ""
                     structured["_onboarding_completed"] = onboarding.get("completed", [])
+                    if onboarding.get("selected_test"):
+                        structured["_selected_test"] = onboarding["selected_test"]
                 if prefill_facts or structured.get("_prefill_facts"):
                     structured["_prefill_facts"] = {key: fact for key, fact in
                         {**structured.get("_prefill_facts", {}), **(prefill_facts or {})}.items()
@@ -816,6 +818,10 @@ def _append_revision(
         elif field in {"requirements", "constraints"} and isinstance(answer, list) and answer:
             structured[field] = answer
     structured, summary = _founder_fields(structured), founder_description(summary)
+    # An experiment belongs to its chosen offer, never a later correction.
+    if structured.get("_selected_test") and (structured.get("_corrects_revision_id") or
+            prev and any(old.get(k) != structured.get(k) for k in ("offer", "customer", "problem", "pricing_hypothesis"))):
+        structured.pop("_selected_test")
     # Answer bookkeeping is internal; it never makes a no-op edit look like a change.
     diff = {k: {"from": old.get(k), "to": structured.get(k)} for k in set(old) | set(structured)
             if old.get(k) != structured.get(k) and k not in {"_answered_fields", "_prefill_facts"}}

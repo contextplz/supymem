@@ -227,7 +227,8 @@ def _stated_name(text: str | None) -> str | None:
     from app.intake.naming import is_valid_name
     from app.intake.smart import _founder_data, _is_reference
 
-    for sentence in reversed(re.split(r"(?<=[.!?])\s+|\n", _founder_data(text or ""))):
+    text = _founder_data(text or "")
+    for sentence in reversed(re.split(r"(?<=[.!?])\s+|\n", text)):
         sentence = re.sub(r"^(?:Offer|Audience|Clarification|Context):\s*", "", sentence.strip(), flags=re.IGNORECASE)
         explicit = (_NAME_SENTENCE.fullmatch(sentence) or re.search(
             r"\b(?i:(?:(?:the|my|our)\s+)?(?:venture|product|business|project)\s+name\s+(?:is|will be))\s+[\"“'‘]?(.+?)[\"”'’]?[.!]*$", sentence))
@@ -620,7 +621,7 @@ def _link_prefix(body: str) -> str:
 
 def preview(*, text: str, actor_id: str, target_venture_id: str | None = None,
             request_id: str | None = None, intake: dict | None = None,
-            original_source: str | None = None, claim_id: str | None = None) -> dict:
+            original_source: str | None = None, claim_id: str | None = None, selected_test: str = "") -> dict:
     body = text.strip()
     guard_entry_input(body, original_source or "")
     if intake is not None:
@@ -751,8 +752,12 @@ def preview(*, text: str, actor_id: str, target_venture_id: str | None = None,
         message = f"Let’s plan how to test {goal}."
         intake = {**intake, "founder_line": message, "button_label": "Plan the test"}
     accepted_answers = {}
-    onboarding = (_onboarding_progress(intake, body, original_source or "", accepted_answers=accepted_answers) if intake and not target_venture_id
-                  and not protected_ambiguity and not protected_product_question else {})
+    onboarding = {}
+    if intake and not target_venture_id and not protected_ambiguity and not protected_product_question:
+        if selected_test and route == "startup":
+            onboarding = {"completed": ["offer", "customer"], "selected_test": selected_test}
+        else:
+            onboarding = _onboarding_progress(intake, body, original_source or "", accepted_answers=accepted_answers)
     if accepted_answers:
         prefill = {**intake.get("prefill_answers", {}), **accepted_answers}
         intake = {**intake, "prefill_answers": prefill,
@@ -962,10 +967,10 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
                     # Only an exact click on this founder’s saved option can skip reclassification.
                     if (is_local() and not target_venture_id and not source
                             and (prior.get("next_step") or {}).get("action") == "discover"):
-                        from app.idea.agent import ASSUMED
-                        for option in prior.get("choices", []):
+                        from app.idea.agent import ASSUMED, ExplorationOption
+                        for option, idea in zip(prior.get("choices", []), prior["next_step"]["ideas"]):
                             if body == parent.text + "\nContext: " + ASSUMED + option:
-                                chosen_idea = ASSUMED + option
+                                chosen_idea = ExplorationOption.model_validate(idea)
                                 break
                     if prior.get("website_answers"):
                         sites = _owned_urls(parent.text) or _owned_urls(metadata.get("original_source") or "")
@@ -996,12 +1001,26 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
         if recovered is not None and recovered["output"] is not None:
             stale_decision = recovered["output"]
     intake = stale_decision
+    selected_test = ""
     if intake is None and chosen_idea:
         from app.intake.smart import Extracted, IntakeResult, NextStep, classify_fallback
 
         fallback = classify_fallback(body)
         if fallback.path != "refuse":
-            intake = IntakeResult(path="startup", confidence=1, extracted=Extracted(idea=chosen_idea),
+            from app.intake.naming import is_valid_name
+            from app.idealab.generate import discovery_options
+            from core.copy import no_dashes
+
+            from app.chat.claims import claims_action
+            from app.chat.reply_safety import contains_internal_prompt
+
+            title = chosen_idea.title.strip()
+            if not any(claims_action(value) or contains_internal_prompt(value) for value in chosen_idea.model_dump().values()):
+                selected_test = no_dashes(chosen_idea.first_test.strip())
+            intake = IntakeResult(path="startup", confidence=1,
+                extracted=Extracted(idea=discovery_options([chosen_idea])[0], audience=chosen_idea.customer,
+                    venture_name=title if is_valid_name(title) else ""),
+                prefill_answers={key: getattr(chosen_idea, key) for key in ("offer", "customer", "problem")},
                 founder_line="Let’s test the offer you chose.", button_label="Review your idea",
                 next_step=NextStep(situation="clear_idea", action="continue")).to_dict()
     if intake is None and target_venture_id:
@@ -1012,7 +1031,7 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
     intake = intake or await interpret(body, actor_id=actor_id, workspace_id=workspace_id, original_input=source,
         request_id=f"entry:{claim_id}:classify", **({"previous_intake": previous_intake} if previous_intake else {}))
     return preview(text=text, actor_id=actor_id, target_venture_id=target_venture_id,
-                   request_id=request_id, intake=intake, original_source=source, claim_id=claim_id)
+                   request_id=request_id, intake=intake, original_source=source, claim_id=claim_id, selected_test=selected_test)
 
 
 def get(proposal_id: str, actor_id: str) -> dict:

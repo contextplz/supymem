@@ -261,6 +261,8 @@ def _claim(payload: dict) -> str | None:
                 "founder_fact_updated_at": saved_fact_times(session, venture, facts),
                 "revision_created_at": rev.created_at.isoformat() if rev else "",
             }
+            if is_local() and payload.get("first_question_fallback") and understanding.get("_selected_test"):
+                snapshot["selected_test"] = understanding["_selected_test"]
             from app.clarify.dilemmas import venture_context
             audience, job = venture_context(snapshot)
             snapshot["question_context"] = {"audience": audience, "job": job}
@@ -428,6 +430,14 @@ def _perform(run_id: str, payload: dict):
     run = _receipt(run_id)
     snapshot = json.loads(run.snapshot)
     from app.core.local_mode import is_test_mode, is_offline, is_local
+    # A saved discovery choice already includes the proposed test. Reuse it
+    # without asking another model to reconstruct the selection from chat.
+    if snapshot.get("selected_test"):
+        result = Clarification(case="know", action="proposal",
+            message="Proposed first test\n\n" + snapshot["selected_test"],
+            understanding=Understanding.model_validate(snapshot["understanding"]))
+        _save(run_id, state="responded", response=result.model_dump_json())
+        return
     offline = is_test_mode() or (is_offline() if is_local() else os.environ.get("LLM_OFFLINE", "0").lower() in {"1", "true", "yes"})
     model_missing = False
     if not offline:
@@ -632,6 +642,8 @@ def _apply(run_id: str, payload: dict):
             previous = session.get(IdeaRevision, row.current_revision_id)
             structured = parsed.understanding.model_dump()
             prior_structured = _loads(previous.structured)
+            if prior_structured.get("_selected_test"):
+                structured["_selected_test"] = prior_structured["_selected_test"]
             if prior_structured.get("_website_answers"):
                 structured["_website_answers"] = dict(prior_structured["_website_answers"])
                 founder = next((turn["text"] for turn in reversed(_loads(run.snapshot).get("conversation", []))
@@ -693,7 +705,7 @@ def _apply(run_id: str, payload: dict):
             if (is_local() and not personal and parsed.case == "know" and not row.questions_asked
                     and not payload.get("force_propose") and payload.get("first_question_fallback")):
                 from app.idea.agent import first_private_test
-                test = first_private_test(parsed.message, known)
+                test = snapshot.get("selected_test") or first_private_test(parsed.message, known)
                 if parsed.message.strip().lower().startswith("proposed private test"):
                     parsed.message = test or CONFIRM
             if parsed.action == "proposal":
@@ -777,8 +789,11 @@ def _apply(run_id: str, payload: dict):
                         head, _, rest = body.partition("\n\n") if row.questions_asked == 1 else ("", "", body)
                         body = (head + "\n\n" if head else "") + parsed.message.strip() + "\n\n" + rest
                 else:
-                    body = (saved_turn.text + _understanding_summary(_loads(rev.structured))
-                            + "\n\nYour idea is ready. Review it, then validate it when you're happy.")
+                    if snapshot.get("selected_test"):
+                        body = f"**Untested offer**\n\n{structured['summary']}\n\n{saved_turn.text}"
+                    else:
+                        body = (saved_turn.text + _understanding_summary(_loads(rev.structured))
+                                + "\n\nYour idea is ready. Review it, then validate it when you're happy.")
                     from app.chat.idea_proposal import proposal_actions
 
                     actions = proposal_actions(row.id, rev.id)
