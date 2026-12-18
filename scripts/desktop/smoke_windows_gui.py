@@ -3,10 +3,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
 from pathlib import Path
+
+
+def diagnostics(profile: Path) -> None:
+    # Only this run's redacted startup errors. Never publish the workspace or full logs.
+    for log in (profile / "workspace/logs").glob("desktop-local-*.log"):
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]:
+            if re.match(r"^(core|worker|console|bridge): .*?(error:|exception:|traceback|warning|file \"|stopped)",
+                        line, re.IGNORECASE) or line.startswith("Local "):
+                print(line[:220], flush=True)
 
 
 def run(app: subprocess.Popen, evidence: Path) -> None:
@@ -27,6 +37,8 @@ def run(app: subprocess.Popen, evidence: Path) -> None:
             result = find()
             if result is not None:
                 return result
+            if window is not None and visible(None, "Your app needs another try"):
+                raise RuntimeError("Startup failed before " + label)
             time.sleep(0.5)
         raise TimeoutError(f"Missing visible {label}")
 
@@ -127,6 +139,9 @@ def main() -> None:
     app = subprocess.Popen([str(executable)], cwd=executable.parent, env=environment)
     try:
         run(app, evidence)
+    except Exception:
+        diagnostics(profile)
+        raise
     finally:
         # Closing the main window hides to tray. Stop only this disposable app and its children.
         if app.poll() is None:

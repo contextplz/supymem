@@ -566,6 +566,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "dirs 5.0.1",
+ "dunce",
  "env_logger",
  "keyring",
  "libc",

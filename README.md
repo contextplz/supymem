@@ -33,15 +33,19 @@ Model calls can include your idea, saved preferences, research, build status and
 
 In a private chat, ask “Run a founder review now.” Charlie uses saved evidence to choose a next step and prepare a private draft. To build on a draft with sources, ask in the same chat. Charlie can use the latest cited draft there. For a recurring review, ask “Every morning run a founder review.” Keep the desktop app open and the computer awake. An unchanged review can skip a model call. Open **Company controls** to adjust time zones and quiet hours. Ask “Pause routine Private founder review” to stop it. Reviews can use your model budget. They can’t send, publish or spend on your behalf.
 
-## Draft a form on Mac
+## Draft a form on Mac or Windows
 
-Choose **Fill a form** and review the prefilled company facts. Try the practice application or enter a public HTTPS address. Supymem opens a temporary Chrome window and sends the facts, field labels and an image of the blank draft to your vision model. It checks the entered values and shows which questions it skipped.
+Choose **Fill a form** and review the prefilled company facts. Try the practice application, enter a public HTTPS address or paste questions from an application behind a login. Supymem opens a temporary Chrome window and sends the facts, field labels and an image of the blank draft to your vision model. It checks the entered values and shows which questions it skipped.
 
-The draft uses an offline copy of blank text fields. It can’t access your signed-in browser, run website scripts or submit. Check the answers before using them. Keep private details out of the facts box.
+The draft uses an offline copy of blank text fields and dropdowns. It can’t access your signed-in browser, run website scripts or submit. Check the answers before using them. Keep private details out of the facts box.
 
-## Build with your own coding tool
+## Build an app
 
-Codex, Claude Code, Cursor and OpenCode support builds. Connect your tool in **Settings > Keys and connections > Coding tools** and approve its location. Cursor requires a CLI that supports its sandbox. Supymem does not fall back to its own builder. [Coding tool setup](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools) explains sign-in and permissions.
+Open **Builds**, describe one task and choose **Build with my model**. Your configured model receives the request and saved idea. It can make a small, self-contained browser app such as a quote calculator. Download the ZIP, review the source and open `index.html`. The included guide explains how to deploy on your own Cloudflare Pages account. No separate coding subscription is required. Reloading clears in-memory data. This option does not create a backend or shared accounts.
+
+For larger projects, choose **Build with your coding tool**.
+
+Codex, Claude Code, Cursor and OpenCode support builds. Connect your tool in **Settings > Keys and connections > Coding tools** and approve its location. Cursor requires a CLI that supports its sandbox. If no tool is connected, a general app request in chat can use your configured model. Requests naming a specific coding tool still require that tool. [Coding tool setup](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools) explains sign-in and permissions.
 
 ## How it runs
 
@@ -61,6 +65,6 @@ Use `./start --build` on Mac or `.\start.ps1 --build` on Windows. Look in `src-t
 
 Customer searches can return fewer matches than requested. In a live Mac trial, one of three requested bakeries matched. Check each candidate against its source. Requested scans still need live verification. If your request stalls, open **Settings > Capabilities** and check **Research**, plus **Find customers** for a search or **Run your experiments** for a scan. Follow the setup steps shown, then retry and verify that the work finishes. Partial leads or a scan plan alone are not completed results.
 
-A failed page build cannot be published. Connect a supported tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
+A failed landing page build cannot be published. Connect a supported tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
 
 Read [Contributing](CONTRIBUTING.md) to work on the app and [Security](SECURITY.md) to report a vulnerability privately. The code is licensed under [Apache-2.0](LICENSE). Keep [NOTICE](NOTICE) and check the [third-party inventory](docs/self-hosting/THIRD_PARTY.md) before redistributing.

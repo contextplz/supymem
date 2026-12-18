@@ -124,6 +124,25 @@ def opencode_cli_environment(env: dict, scratch: Path) -> dict:
     return env
 
 
+def _opencode_sources(scratch: Path, config: dict) -> list[dict]:
+    """OpenCode 2 reports normalized sources in order. Require exactly our private configuration."""
+    def rules(policy):
+        actions = {"bash": "shell", "write": "edit", "apply_patch": "edit"}
+        return [{"action": actions.get(action, action), "resource": path, "effect": effect}
+            for action, rule in policy.items()
+            for path, effect in (rule.items() if isinstance(rule, dict) else [("*", rule)])]
+
+    providers = [{"action": "provider.use", "resource": "*", "effect": "deny"}]
+    providers.extend({"action": "provider.use", "resource": name, "effect": "allow"}
+                     for name in config["enabled_providers"])
+    agent = config["agent"]["supymem-build"]
+    info = {"update": "disable", "share": "disabled", "permissions": rules(config["permission"]),
+        "policies": providers, "agents": {"supymem-build": {"mode": "primary", "permissions": rules(agent["permission"])}},
+        "snapshots": False, "formatter": False, "lsp": False, "mcp": {}, "instructions": [], "plugins": []}
+    return [{"type": "directory", "path": str(scratch / "config")},
+            {"type": "document", "path": str(scratch / "opencode.json"), "info": info}]
+
+
 def _opencode_sandbox_failure(event: dict) -> bool:
     part = event.get("part")
     if event.get("type") != "tool_use" or not isinstance(part, dict):
@@ -742,6 +761,7 @@ class OwnedCoding:
         self.failure_message = None
         self._temporary = None
         self._binary_identity = None
+        self._opencode_structured = False
         self._updated_version = None
 
     def stage_pagebuilder_reference(self, binding: dict, blob: bytes, deadline: float) -> None:
@@ -982,7 +1002,8 @@ class OwnedCoding:
                 raise ValueError("coding_provider_upgrade_required")
             return ".".join(match.groups())
         if self.provider == "opencode":
-            match = re.fullmatch(r"(?:opencode )?(\d+)\.(\d+)\.(\d+)", version)
+            self._opencode_structured = version.startswith("opencode v")
+            match = re.fullmatch(r"(?:opencode v?)?(\d+)\.(\d+)\.(\d+)", version)
             if not match or not opencode_supports_builds(tuple(map(int, match.groups()))):
                 raise ValueError("coding_provider_upgrade_required")
             return "opencode " + ".".join(match.groups())
@@ -992,7 +1013,7 @@ class OwnedCoding:
         return "codex-cli " + ".".join(match.groups())
 
     def _opencode_environment(self, binary: str, workspace: Path, env: dict, resources: ExitStack) -> dict:
-        from desktop_runtime.agent_status import _run_probe, opencode_logins
+        from desktop_runtime.agent_status import _run_probe, opencode_login_args, opencode_logins
 
         with directory_fd(workspace / ".tmp"):
             scratch = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="opencode-", dir=workspace / ".tmp")))
@@ -1007,15 +1028,21 @@ class OwnedCoding:
             "lsp": False, "formatter": False, "mcp": {}, "plugin": [], "instructions": [],
             "agent": {"supymem-build": {"mode": "primary", "permission": policy}}}
         try:
-            code, output = _run_probe(binary, ["auth", "list"], self.tracker, scratch, env, self._binary_identity)
-            methods, providers = opencode_logins(output) if not code else ([], [])
+            structured = self._opencode_structured
+            code, output = _run_probe(binary, opencode_login_args(structured), self.tracker, scratch, env, self._binary_identity)
+            methods, providers = opencode_logins(output, structured=structured) if not code else ([], [])
             if not providers or methods != ["oauth"] * len(providers):
                 raise ValueError
             config["enabled_providers"] = providers
             replace_file(scratch, "opencode.json", json.dumps(config).encode())
             env["OPENCODE_CONFIG"] = str(scratch / "opencode.json")
-            code, output = _run_probe(binary, ["debug", "config"], self.tracker, workspace, env, self._binary_identity)
+            args = ["--standalone", "debug", "config"] if structured else ["debug", "config"]
+            code, output = _run_probe(binary, args, self.tracker, workspace, env, self._binary_identity)
             effective = json.loads(output) if not code else None
+            if structured:
+                if effective != _opencode_sources(scratch, config):
+                    raise ValueError
+                return env
             if not isinstance(effective, dict):
                 raise ValueError
             for key in ("plugin", "mcp", "instructions"):
@@ -1143,6 +1170,8 @@ class OwnedCoding:
         if self.provider == "opencode":
             try:
                 env = self._opencode_environment(binary, workspace, env, resources)
+                if self._opencode_structured:
+                    argv.insert(1, "--standalone")
             except ValueError as error:
                 if not self.loop_mode or str(error) != "coding_sandbox_denied":
                     raise

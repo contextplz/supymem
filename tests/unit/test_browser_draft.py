@@ -80,3 +80,49 @@ def test_contact_details_and_numbers_must_appear_in_the_source(draft):
               "We earned $750", "https://example.org"]
     answers = [draft.Choice(index=i, value=value, evidence=facts) for i, value in enumerate(values)]
     assert draft._accepted(draft.Plan(answers=answers), fields, facts) == {5: (values[-1], facts)}
+
+
+def test_custom_questions_are_exclusive_and_public(draft):
+    for questions, url in [(["Password"], ""), (["What do you do?"], "https://example.org")]:
+        with pytest.raises(draft.DraftError):
+            draft._validate(draft.Request(facts="RoomTempo serves studios.", questions=questions, url=url))
+
+
+def test_chrome_checks_dropdown_and_long_form_without_submitting(draft, monkeypatch):
+    from pathlib import Path
+    from desktop_runtime.cu_browser.chrome import CHROME_BIN
+    if not Path(CHROME_BIN).exists():
+        pytest.skip("Google Chrome is required for the Mac integration check")
+    async_playwright = pytest.importorskip("playwright.async_api").async_playwright
+    from app.gtm import scrapy_leads
+
+    html = """<form><label>Industry<select><option value="">Choose</option>
+    <option value="1">Music</option><option disabled>Other</option></select></label>
+    <label>Consent<select><option value="">Choose</option><option>Yes</option></select></label>
+    <label>Prefilled<input value="private"></label><button>Submit</button></form>"""
+    monkeypatch.setattr(scrapy_leads, "_fetch", lambda url: html)
+
+    async def plan(workspace, venture, facts, fields, image):
+        assert image and fields[0]["label"] == "Industry"
+        if len(fields) == 1:
+            assert fields[0]["options"] == ["Music"]
+        return draft.Plan(answers=[draft.Choice(index=0, value="Music", evidence="Music")])
+
+    monkeypatch.setattr(draft, "_plan", plan)
+
+    async def check():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(channel="chrome", headless=True, chromium_sandbox=True)
+            try:
+                page = await browser.new_page(offline=True, java_script_enabled=False)
+                for params in ({"url": "https://example.org"}, {"questions": ["Industry"] + [f"Question {i}" for i in range(12)]}):
+                    run = draft.Run()
+                    body = draft.Request(facts="Industry is Music", **params)
+                    await draft._fill(page, run, body, "w", "v")
+                    assert run.status.filled == ["Industry"]
+                    assert len(run.status.skipped) == (12 if body.questions else 0)
+                    assert await page.locator("button").count() == 0
+                    assert await page.locator("select,textarea").first.input_value() == "Music"
+            finally:
+                await browser.close()
+    asyncio.run(check())

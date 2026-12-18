@@ -40,7 +40,7 @@ function publicFact(value?: string) {
 }
 
 export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: string; name?: string; currentIdea?: string }) {
-  const [mac, setMac] = useState(false);
+  const [desktop, setDesktop] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const backdrop = useRef(false);
   const [copy, setCopy] = useState<{ index: number; state: "busy" | "done" | "failed" } | null>(null);
@@ -57,11 +57,15 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
   const writing = useRef(false);
   const path = `/api/ventures/${encodeURIComponent(ventureId)}/browser-draft`;
   const active = draft && draft.state !== "failed" && draft.state !== "closed";
-  const address = url.trim();
+  const [pasted, setPasted] = useState(false);
+  const [text, setText] = useState("");
+  const questions = text.split("\n").map(line => line.trim()).filter(Boolean);
+  const invalidQuestions = pasted && (!questions.length || questions.length > 32 || questions.some(q => q.length > 240));
+  const address = pasted ? "" : url.trim();
   const invalid = !!address && !publicLink(address);
-  const canStart = !active && !checking && !error && !invalid && facts.trim().length >= 8 && facts.length <= 4000;
+  const canStart = !active && !checking && !error && !invalid && !invalidQuestions && facts.trim().length >= 8 && facts.length <= 4000;
 
-  useEffect(() => { setMac(/^Mac/.test(navigator.platform) && (navigator.maxTouchPoints || 0) < 2); }, []);
+  useEffect(() => { setDesktop(/^Win/.test(navigator.platform) || (/^Mac/.test(navigator.platform) && (navigator.maxTouchPoints || 0) < 2)); }, []);
 
   useEffect(() => {
     if (!open || busy || error) return;
@@ -111,7 +115,7 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
     try {
       const result = stop && draft
         ? await api(`${path}/${encodeURIComponent(draft.id)}/stop`, { method: "POST" })
-        : await api(path, { method: "POST", body: JSON.stringify({ facts: facts.trim(), url: address }) });
+        : await api(path, { method: "POST", body: JSON.stringify({ facts: facts.trim(), ...(pasted ? { questions } : { url: address }) }) });
       if (result.ok) setDraft(result.data as Draft);
       else setError(draftError(result.data, stop ? "Couldn’t confirm the draft window closed. Check the window or try again." :
         "Couldn’t confirm the draft started. Check its status before trying again."));
@@ -121,7 +125,7 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
     }
   }
 
-  if (!mac) return null;
+  if (!desktop) return null;
   return <>
     <button className="cos-row" type="button" aria-haspopup="dialog" onClick={() => {
       setChecking(true);
@@ -159,26 +163,33 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
               </button>
             </dt>
             <dd>{value}</dd>
-            {copy?.index === index && copy.state === "failed" && <dd><ErrorNotice as="span" source="browser.copy" error="Select the answer and press ⌘C to copy." /></dd>}
+            {copy?.index === index && copy.state === "failed" && <dd><ErrorNotice as="span" source="browser.copy" error="Select the answer and use the copy shortcut." /></dd>}
             {evidence && <dd><details><summary>Source</summary>{evidence}</details></dd>}
           </div>)}</dl>
         </section>}
         {!!draft.skipped.length && <p><strong>Skipped</strong> {draft.skipped.join(", ")}</p>}
       </>}
       {!active && !checking && <form onSubmit={event => { event.preventDefault(); void change("start"); }}>
-        <p>Try a practice application or open an offline copy of a public form in a temporary Chrome window. Supymem won’t access your existing profile. The copy can’t sign in, autosave to the site or submit.</p>
+        <p>Charlie drafts in a private Chrome window. Nothing is sent to the form website.</p>
         <label>Public company facts (8 to 4,000 characters)
           <textarea required rows={4} value={facts} disabled={busy} minLength={8} maxLength={4000} onChange={event => setFacts(event.target.value)}
             placeholder="Company name, website and what you do for your customers" />
         </label>
-        <label>Public form URL (optional)
+        {pasted ? <label>Application questions
+          <textarea aria-label="Application questions" rows={5} value={text} disabled={busy}
+            placeholder="One question per line" onChange={event => setText(event.target.value)} />
+          <small>Up to 32 questions, 240 characters each.</small>
+        </label> : <label>Public form URL (optional)
           <input type="url" value={url} disabled={busy} placeholder="https://…" autoComplete="off"
             aria-invalid={invalid} onChange={event => setUrl(event.target.value)} />
-        </label>
+        </label>}
+        <button type="button" disabled={busy} onClick={() => setPasted(!pasted)}>
+          {pasted ? "Use a link or practice" : "Paste questions"}
+        </button>
         {invalid && <ErrorNotice source="browser.url" error="Use a public HTTPS link without login details, a query (?) or a fragment (#). Clear it to practice." />}
-        <p>Review these facts and remove anything private before starting. Your configured AI receives these facts and a screenshot of the visible form. You need a real venture and a model that supports images.</p>
+        <p>Your vision model receives the facts, questions and a screenshot of the blank draft. Remove private details first.</p>
         <button className={styles.primary} type="submit" disabled={busy || !canStart}>
-          {address ? "Fill private copy" : "Start practice application"}
+          {pasted ? "Draft answers" : address ? "Fill private copy" : "Start practice application"}
         </button>
       </form>}
     </dialog>
