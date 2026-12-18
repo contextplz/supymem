@@ -562,7 +562,22 @@ async def _execute_action(
             text = payload.get("text")
             if not isinstance(text, str) or not named_coding_tools(text):
                 if setup := await asyncio.to_thread(local_capability_reply, "build_with_my_tool"):
-                    return setup
+                    from app.chat.product_build_request import is_product_build_request
+                    from app.core.local_capabilities import capability
+                    if (not scope or not isinstance(text, str) or not is_product_build_request(text) or payload.get("repair")
+                            or payload.get("plan_task_id") or re.search(r"\b(coding tool|repository|repo|refactor|repair|fix)\b", text, re.I)
+                            or (await asyncio.to_thread(capability, "build_with_my_tool"))["state"] != "needs_setup"):
+                        return setup
+                    from app.api.model_apps import Brief, build
+                    from fastapi import HTTPException
+                    try:
+                        await build(venture_id, Brief(prompt=text))
+                    except HTTPException as exc:
+                        return {"kind": "text", "body_md": str(exc.detail), "action_started": False,
+                                "actions": setup["actions"], "citations": []}
+                    return {"kind": "navigation", "body_md": "I built a browser prototype with your model. Open Builds to download the source and deployment guide. Test it locally before sharing. Nothing is published.",
+                            "actions": [{"label": "Open builds", "href": f"/v/{venture_id}/builds", "style": "primary"}],
+                            "action_started": True, "citations": []}
         return await asyncio.to_thread(_start_tool_build, venture_id, payload, actor_subject)
 
     if action_name == "approvals.revoke":

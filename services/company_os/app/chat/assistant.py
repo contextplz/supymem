@@ -290,7 +290,7 @@ def build_messages(
         if hidden:
             system += ("\nDo not offer or start features outside your current version. If asked for one, reply with its single next-step sentence and no action buttons:\n"
                        + "\n".join(hidden))
-        system += "\nFor building work, write a brief for your connected coding tool rather than generating code or sites yourself."
+        system += "\nFor app builds, offer Builds. A connected coding tool can work on a project. Without one, the configured model can create a downloadable single-page browser prototype. Nothing is deployed automatically."
     if reasoning_on:
         system = system.replace("You are the manager of this founder's venture inside Supymem (the name in the chat header, default Charlie), an AI assistant and not a human.",
             "You are the venture's selected manager, an AI cofounder inside Supymem, not a human. Speak in the first person.")

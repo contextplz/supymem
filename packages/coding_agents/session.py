@@ -118,12 +118,10 @@ def build_control_argv(
         return argv
     if name == "opencode":
         if kind in {"acp", "control"}:
-            argv = ["opencode", "acp"]
-            if workspace:
-                argv += ["--cwd", workspace]
+            # OpenCode 2 takes cwd via ACP session/new, not as a CLI option.
             if model:
-                argv += ["--model", model]
-            return argv
+                raise ValueError("OpenCode ACP uses its configured model. Use print mode to select a model.")
+            return ["opencode", "acp"]
         argv = ["opencode"]
         if kind == "print":
             argv.append("run")

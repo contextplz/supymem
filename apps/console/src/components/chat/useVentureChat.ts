@@ -327,7 +327,10 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       if (current()) setHistoryReady(true);
     }
   }, [ventureId, conversationId, current, setMessages, setHistoryError, setHistoryReady, setNextHistoryCursor, resolveCheckpoint, showCheckpoint]);
-  const reloadHistory = useCallback(async (): Promise<void> => { await load(); }, [load]);
+  const reloadHistory = useCallback(async (): Promise<void> => {
+    if (conversations.conversationReady) await load();
+    else await conversations.reloadConversations();
+  }, [load, conversations.conversationReady, conversations.reloadConversations]);
 
   const loadEarlier = useCallback(async () => {
     if (!ventureId || !current() || !nextHistoryCursor || historyLoading) return;
@@ -1052,7 +1055,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
     hasEarlier: !!nextHistoryCursor,
     historyLoading,
     historyReady,
-    historyError,
+    historyError: historyError || (!historyReady ? conversations.conversationError : ""),
     reloadHistory,
     sendChat,
     confirmChatAction,

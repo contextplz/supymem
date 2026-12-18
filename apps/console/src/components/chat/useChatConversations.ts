@@ -55,7 +55,7 @@ export function useChatConversations(ventureId: string) {
     if (!selected) {try {selected = window.sessionStorage.getItem(conversationSelectionKey(owner.actor!, ventureId));} catch {selected = null;}}
     try {
       const path = conversationListPath(ventureId, selected, archived);
-      const result = await (isLocalConsole() ? api(path, {signal}) : apiLive(path, signal));
+      const result = await apiLive(path, signal);
       if (!current() || selection.current !== startedSelection || loads.current[Number(archived)] !== request) return;
       if (!archived && !result.ok && [404, 405].includes(result.status)) {
         // An older Core keeps its existing shared chat, but cannot create new conversations.

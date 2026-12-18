@@ -8,7 +8,7 @@ import { NextStepStrip } from "@/components/layout/NextStepStrip";
 import { InlineSpinner } from "@/components/ui/InlineSpinner";
 import { BuildEvidence } from "@/components/builds/BuildEvidence";
 import type { ReviewBuild } from "@/lib/buildReview";
-import { api, ensureSession, verifiedSessionEpoch, verifiedSessionSubject } from "@/lib/client";
+import { api, downloadFile, ensureSession, verifiedSessionEpoch, verifiedSessionSubject } from "@/lib/client";
 import { isLocalConsole } from "@/lib/localMode";
 import { codingToolLabel, safeLoopText } from "@/lib/loopProgress";
 import { apiErrorCode, apiFailure } from "@/lib/apiFailure";
@@ -116,6 +116,9 @@ function buildReceiptMatches(data: unknown, id: string, ventureId: string): bool
 function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
   const owner = useRef(ventureId), dispatch = useRef(false);
   const attempt = useRef<{ id: string; epoch: number; subject: string } | null>(null);
+  const modelPath = `/api/ventures/${encodeURIComponent(ventureId)}/model-apps`;
+  const [apps, setApps] = useState<{id: string; title: string}[]>([]);
+  const [modelBusy, setModelBusy] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [busy, setBusy] = useState(false), [held, setHeld] = useState(false);
   const [orders, setOrders] = useState<Array<{id: string; state: string; title?: string; manifest?: {
@@ -130,8 +133,8 @@ function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
     owner.current = ventureId;
     return () => { owner.current = ""; };
   }, [ventureId]);
-  function currentOwner(scope: { epoch: number; subject: string }) {
-    return owner.current === ventureId && scope.subject === verifiedSessionSubject() && scope.epoch === verifiedSessionEpoch();
+  function currentOwner(scope: { epoch: number; subject: string | null }) {
+    return !!scope.subject && owner.current === ventureId && scope.subject === verifiedSessionSubject() && scope.epoch === verifiedSessionEpoch();
   }
   async function reconcileBuild(current: () => boolean) {
     const saved = attempt.current;
@@ -144,6 +147,40 @@ function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
       setRetryReady(true); setError("");
     }
   }
+  async function buildWithModel() {
+    if (!instruction.trim() || dispatch.current || held) return;
+    const scope = { epoch: verifiedSessionEpoch(), subject: verifiedSessionSubject() };
+    if (!scope.subject || !currentOwner(scope)) return;
+    dispatch.current = true;
+    setBusy(true); setModelBusy(true); setError("");
+    try {
+      const result = await api(modelPath, { method: "POST", body: JSON.stringify({ prompt: instruction.trim() }) });
+      if (!currentOwner(scope)) return;
+      if (!result.ok) {
+        const detail = (result.data as {detail?: unknown} | null)?.detail;
+        setError(typeof detail === "string" ? detail : "Check your model and spending limit in Settings. Refresh builds before retrying.");
+        return;
+      }
+      setInstruction("");
+      setRefresh(value => value + 1);
+    } catch {
+      if (currentOwner(scope)) setError("Refresh builds to check whether your app was saved before retrying.");
+    } finally {
+      if (currentOwner(scope)) { dispatch.current = false; setBusy(false); setModelBusy(false); }
+    }
+  }
+  useEffect(() => {
+    let active = true;
+    void ensureSession().then(async () => {
+      if (!active) return;
+      const scope = { epoch: verifiedSessionEpoch(), subject: verifiedSessionSubject() };
+      const result = await api(modelPath);
+      if (!active || !currentOwner(scope)) return;
+      if (result.ok && Array.isArray(result.data)) setApps(result.data);
+      else setError("Couldn’t load your browser apps. Choose Refresh builds.");
+    }).catch(() => { if (active) setError("Couldn’t load your browser apps. Choose Refresh builds."); });
+    return () => { active = false; };
+  }, [modelPath, refresh]);
   async function requestBuild() {
     if (dispatch.current || owner.current !== ventureId || !instruction.trim() || (attempt.current && !retryReady)) return;
     const epoch = verifiedSessionEpoch(), subject = verifiedSessionSubject();
@@ -209,24 +246,38 @@ function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
     };
     void load(refresh > 0);
     const timer = window.setInterval(() => void load(), 2000);
-    const changed = () => {attempt.current = null; dispatch.current = false; setHeld(false); setRetryReady(false); setRecovered(""); setError(""); setBusy(false); setInstruction(""); setOrders(null); setRefresh(value => value + 1);};
+    const changed = () => {attempt.current = null; dispatch.current = false; setHeld(false); setRetryReady(false); setRecovered(""); setError(""); setBusy(false); setInstruction(""); setApps([]); setModelBusy(false); setOrders(null); setRefresh(value => value + 1);};
     window.addEventListener("supymem-session-changed", changed);
     return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener("supymem-session-changed", changed); };
   }, [ventureId, refresh]);
-  return <AppShell title="Your builds" ventureId={ventureId} subtitle="Watch your coding tool and open your saved work">
+  return <AppShell title="Your builds" ventureId={ventureId} subtitle="Build privately and download your work">
     <section style={{ background: "#fff", color: "#17202a", padding: 24, overflowWrap: "anywhere" }} aria-label="Your local builds">
-      <p>Your coding tool runs on this laptop with your own login. Ask Charlie in your venture chat to build your app with the tool you connected.</p>
+      <p>Use your model for a browser prototype, or a connected coding tool for a larger project. Nothing is deployed automatically.</p>
       <Link href="/settings/local#coding-tools">Connect your coding tool</Link>{" "}
       <Link href={`/v/${encodeURIComponent(ventureId)}`}>Open your venture chat</Link>{" "}
       <button type="button" disabled={busy} onClick={() => setRefresh(value => value + 1)}>Refresh builds</button>
       <label>Your app build request<textarea maxLength={12000} value={instruction} disabled={busy || held} onChange={event => setInstruction(event.target.value)} /></label>
+      <button type="button" disabled={busy || held || !instruction.trim()} onClick={() => void buildWithModel()}>
+        {modelBusy ? "Building with your model…" : "Build with my model"}
+      </button>{" "}
       <button type="button" disabled={busy || (held && !retryReady) || !instruction.trim()} onClick={() => void requestBuild()}>{retryReady ? "Retry your build request" : "Build with your coding tool"}</button>
+      {modelBusy && <p role="status">Writing the app and preparing your source files…</p>}
+      <p>Your model uses your saved idea and request. Browser prototypes run without a server. Reloading clears their data.</p>
+      {apps.length > 0 && <section aria-label="Browser apps">
+        <h2>Browser apps</h2>
+        <ul>{apps.map(app => <li key={app.id}>{app.title}{" "}
+          <button type="button" onClick={async () => {
+            if (!await downloadFile(`${modelPath}/${encodeURIComponent(app.id)}.zip`, "app.zip")) setError("Your download failed. Refresh builds and try again.");
+          }}>Download app and source</button>
+        </li>)}</ul>
+        <p>Unzip the download and review index.html before opening it. README.txt has the steps to publish on your own account.</p>
+      </section>}
       {held && !busy && <p role="status">{retryReady ? "No saved build was found for this request. You can retry the same request without starting a duplicate." : "Choose Refresh builds to check whether your request was saved."}</p>}
       {recovered && <p role="status">Your build was saved. <Link href={`/v/${encodeURIComponent(ventureId)}/device-work-orders/${recovered}`}>Open your build</Link></p>}
       <ErrorNotice error={error} source="builds.local_request" />
       <ErrorNotice error={historyError} source="builds.local_history" />
       {orders === null ? <p role="status">Loading your builds. If this takes longer, choose Refresh builds.</p>
-        : orders.length === 0 ? <p>No builds are saved yet. Connect your coding tool, then ask Charlie in your venture chat to build your app.</p>
+        : orders.length === 0 ? <p>No connected tool builds yet.</p>
         : <ul>{orders.map(order => <li key={order.id}>
           <h2>{safeLoopText(order.title || order.manifest?.title || "Your saved build")}</h2>
           <p>{codingToolLabel((order.manifest?.coding_loop_verification || order.manifest?.coding_verification)?.provider || "")}: {
