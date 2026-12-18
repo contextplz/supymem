@@ -1198,7 +1198,7 @@ class OwnedCoding:
             next_authority_check = time.monotonic() + 5
             next_capture = time.monotonic() + .1
             failure_reported_at = None
-            drain_until = None
+            drain_remaining = None
             last_progress = started
             stream_offset, pending = 0, b""
             def emit_lines(final=False):
@@ -1246,7 +1246,13 @@ class OwnedCoding:
                 if getattr(process, "stderr", None) is not None:
                     reader.add(process.stderr, diagnostics)
                 while True:
-                    readable = reader.read(min(.05, deadline - time.monotonic())) if reader.pending else None
+                    before_read = time.monotonic()
+                    wait = min(.05, deadline - before_read)
+                    if drain_remaining is not None:
+                        wait = min(wait, drain_remaining)
+                    readable = reader.read(wait) if reader.pending else None
+                    if drain_remaining is not None:
+                        drain_remaining -= time.monotonic() - before_read
                     if readable is not None:
                         destination, chunk = readable
                         if output.tell() + diagnostics.tell() + len(chunk) > _MAX_OUTPUT:
@@ -1279,10 +1285,11 @@ class OwnedCoding:
                     if process.poll() is not None:
                         if not reader.pending:
                             break
-                        # shortcut: bound the drain if a descendant holds a pipe open; use owned pipe handles if that becomes common.
-                        if drain_until is None:
-                            drain_until = now + 1
-                        elif now >= drain_until:
+                        # Bound waits for inherited pipes. Saving buffered progress
+                        # takes time too, but only counts against the overall deadline.
+                        if drain_remaining is None:
+                            drain_remaining = 1.0
+                        elif drain_remaining <= 0:
                             raise ValueError("coding_provider_result_unconfirmed")
                     if not reader.pending:
                         time.sleep(.05)

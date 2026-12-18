@@ -896,3 +896,59 @@ def test_product_build_http_journey(tmp_path, monkeypatch, idea, provider, hangi
         thread.join(timeout=10)
         core.close()
         assert not thread.is_alive()
+
+
+@pytest.mark.usefixtures("private_coding_install")
+@pytest.mark.parametrize("held_open", [False, True])
+def test_opencode_keeps_buffered_completion_while_saving_progress(tmp_path, monkeypatch, held_open):
+    import time
+    from desktop_runtime import agent_status, owned_coding
+    from desktop_runtime.owned_processes import OwnedProcesses
+    from tests.coding_tool_fixtures import private_test_install
+
+    binary = journey.install_fake_cli(tmp_path / "bin", "opencode")
+    private_test_install(monkeypatch, binary.parent)
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(binary.parent))
+    agent_status.pin_provider("opencode", candidate=agent_status._status("opencode")["candidate"])
+    tracker = OwnedProcesses()
+    coding = owned_coding.OwnedCoding(venture_id="ven_delayed", workspace_slug="delayed", provider="opencode",
+        tracker=tracker, authorize=lambda: True)
+    coding.loop_mode = True
+    events = []
+
+    class Buffered(owned_coding.PipeReader):
+        def read(self, timeout):
+            # A fast tool exits before the first poll sees any of its stdout.
+            if not getattr(self, "exited", False):
+                tracker._values()[-1][1].wait(timeout=3)
+                self.exited = True
+                return None
+            if held_open:
+                time.sleep(timeout)
+                return None
+            return super().read(timeout)
+
+    def progress(line):
+        events.append(json.loads(line)["type"])
+        if events[-1] == "step_start":
+            time.sleep(1.1)  # Saving progress to the local service takes longer than the pipe grace period.
+
+    monkeypatch.setattr(owned_coding, "PipeReader", Buffered)
+    coding.line_callback = progress
+    try:
+        deadline = time.monotonic() + 15
+        if held_open:
+            with pytest.raises(ValueError, match="coding_provider_result_unconfirmed"):
+                coding.run("Build an invoice review app", deadline)
+            assert time.monotonic() < deadline
+        else:
+            result = coding.run("Build an invoice review app", deadline)
+            assert result["outcome"] == "pass"
+            assert events[-2:] == ["step_finish", "process.exited"]
+        assert tracker.stopped()
+    finally:
+        tracker.stop_all()
+        tracker.close()
