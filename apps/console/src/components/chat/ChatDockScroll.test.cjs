@@ -80,7 +80,7 @@ test('a pending reply replaced by its answer, or a reply placed above the newest
     for (const domain of ['Coordinate loading bays', 'Share accessible walks']) {
       let top = 400, writes = 0, pill = false;
       const scroller = {scrollHeight: 800, clientHeight: 400, get scrollTop() {return top;}, set scrollTop(value) {top = value; writes++;}};
-      const context = {visible: true, listRef: {current: scroller}, firstVisibleId: {current: undefined}, visibleMessages: [{id: 'pending'}],
+      const context = {visible: true, historyReady: true, historyLoading: false, announcedMessages: {current: {ready: false}}, listRef: {current: scroller}, firstVisibleId: {current: undefined}, visibleMessages: [{id: 'pending'}],
         historyAnchor: {current: null}, readReloadScroll: () => null, scope: {current: domain}, prevCount: {current: 2}, lastMessageId: {current: 'pending'},
         followLatest: {current: true}, viewportAnchor: {current: null}, firstMessageId: {current: 'question'}, readScrollAnchor: () => null, restoreScrollAnchor: () => {},
         messages: [{id: 'question', role: 'user'}, {id: 'answer', role: 'assistant', text: domain}],
@@ -96,6 +96,48 @@ test('a pending reply replaced by its answer, or a reply placed above the newest
       assert.equal(writes, 0, 'earlier history prepended does not follow');
     }
   }
+});
+
+test('fresh long answers start at the recommendation while saved history and earlier readers stay put', () => {
+  let top = 0, pill = false;
+  const row = {dataset: {messageId: 'review'}, getBoundingClientRect() {
+    return {top: 600 - top, bottom: 1470 - top, height: 870};
+  }};
+  const list = {
+    scrollHeight: 1500, clientHeight: 400, get scrollTop() {return top;},
+    set scrollTop(value) {top = Math.min(value, this.scrollHeight - this.clientHeight);},
+    getBoundingClientRect: () => ({top: 50}), querySelectorAll: () => [row],
+    querySelector(selector) {assert.equal(selector, '[data-latest-message]'); return row;},
+  };
+  const context = {...scrolling.exports, visible: true, listRef: {current: list}, firstVisibleId: {}, visibleMessages: [],
+    historyReady: true, historyLoading: false, historyAnchor: {}, readReloadScroll: () => null,
+    scope: {current: 'venture'}, workKey: 'venture', announcedMessages: {current: {ready: false}},
+    prevCount: {current: 0}, lastMessageId: {}, followLatest: {current: true}, viewportAnchor: {current: null},
+    firstMessageId: {}, messages: [{id: 'old', role: 'assistant'}], isSelecting: () => false,
+    streaming: null, setNewBelow: value => {pill = value;}};
+  vm.runInNewContext(dockEffect, context);
+  context.update();
+  assert.equal(top, 1100, 'initial history opens at its end');
+  context.announcedMessages.current = {ready: true, scope: 'venture', ids: new Set(['old'])};
+  context.messages.push({id:'request', role:'user'}); context.update();
+  context.messages.push({id:'review', role:'assistant'}); context.update();
+  assert.equal(top, 550, 'the answer starts inside the conversation, below the fixed header');
+  assert.equal(context.followLatest.current, false);
+  assert.equal(pill, false);
+  context.update(); assert.equal(top, 550, 'a poll does not snap to the end');
+  context.messages.push({id:'another', role:'assistant'}); context.update();
+  assert.equal(top, 550); assert.equal(pill, true);
+  context.scope.current = context.workKey = 'other';
+  context.messages = [{id:'saved', role:'assistant'}]; context.update();
+  assert.equal(top, 1100, 'a different conversation does not inherit the long answer anchor');
+  assert.equal(pill, false);
+  context.visibleCount = 24;
+  context.readReloadScroll = () => ({top: 230, count: 1, loaded: 1});
+  context.update();
+  context.readReloadScroll = () => null;
+  context.update();
+  assert.equal(top, 230, 'explicit saved scroll position survives the next render');
+  assert.equal(context.followLatest.current, false);
 });
 
 test('your transcript announces only new saved replies, not restored history or streamed tokens', () => {
@@ -167,7 +209,7 @@ test('both threads follow only new arrivals at the bottom and keep your selectio
       let top = 200, writes = 0, selecting = false, pill = false;
       const scroller = {scrollHeight: 800, clientHeight: 400, get scrollTop() {return top;}, set scrollTop(value) {top = value; writes++;}};
       const context = {
-        visible: true,
+        visible: true, historyReady: true, historyLoading: false, announcedMessages: {current: {ready: false}},
         listRef: {current: scroller}, threadRef: {current: scroller},
         firstVisibleId: {current: undefined}, visibleMessages: [{id: 'first', text}],
         viewportAnchor: {current: null}, firstMessageId: {current: 'first'}, readScrollAnchor: () => null, restoreScrollAnchor: () => {},

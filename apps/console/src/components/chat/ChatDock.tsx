@@ -430,6 +430,14 @@ export function ChatDock({
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!el || !visible) return;
+    if (viewportAnchor.current && viewportAnchor.current.scope !== scope.current) {
+      viewportAnchor.current = null;
+      historyAnchor.current = null;
+      followLatest.current = true;
+      prevCount.current = 0;
+      lastMessageId.current = undefined;
+      setNewBelow(false);
+    }
     firstVisibleId.current = visibleMessages[0]?.id;
     const reloadScroll = readReloadScroll(scope.current);
     if (reloadScroll) {
@@ -444,6 +452,7 @@ export function ChatDock({
       }
       el.scrollTop = reloadScroll.top;
       followLatest.current = isNearBottom(el);
+      viewportAnchor.current = {scope: scope.current, anchor: followLatest.current ? null : readScrollAnchor(el)};
       lastMessageId.current = messages.at(-1)?.id;
       prevCount.current = messages.length;
       try { window.sessionStorage.removeItem(`console.reload.scroll:${scope.current}`); } catch {}
@@ -471,15 +480,25 @@ export function ChatDock({
     firstMessageId.current = messages[0]?.id;
     prevCount.current = messages.length;
     if (decision === "follow") {
-      followLatest.current = true;
-      el.scrollTop = el.scrollHeight;
+      // The live region records saved IDs after layout. Restoring a chat isn't a new answer.
+      const seen = announcedMessages.current;
+      const freshReply = last?.role === "assistant" && historyReady && !historyLoading
+        && seen.ready && seen.scope === workKey && !seen.ids.has(last.id) && last.id !== streaming?.messageId;
+      const row = freshReply ? el.querySelector<HTMLElement>("[data-latest-message]")?.getBoundingClientRect() : null;
+      if (row && row.height > el.clientHeight && el.clientHeight > 0) {
+        el.scrollTop += row.top - el.getBoundingClientRect().top;
+        followLatest.current = false;
+      } else {
+        el.scrollTop = el.scrollHeight;
+        followLatest.current = true;
+      }
       setNewBelow(false);
     } else {
       if (viewportAnchor.current?.scope === scope.current) restoreScrollAnchor(el, viewportAnchor.current.anchor);
       if (decision === "pill") setNewBelow(true);
     }
     viewportAnchor.current = {scope: scope.current, anchor: followLatest.current && !isSelecting() ? null : readScrollAnchor(el)};
-  }, [messages, visibleCount, streaming?.text, liveLines?.length, composer.pending, historyReady, hasEarlier, historyLoading, onLoadEarlier, subject, ventureId, conversationId, isSelecting, visible]);
+  }, [messages, visibleCount, streaming?.text, streaming?.messageId, workKey, liveLines?.length, composer.pending, historyReady, hasEarlier, historyLoading, onLoadEarlier, subject, ventureId, conversationId, isSelecting, visible]);
 
   // Cards load and the tray resizes after a render: keep the bottom in view, or the reader on the same bubble. Idle polls resize nothing.
   useEffect(() => {
