@@ -538,3 +538,23 @@ time.sleep(.6)
             psutil.Process(child_pid).kill()
         except psutil.NoSuchProcess:
             pass
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX preview process tracking")
+@pytest.mark.parametrize("created,baseline,complete", [(1, set(), True), (2, {(111, 2)}, True), (3, {(111, 2)}, False)])
+def test_preview_skips_unrelated_older_apps_but_checks_reused_pids(tmp_path, monkeypatch, created, baseline, complete):
+    import os
+
+    def inaccessible():
+        raise psutil.AccessDenied(111)
+
+    tracker = loop_checks._PreviewProcesses.__new__(loop_checks._PreviewProcesses)
+    tracker.owner = SimpleNamespace(pid=1)
+    tracker.workspaces, tracker.started_at, tracker.baseline = {tmp_path}, 2, baseline
+    tracker.complete, tracker.observed = True, {}
+    process = SimpleNamespace(pid=111, create_time=lambda: created,
+        uids=lambda: SimpleNamespace(real=os.getuid()), cwd=inaccessible)
+    monkeypatch.setattr(psutil, "process_iter", lambda: [process])
+    tracker._capture_workspace_processes()
+    assert tracker.complete is complete
+    assert not tracker.observed
