@@ -335,13 +335,12 @@ test("Connections page renders every configured provider, logos, account identit
   assert.match(readFileSync(`${__dirname}/../../app/connections/page.tsx`, "utf8"), /<ConnectionsHub/);
 });
 
-test("Connections provider logos ship with your hosted console across unrelated ventures", {
-  skip: process.env.SUPYMEM_MODE === "local" && "Hosted-only artwork. Run this test in your hosted checkout.",
-}, async () => {
-  for (const domain of DOMAINS) {
-    const hub = await fixture(domain);
+test("Connections provider logos ship for all visible providers", async () => {
+  for (const domain of DOMAINS) for (const local of [true, false]) {
+    const hub = await fixture(domain, null, false, undefined, local);
     const articles = nodes(hub.render()).filter(node => node.type === "article");
-    for (const [, name] of PROVIDERS) {
+    for (const [id, name] of PROVIDERS) {
+      if (local && ["gmail", "linkedin"].includes(id)) continue;
       const tile = articles.find(node => node.props["aria-label"] === name);
       const image = nodes(tile).find(node => node.type === "img");
       assert.match(readFileSync(`${__dirname}/../../../public${image.props.src}`, "utf8"), /<svg/);

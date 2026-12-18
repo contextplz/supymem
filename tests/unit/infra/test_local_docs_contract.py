@@ -144,7 +144,7 @@ def test_stalled_desktop_and_browser_403_list_both_restarts(guide, heading):
     assert "printed loopback URL" in text or "exact URL it prints" in text
 
 
-@pytest.mark.parametrize("guide", ["RELEASING.md", "DESKTOP_RELEASE.md"])
+@pytest.mark.parametrize("guide", ["RELEASING.md", "DESKTOP_RELEASE.md", "PUBLIC_RELEASE_CHECKLIST.md"])
 def test_release_guides_reach_the_public_procedure_without_hiding_available_work(guide):
     directory = ROOT / "docs/self-hosting"
     path = directory / guide

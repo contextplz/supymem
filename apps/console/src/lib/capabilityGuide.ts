@@ -24,6 +24,7 @@ export type GuideCapability = {
 };
 
 const allStages = GUIDE_STAGES.slice(1);
+const REVIEW_REQUIREMENTS = ["routines", "background_work", "content"] as const;
 const LOCAL_LIMIT_HELP = "If you reach your Monthly spending limit, open Settings > Keys and connections and adjust it before retrying. If your provider reports a quota limit, open your provider account and check its balance or limit, then retry. Your saved work is kept.";
 const SEARCH_SETTINGS = { title: "Your search and page reader", href: "/settings/local#search-title" };
 const PUBLISH_SETTINGS = { title: "Your page publishing account", href: "/settings/local#publishing-title" };
@@ -69,11 +70,11 @@ export const GUIDE_CAPABILITIES: readonly GuideCapability[] = [
   { id: "pilot", title: "Decide what to do with a pilot result", topic: "Research", stages: allStages,
     description: "Run a founder review in a private chat. Choose Add pilot result, then give Charlie the numbers, your target and what changed.",
     result: "Charlie uses the previous review in this chat to recommend whether to continue, revise or stop. Mark simulations clearly. Only verified payment receipts establish revenue.",
-    prompt: "Run a founder review now.", destination: "overview", action: "Open chat", privateChat: true, requires: ["routines"] },
+    prompt: "Run a founder review now.", destination: "overview", action: "Open chat", privateChat: true, requires: REVIEW_REQUIREMENTS },
   { id: "routines", title: "Schedule a morning review", topic: "Work & memory", stages: allStages,
     description: "Keep Supymem open and your computer awake. Charlie can check saved evidence and draft the next step in a private chat.",
     result: "Say “Pause my founder review” or “Resume my founder review”. Change quiet hours in Company controls. Reviews use your model budget.",
-    prompt: "Every morning run a founder review.", destination: "overview", action: "Open chat", privateChat: true, requires: ["routines"] },
+    prompt: "Every morning run a founder review.", destination: "overview", action: "Open chat", privateChat: true, requires: REVIEW_REQUIREMENTS },
   { id: "model-build", title: "Build a small app with your model", topic: "Website", stages: allStages,
     description: "In Builds, choose Build with my model. Describe one task, such as checking an invoice against a purchase order. No coding subscription is required.",
     result: "Review the ZIP, then open index.html. The prototype runs in a browser and resets on reload. The included guide explains deployment on your own account.",

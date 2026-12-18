@@ -4,7 +4,7 @@ Use this checklist for the exact commit you intend to distribute.
 
 ## Before publishing
 
-- Keep your private checkout and history intact. Prepare a separate history-free export and review every candidate public ref.
+- Start with a clean checkout of the public repository with full history. Review every public ref. Build the source archive and installer from the same reviewed commit.
 - Exclude real `.env`, keys, credential-tool folders, private data, local databases, encrypted settings, logs, spending receipts, and backup archives. Encryption does not make them public.
 - Scan the public Git history and the archive separately. A missing scanner, shallow history, unreadable file, malformed report, or remaining finding must block publication. Do not suppress findings by weakening the guard.
 - Investigate suspected credentials privately. Revoke any confirmed exposed key and remove it from every public ref; never record its value in an issue or command.
@@ -21,9 +21,9 @@ Do not publish copied algorithms without retaining their complete upstream copyr
 
 Review the notices against the exact upstream revisions and include them in your actual source and binary distribution. Other unresolved data or asset rights remain separate release gates.
 
-## Build a separate public tree
+## Verify the public archive
 
-Use the [maintainer export and scan recipe](../RELEASING.md#prepare-the-public-source), including its Python 3.12 environment with the app and test dependencies. Review every tracked file in the archive. A nonzero guard result blocks release. Preserve required runtime files instead of deleting them to pass a scan. A snapshot scan does not scan the private repository's full history. Scan every ref in the separately reviewed candidate public repository before publication.
+Follow the [maintainer release procedure](../RELEASING.md#prepare-the-public-source) to scan the repository, create the archive with `git archive` and check its contents. Stop on any failed check. Keep required runtime files in the archive.
 
 ## Preserve the local product and safety
 

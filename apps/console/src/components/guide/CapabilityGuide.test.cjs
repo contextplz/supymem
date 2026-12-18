@@ -330,9 +330,19 @@ test('all four illustrated examples switch drafts and respect feature setup', ()
     assert.deepEqual(drafts.pop(), expected);
   }
   assert.equal(drawings.size, 4);
-  lifecycle.read.items = readyCapabilities.map(c => c.name === 'routines' ? {...c, state: 'off'} : c);
-  assert.ok(!view().some(n => n.props['data-usage-control'] === 'guide_example'));
-  assert.ok(view().some(n => n.props.href === '/settings/local/capabilities' && text(n) === 'Check feature setup'));
+  for (const [label, id] of [['I have results', 'pilot'], ['I’m stepping away', 'routines']]) {
+    view().find(n => n.type === 'button' && text(n) === label).props.onClick();
+    for (const missing of ['routines', 'background_work', 'content']) {
+      const next_step = 'Set up ' + missing;
+      lifecycle.read.items = readyCapabilities.map(c => c.name === missing ? {...c, state: 'off', next_step} : c);
+      const blocked = view();
+      assert.ok(!blocked.some(n => n.props['data-usage-control'] === 'guide_example'), missing);
+      assert.ok(blocked.some(n => n.props.href === '/settings/local/capabilities' && text(n) === 'Check feature setup'));
+      const card = localCard(blocked, id);
+      assert.ok(text(card).includes(next_step));
+      assert.ok(!nodes(card).some(node => node.props['data-guide-prompt']));
+    }
+  }
 });
 
 test("desktop guide opens an editable first offer and separates checking from changing direction", () => {

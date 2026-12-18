@@ -24,14 +24,14 @@ Choose **Connect a model** and enter your provider’s model name and API key, o
 
 ## Try one experiment
 
-Enable **Research**, **Draft content** and **Run your experiments** in [Settings > Capabilities](docs/self-hosting/configuration.md#your-capabilities).
+In [Settings > Capabilities](docs/self-hosting/configuration.md#your-capabilities), enable **Research** and **Run your experiments**.
 
 1. Start a venture. “I want to help freight brokers spot duplicate charges on carrier invoices.”
 2. Ask “Run a competitor scan. Find tools that already check freight invoices.” Open the sources and check what each product does.
 3. Ask “Design a test I can run with three brokers before I build anything.” Record what happened in **Experiments**.
-4. Choose **New chat** and ask “Run a founder review now.” Use **Add pilot result** to compare your outcome with the target. Label simulations clearly.
+4. For a private review, enable **Routines**, **Background work** and **Draft content** in Capabilities. Choose **New chat** and ask “Run a founder review now.” This runs once. Use **Add pilot result** in that chat to compare your outcome with the target. Label simulations clearly.
 
-For daily reviews, enable **Routines** and **Background work**, then schedule or pause them in **Company controls**. Keep the app open and the computer awake. Reviews use your model budget and prepare private drafts without sending or publishing.
+To schedule daily reviews, choose a time and time zone in **Company controls > Your routines**. Pause them there anytime. Keep the app open and the computer awake. Reviews use your model budget and prepare private drafts without sending or publishing.
 
 ## Build and draft
 

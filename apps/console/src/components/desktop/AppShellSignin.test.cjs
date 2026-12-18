@@ -89,13 +89,15 @@ test('browser download is readable without signing in or fetching a session', ()
   assert.match(renderToStaticMarkup(vm.runInNewContext(source, context)()), /download-instructions/);
 });
 
-test('every console sign-in mark and favicon uses the real Supymem asset', {
-  skip: process.env.SUPYMEM_MODE === 'local' && 'Hosted-only branding. Run this test in your hosted checkout.',
-}, () => {
+test('the console mark and bundled desktop icons ship with the checkout', () => {
   const css = readFileSync(join(root, 'styles/tokens.css'), 'utf8');
   assert.match(css, /background: url\("\/supymem-logo.svg"\) center \/ contain no-repeat/);
   assert.doesNotMatch(css, /%2393c5fd/);
-  assert.equal(readFileSync(join(root, 'app/icon.svg'), 'utf8'), readFileSync(join(root, '../public/supymem-logo.svg'), 'utf8'));
+  assert.match(readFileSync(join(root, '../public/supymem-logo.svg'), 'utf8'), /<svg /);
+  const desktop = join(root, '../../../src-tauri');
+  const icons = JSON.parse(readFileSync(join(desktop, 'tauri.conf.json'), 'utf8')).bundle.icon;
+  for (const path of ['icons/icon.icns', 'icons/icon.ico', 'icons/icon.png']) assert.ok(icons.includes(path), path);
+  for (const path of icons) assert.ok(readFileSync(join(desktop, path)).length, path);
 });
 
 test('route changes reset the main scroll container and details are scoped to reading pages', () => {
