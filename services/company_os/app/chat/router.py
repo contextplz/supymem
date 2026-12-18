@@ -1934,6 +1934,11 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         )
         return {**reply, "id": saved.get("id")}
 
+    if is_local() and not question_id and not reply_to_question:
+        from app.chat.form_draft import maybe_draft
+        if (draft := await maybe_draft(venture_id, text)) is not None:
+            return draft
+
     if is_local() and not question_id and not reply_to_question and text.strip().casefold().startswith("pilot result:"):
         from app.chat.conversations import resolve
         from app.chat.store import list_messages

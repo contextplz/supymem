@@ -206,3 +206,73 @@ def test_private_copy_respects_accessible_names_limits_and_field_budget(draft, m
             finally:
                 await browser.close()
     asyncio.run(check())
+
+
+def test_private_chat_drafts_answers_from_approved_facts_without_submission(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from tests.unit.product.test_computer_use_jobs import _client
+
+    client = _client(tmp_path, monkeypatch)
+    from app.api import browser_draft
+    from app.credits import metered
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+    from app.state import db
+    from core.clock import utcnow
+
+    venture = client.post("/ventures", json={"raw_idea": "Unconfirmed logistics software", "start": False}).json()
+    path = f"/ventures/{venture['id']}/chat"
+    conversation = client.post(path + "/conversations", json={"idempotency_key": "application-draft"}).json()
+    calls = []
+
+    def send(message):
+        response = client.post(path, json={"message": message, "conversation_id": conversation["id"],
+            "idempotency_key": uuid4().hex})
+        assert response.status_code == 200, response.text
+        assert not response.json().get("actions")
+        return response.json()["body_md"]
+
+    async def respond(messages, **kwargs):
+        assert kwargs["purpose"] == "task.draft"
+        assert kwargs["venture_id"] == venture["id"] and kwargs["workspace_id"] == venture["workspace_id"]
+        data = json.loads(messages[1]["content"])
+        calls.append(data)
+        claim = "We review freight invoices."
+        answers = [{"index": 0, "value": claim, "evidence": claim},
+                   {"index": 1, "value": "$50,000", "evidence": claim}]
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"answers": answers})))])
+
+    monkeypatch.setattr(metered, "llm", respond)
+    monkeypatch.setattr(browser_draft, "_run", lambda *args: pytest.fail("Chat must not launch a browser"))
+    prompt = "Draft my YC application:\nWhat are you building?\nMonthly revenue?"
+    assert "Facts:" in send(prompt)
+    now = utcnow()
+    common = dict(workspace_id=venture["workspace_id"], venture_id=venture["id"], created_at=now)
+    with db()() as session:
+        session.add(IdeaSession(id="draft-idea", case="know", state="confirmed", current_revision_id="draft-rev",
+                                confirmed_revision_id="draft-rev", updated_at=now, **common))
+        session.flush()
+        session.add(IdeaRevision(id="draft-rev", session_id="draft-idea", rev=1, source="founder",
+            summary="We review freight invoices.", **common))
+        session.commit()
+    result = send(prompt)
+    assert "We review freight invoices." in result and "Needs your input" in result and "$50,000" not in result
+    assert "Nothing submitted" in result
+    assert "Unconfirmed logistics" not in calls[0]["facts"]
+    assert [f["label"] for f in calls[0]["fields"]] == ["What are you building?", "Monthly revenue?"]
+    assert "practice questions" in send("Can you fill out my YC application?")
+    assert "We review freight invoices." in send("Draft application answers:\nFacts: We review freight invoices.\nQuestions: What does your company do?")
+    assert calls[-1]["facts"] == "We review freight invoices."
+    assert "Remove sensitive" in send("Draft application answers: Passport number?")
+    assert "Paste the public questions" in send("Fill out this application: https://example.org")
+    assert "We review freight invoices." in send("Answer my YC application questions:\n1. What are you building? 2. Revenue?")
+    assert [f["label"] for f in calls[-1]["fields"]] == ["What are you building?", "Revenue?"]
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("text", ["Do not fill out my YC application.", "How do I draft my YC application?",
+                                   "Build a form builder", "Submit my YC application", "Draft a customer email"])
+def test_other_requests_are_not_form_drafts(draft, text):
+    from app.chat.form_draft import maybe_draft
+    assert asyncio.run(maybe_draft("unrelated", text)) is None
