@@ -457,7 +457,7 @@ test("venture voice forwards the admitted chat and saved-history refresh through
   assert.equal(calls[1][2].conversationId, undefined); assert.equal(calls[1][2].onToolsComplete, undefined);
 });
 
-function ventureChat() {
+function ventureChat(newConversation?: (prompt?: string) => Promise<boolean>) {
   const active = {id: "chat_private", version: 1, actor: "usr_one", epoch: 1, route: "/v/ven_one/builds", ready: true};
   const requests: Array<{path: string; body?: Record<string, unknown>}> = [], navigations: string[] = [];
   const timers: Array<() => unknown> = [];
@@ -474,7 +474,7 @@ function ventureChat() {
     useChatConversations: () => {
       const actor = active.actor, epoch = active.epoch;
       return {contextCurrent: () => active.actor === actor && active.epoch === epoch && active.route.startsWith("/v/ven_one/"),
-        conversationId: active.id, conversationVersion: active.version, conversationReady: active.ready,
+        newConversation, conversationId: active.id, conversationVersion: active.version, conversationReady: active.ready,
         conversationCurrent: (id: string, version: number) => active.actor === actor && active.epoch === epoch && id === active.id && version === active.version && active.route.startsWith("/v/ven_one/"),
       };
     },
@@ -493,6 +493,17 @@ function ventureChat() {
   });
   return {...hook, active, requests, timers, navigations, events, setApi: (next: typeof response) => {response = next;}};
 }
+
+test("the first test opens a private review draft without sending or answering a question", async () => {
+  const drafts: (string | undefined)[] = [];
+  const page = ventureChat(async prompt => { drafts.push(prompt); return true; });
+  page.render("ven_one"); await flush();
+  const chat = page.render("ven_one");
+  await chat.confirmChatAction("chat.new_conversation", {privatePrompt: "Run a founder review now.", reply_to_message_id: "result"});
+  await chat.confirmChatAction("chat.new_conversation");
+  assert.deepEqual(drafts, ["Run a founder review now.", undefined]);
+  assert.equal(page.requests.some(call => call.body), false);
+});
 
 test("only a saved routine change in the active chat refreshes the venture schedule", async () => {
   const page = ventureChat(); page.render("ven_one"); await flush();

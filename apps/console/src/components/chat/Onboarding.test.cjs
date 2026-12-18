@@ -472,7 +472,7 @@ test('missing idea fields offer one-tap chat prefill, never send or navigate', (
 });
 
 test('U49 committed conversation keeps its known name while the saved venture read is pending', async () => {
-  setup(); let finish; const statuses = [], chat = { messages: [], contextCurrent: () => true };
+  setup(); let finish; const statuses = [], chat = { messages: [], contextCurrent: () => true, initialSuggestion: 'Run a founder review now.' };
   const h = harness('app/new/ConfirmedConversation.tsx', {
     '@/lib/client': { api: () => new Promise(resolve => { finish = resolve; }) },
     '@/components/chat/useVentureChat': { useVentureChat: () => chat },
@@ -482,6 +482,7 @@ test('U49 committed conversation keeps its known name while the saved venture re
   const render = () => nodes(h.render(h.exports.ConfirmedConversation, props));
   const first = render();
   assert.equal(label(first.find(node => node.type === 'h2')), 'Supymem');
+  assert.equal(first.find(node => node.type === 'chat').props.initialSuggestion, chat.initialSuggestion);
   h.effects.forEach(effect => effect());
   finish({ ok: true, data: { name: 'Supymem Console' } });
   await new Promise(resolve => setImmediate(resolve));

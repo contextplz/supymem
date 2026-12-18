@@ -286,6 +286,33 @@ async def _custom(venture_id, text, *, allow_build):
     return reply
 
 
+def _follow_up(session, venture, reply):
+    """Keep advice out of the evidence record and refresh it when a result is reopened."""
+    if not reply.get("citations"):
+        return reply
+    from app.chat.conversations import current_conversation
+    from app.chat.execute import local_capability_reply
+    from app.tasks import founder_review, routines
+    from app.ventures.market_plan import current
+
+    plan = current(session, venture)
+    if not plan["evidence"]:
+        return reply
+    reply["body_md"] += f"\n\n**Next**\n{plan['next']}"
+    prompt = "Run a founder review now."
+    for name in ("routines", *routines.LOCAL_CAPABILITIES[founder_review.SKILL]):
+        if blocked := local_capability_reply(name):
+            reply["body_md"] += f"\n\nFor a private review: {blocked['body_md']}"
+            return {**reply, "actions": blocked["actions"]}
+    chat = current_conversation()
+    if chat and chat.visibility == "private" and chat.venture_id == venture.id and chat.workspace_id == venture.workspace_id:
+        action = {"label": "Run private review", "action": "routines.create", "payload": {"goal": prompt}}
+    else:
+        action = {"label": "Open review draft in private chat", "action": "chat.new_conversation",
+                  "payload": {"privatePrompt": prompt}}
+    return {**reply, "actions": [action]}
+
+
 async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "") -> dict | None:
     """Reserve the selected read once, across retries, approval cards and copied revisions."""
     from sqlalchemy import select
@@ -347,8 +374,10 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
             if not manual:
                 return None
             result = ledger._ctx(existing).get("result") or {}
-            return {"body_md": result.get("insight") or "This test was already started. I did not run it again.",
-                    "citations": result.get("sources") or []}
+            return _follow_up(session, venture, {
+                "body_md": result.get("insight") or "This test was already started. I did not run it again.",
+                "citations": result.get("sources") or [],
+            })
         for capability in ("research", "run_for_me_experiments"):
             if blocked := local_capability_reply(capability):
                 return blocked
@@ -379,7 +408,9 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
                 still_applies = same_website_check(session, current, saved)
                 _conclude(session, saved, reply)
                 ledger._invalidate(venture_id)
-                if not still_applies:
+                if still_applies:
+                    reply = _follow_up(session, venture, reply)
+                else:
                     reply = {"body_md": "Your idea changed while the check ran. I saved the result with the earlier idea."}
             else:
                 reply = {"body_md": "The website check is no longer active. I did not run it again."}
