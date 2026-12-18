@@ -142,7 +142,8 @@ def test_literal_phrase_is_verified_on_the_actual_page(monkeypatch):
     assert "co0.example" in answer and "co1.example" not in answer
 
 
-def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_app, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("interrupted", [False, "cancel", "crash", "pivot"])
+def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_app, monkeypatch, interrupted):  # noqa: F811
     from app.chat import site_trial, execute
     from app.db.models import Venture
     from app.db.supymem_models import IdeaRevision, IdeaSession, Experiment
@@ -176,13 +177,61 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
         assert read.await_count == 0
         monkeypatch.setattr(execute, "local_capability_reply", lambda name: None)
         assert asyncio.run(site_trial.delegated(vid, "stale")) is None
-        assert "6 matching" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
+        if interrupted == "pivot":
+            def pivot(*_):
+                with db()() as session:
+                    idea = session.get(IdeaSession, "first")
+                    idea.current_revision_id = "pivot"
+                    session.add(IdeaRevision(id="pivot", session_id=idea.id, rev=2, source="founder",
+                        summary="New offer", structured=json.dumps({"customer": "dentists"}), **common))
+                    session.commit()
+                return pages
+
+            read.side_effect = pivot
+            response = asyncio.run(site_trial.delegated(vid, "a"))
+            assert "earlier idea" in response["body_md"] and not response.get("citations")
+            with db()() as session:
+                assert not current(session, session.get(Venture, vid))["evidence"]
+                assert session.query(Experiment).filter_by(venture_id=vid, state="concluded").count() == 1
+            return
+        if interrupted:
+            read.side_effect = asyncio.CancelledError
+            with monkeypatch.context() as m:
+                if interrupted == "crash":
+                    m.setattr(site_trial, "_conclude", lambda *_: None)  # Simulate exit before the final write.
+                with pytest.raises(asyncio.CancelledError):
+                    asyncio.run(site_trial.delegated(vid, "a"))
+            if interrupted == "crash":
+                from datetime import timedelta
+                early = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
+                assert "already started" in early["body_md"]
+                with db()() as session:
+                    assert "no saved result" in current(session, session.get(Venture, vid))["plan"]
+                    session.query(Experiment).filter_by(venture_id=vid).one().started_at = now - timedelta(hours=1)
+                    session.commit()
+        else:
+            assert "6 matching" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
         assert asyncio.run(site_trial.delegated(vid, "a")) is None
         again = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
-        assert "6 matching" in again["body_md"]
+        assert ("interrupted" if interrupted else "6 matching") in again["body_md"]
         assert read.await_count == 1
         with db()() as session:
             assert session.query(Experiment).filter_by(venture_id=vid, state="concluded").count() == 1
             plan = current(session, session.get(Venture, vid))
             assert plan["state"] == "explore"
-            assert "6 of 6" in plan["why"] and plan["next"] != selected
+            assert ("no verified sample" if interrupted else "6 of 6") in plan["why"] and plan["next"] != selected
+
+            def revise(rev, **changes):
+                idea = session.get(IdeaSession, "first")
+                idea.current_revision_id = idea.confirmed_revision_id = f"revision{rev}"
+                session.add(IdeaRevision(id=idea.current_revision_id, session_id=idea.id, rev=rev,
+                    source="founder", summary="Offer", structured=json.dumps({**fields, **changes}), **common))
+                session.commit()
+                return current(session, session.get(Venture, vid))
+
+            assert revise(2, workflow="Updated notes") == plan
+            assert not revise(3, customer="dentists")["evidence"]
+            assert not revise(4)["evidence"]  # Returning to the original words after a pivot is a new choice.
+        assert asyncio.run(site_trial.delegated(vid, "revision4")) is None
+        stale = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
+        assert "6 matching" not in stale["body_md"] and read.await_count == 1

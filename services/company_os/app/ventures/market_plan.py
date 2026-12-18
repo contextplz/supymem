@@ -1,6 +1,7 @@
 """Derive the current testing priority from saved outcomes. No calls or writes on read."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -8,32 +9,71 @@ from urllib.parse import quote
 
 from sqlalchemy import select
 
-from app.db.supymem_models import Experiment
+from app.db.supymem_models import Experiment, IdeaRevision
 from app.experiments import ledger
 from app.ventures.current_idea import current_revision, revision_fields
 from core.clock import as_utc, utcnow
 from core.copy import founder_copy
 
 
+def website_check_id(venture_id, test):
+    return "exp_" + hashlib.sha256(f"{venture_id}\n{test}".encode()).hexdigest()[:24]
+
+
+def same_website_check(session, revision, row):
+    """A copied brief may retain a public sample, but a pivot breaks that continuity."""
+    fields = revision_fields(revision)
+    ctx = ledger._ctx(row)
+    spec = ctx.get("spec")
+    if (not revision or ctx.get("runner") != "system" or ctx.get("sample") or ctx.get("evidence_type")
+            or row.workspace_id != revision.workspace_id or row.venture_id != revision.venture_id
+            or row.kind != ledger.KIND or row.hypothesis != fields.get("_selected_test")
+            or not isinstance(spec, dict) or spec.get("runner") != "scan" or spec.get("metric") != "phrase_matches"):
+        return False
+    origin = spec.get("direction")
+    if origin == revision.id:
+        return True
+    keys = ("_selected_test", "offer", "customer", "problem", "pricing_hypothesis")
+    history = session.scalars(select(IdeaRevision).where(
+        IdeaRevision.workspace_id == revision.workspace_id, IdeaRevision.venture_id == revision.venture_id,
+        IdeaRevision.session_id == revision.session_id, IdeaRevision.rev <= revision.rev,
+    ).order_by(IdeaRevision.rev.desc()))
+    for offset, prior in enumerate(history):
+        previous = revision_fields(prior)
+        if prior.rev != revision.rev - offset or any(previous.get(key) != fields.get(key) for key in keys):
+            break
+        if prior.id == origin:
+            return True
+        if previous.get("_corrects_revision_id"):
+            break
+    return False
+
+
 def current(session, venture):
     revision = current_revision(venture, session)
+    fields = revision_fields(revision)
+    selected = fields.get("_selected_test")
+    check = session.get(Experiment, website_check_id(venture.id, selected)) if isinstance(selected, str) and selected else None
+    same = check is not None and same_website_check(session, revision, check)
     rows = session.scalars(select(Experiment).where(
         Experiment.workspace_id == venture.workspace_id, Experiment.venture_id == venture.id,
         Experiment.kind == ledger.KIND, Experiment.state == "concluded", Experiment.ended_at <= utcnow(),
     ))
-    plan = decide(venture.id, rows, revision.id if revision else "")
+    plan = decide(venture.id, rows, revision.id if revision else "", copied_check=check.id if same else None)
     if plan["state"] == "explore" and revision and not plan["evidence"]:
         from app.ventures.idea_page import _shown
 
-        fields = revision_fields(revision)
         customer, offer = (_shown(fields.get(key)) for key in ("customer", "offer"))
         if customer and offer:
             plan["plan"] = f"Test whether {customer} will commit to a pilot."
             plan["next"] = (f"Prepare a pilot offer for “{offer}”. Before contacting anyone, "
                             "choose how many buyers to ask and how many bookings would justify building.")
-        if selected := _shown(fields.get("_selected_test")):
+        if same and check.state == "running":
+            plan["plan"] = "The website check has no saved result yet."
+            plan["next"] = "Ask for the first test to see its status. It will not run twice."
+        elif check is None and (instruction := _shown(selected)):
             plan["plan"] = "Check the proposed offer before investing more."
-            plan["next"] = selected
+            plan["next"] = instruction
     return plan
 
 
@@ -93,7 +133,7 @@ def _website_result(saved, measured):
             "Prepare a short interview about the last time the problem occurred and what it cost.")
 
 
-def decide(venture_id, rows, direction=""):
+def decide(venture_id, rows, direction="", *, copied_check=None):
     from app.secrets.detect import looks_like_secret
 
     evidence, results = [], {}
@@ -104,7 +144,9 @@ def decide(venture_id, rows, direction=""):
         if row.venture_id != venture_id or ctx.get("sample") or ctx.get("evidence_type") == "sample":
             continue
         spec = ctx.get("spec") or {}
-        if not isinstance(spec, dict) or (spec.get("direction", ctx.get("direction")) or "") != direction:
+        if not isinstance(spec, dict):
+            continue
+        if (spec.get("direction", ctx.get("direction")) or "") != direction and row.id != copied_check:
             continue
         saved = ledger._experiment(row, direction)
         if not saved or not saved["hypothesis"] or looks_like_secret(saved["hypothesis"]):

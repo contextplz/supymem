@@ -156,16 +156,34 @@ async def requested_run(venture_id: str, text: str, trial: str) -> dict:
         "body_md": "The saved test changed or is no longer available. Ask for the current plan."}
 
 
+# The public read itself is bounded to one minute. Leave time for the provider assessment.
+_CHECK_SECONDS = 300
+_INTERRUPTED = "The website check was interrupted. There is no verified sample. I did not run it again."
+
+
+def _conclude(session, saved, reply):
+    from app.core.fsm import advance
+    from app.experiments import ledger
+    from core.clock import utcnow
+
+    # A phrase is a public clue, never a customer outcome or a basis to spend.
+    context = ledger._ctx(saved)
+    context["result"] = dict(outcome="inconclusive", measured=reply.pop("measured", {}),
+                             insight=reply["body_md"], sources=reply.get("citations", []))
+    saved.context = json.dumps(context)
+    saved.learnings = reply["body_md"]
+    saved.ended_at, saved.outcome = utcnow(), "inconclusive"
+    advance(session, saved, "concluded", actor="system", reason="public_site_check")
+    session.commit()
+
+
 async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "") -> dict | None:
     """Reserve the selected read once, across retries, approval cards and copied revisions."""
-    import hashlib
-
     from sqlalchemy import select
     from sqlalchemy.exc import IntegrityError
 
     from app.chat.execute import local_capability_reply
     from app.chat.idea_proposal import gstack_dedupe_key
-    from app.core.fsm import advance
     from app.core.local_mode import is_local, is_sample_workspace
     from app.db.models import Job, Venture
     from app.db.supymem_models import Experiment, IdeaSession
@@ -174,7 +192,8 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
     from app.secrets.detect import looks_like_secret
     from app.state import db
     from app.ventures.current_idea import current_revision, revision_fields
-    from core.clock import utcnow
+    from app.ventures.market_plan import same_website_check, website_check_id
+    from core.clock import as_utc, utcnow
 
     if not is_local() or is_paused(venture_id):
         return None
@@ -205,10 +224,18 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
                 return None
         elif idea.state != "confirmed" or idea.confirmed_revision_id != revision_id:
             return None
-        key = "exp_" + hashlib.sha256(f"{venture_id}\n{test}".encode()).hexdigest()[:24]
-        existing = session.get(Experiment, key)
+        key = website_check_id(venture_id, test)
+        existing = session.get(Experiment, key, with_for_update=True)
         if existing:
-            if not manual or existing.venture_id != venture_id or existing.workspace_id != venture.workspace_id:
+            if not same_website_check(session, revision, existing):
+                return None
+            # A hard shutdown cannot execute the cancellation handler. Close the
+            # expired reservation on the next request without issuing another read.
+            if (existing.state == "running" and existing.started_at
+                    and (utcnow() - as_utc(existing.started_at)).total_seconds() > _CHECK_SECONDS):
+                _conclude(session, existing, {"body_md": _INTERRUPTED})
+                ledger._invalidate(venture_id)
+            if not manual:
                 return None
             result = ledger._ctx(existing).get("result") or {}
             return {"body_md": result.get("insight") or "This test was already started. I did not run it again.",
@@ -231,25 +258,26 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
                 return None
             raise
 
+    reply = {"body_md": _INTERRUPTED}
     try:
-        reply = await run(venture_id, test, allow_build=False)
+        async with asyncio.timeout(_CHECK_SECONDS):
+            reply = await run(venture_id, test, allow_build=False)
     except Exception as exc:
         from app.chat.recovery import log_founder_exception
         log_founder_exception(exc, venture_id, "idea.first_test")
         reply = {"body_md": "The website check stopped before I could verify the sample. The outcome is unknown."}
-    measured = reply.pop("measured", {})
-    with db()() as session:
-        saved = session.get(Experiment, key, with_for_update=True)
-        if not saved or saved.venture_id != venture_id:
-            return reply
-        # A phrase is a public clue, never a customer outcome or a basis to spend.
-        outcome = "inconclusive"
-        context["result"] = dict(outcome=outcome, measured=measured, insight=reply["body_md"],
-                                 sources=reply.get("citations", []))
-        saved.context = json.dumps(context)
-        saved.learnings = reply["body_md"]
-        saved.ended_at, saved.outcome = utcnow(), outcome
-        advance(session, saved, "concluded", actor="system", reason="public_site_check")
-        session.commit()
-    ledger._invalidate(venture_id)
+    finally:
+        # CancelledError propagates after the durable receipt has been closed.
+        with db()() as session:
+            saved = session.get(Experiment, key, with_for_update=True)
+            if saved and saved.venture_id == venture_id and saved.state == "running":
+                venture = session.get(Venture, venture_id)
+                current = current_revision(venture, session) if venture and not venture.archived_at else None
+                still_applies = same_website_check(session, current, saved)
+                _conclude(session, saved, reply)
+                ledger._invalidate(venture_id)
+                if not still_applies:
+                    reply = {"body_md": "Your idea changed while the check ran. I saved the result with the earlier idea."}
+            else:
+                reply = {"body_md": "The website check is no longer active. I did not run it again."}
     return reply
