@@ -188,12 +188,14 @@ RENAME_RE = re.compile(
     r"(?:call yourself|you(?:'re| are) (?:now )?called|your name (?:is|will be|should be)(?: now)?|"
     r"(?:i(?:'ll| will|'m going to) )?call you|rename (?:yourself|you)(?: to)?|change your name to|"
     r"be called|go by)\s+(?P<name>[^.!?,;:\n]{1,40}?)(?:\s+(?:again|instead|please|now|too))*\s*[.!]*\s*$", re.I)
+_VENTURE_NOUN = r"(?:venture|company|startup|business|project)"
 VENTURE_RENAME_RE = re.compile(
     r"^\s*(?:(?:please|ok(?:ay)?|hey|so|can you|could you|would you)[,\s]+)*"
-    r"(?:rename\s+(?P<target>(?:this|the|my|our)\s+(?:venture|company|startup|business|project))\s+to|"
-    r"call\s+(?:this|the|my|our)\s+(?:venture|company|startup|business|project)|"
-    r"change\s+(?:(?:just|only)\s+)?(?:(?:this|the|my|our)\s+)?venture\s+name\s+to)"
-    r"\b\s*(?P<name>.*?)(?:[.!]\s+(?:keep\b|leave\b|do not\b|no\b|don['’]t\b).*)?\s*(?:!|(?<!\.)\.)?\s*$", re.I)
+    rf"(?:rename\s+(?:this|the|my|our)\s+{_VENTURE_NOUN}\s+to|"
+    rf"call\s+(?:this|the|my|our)\s+{_VENTURE_NOUN}|"
+    rf"(?:change|set)\s+(?:(?:just|only)\s+)?(?:(?:this|the|my|our)\s+)?{_VENTURE_NOUN}(?:['’]s)?\s+name\s+to)"
+    r"\b\s*(?P<name>.*?)(?:(?:[.!;,]\s+(?:and\s+)?|\s+and\s+)(?:keep|leave|do not|no|don['’]t)\b.*)?"
+    r"\s*(?:[!?]|(?<!\.)\.)?\s*$", re.I)
 _GTM_DIAGNOSE_RE = re.compile(
     r"^\s*(?:(?:please|can you|could you|would you|go ahead and|let'?s)\s+)*(?:"
     r"diagnose\b.{0,40}\b(?:gtm|go[\s-]?to[\s-]?market|growth|acquisition|funnel)\b|"

@@ -604,6 +604,7 @@ async def _execute_action(
         from fastapi import HTTPException
         from pydantic import ValidationError
         from app.api.ventures import RenameVentureBody, rename_venture
+        from app.intake.naming import VENTURE_NAME_MAX_CHARS
 
         with db()() as session:
             old_name = session.get(Venture, venture_id).name
@@ -613,7 +614,7 @@ async def _execute_action(
         except (ValidationError, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code != 422:
                 raise
-            return {"kind": "text", "body_md": "Use 2 to 80 characters, not an untitled name or an internal ID, and do not end the name with an ellipsis. Your venture name was not changed.",
+            return {"kind": "text", "body_md": f"Use 2 to {VENTURE_NAME_MAX_CHARS} characters, not an untitled name or an internal ID, and do not end the name with an ellipsis. Your venture name was not changed.",
                     "actions": [], "citations": []}
         return {"kind": "venture_renamed", "body_md": f"Renamed {old_name} to {renamed['name']}.",
                 "actions": [], "citations": []}

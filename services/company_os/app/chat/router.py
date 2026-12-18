@@ -772,7 +772,7 @@ async def _prepare_intent(
         if named is None:
             return {"kind": "text", "body_md": f"You are chatting with {current_name}. To rename it, say \"rename this venture to <name>\". Your venture name was not changed.",
                     "actions": [], "citations": []}
-        return await execute_action(venture_id, intent, payload={"name": named.group("name").strip().strip("\"'")},
+        return await execute_action(venture_id, intent, payload={"name": named.group("name").strip().strip("\"'“”‘’")},
                                     actor_subject=actor_subject)
     if intent in {"journey.skip_step", "journey.jump_to", "journey.restore_step", "venture.set_website"}:
         from app.ventures.journey_overrides import parse, plan_after_skip, prepare

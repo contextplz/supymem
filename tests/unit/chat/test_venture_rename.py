@@ -43,6 +43,11 @@ def test_venture_rename_preserves_questions_and_manager_identity(env, monkeypatc
         f"rename this venture to {new_name}", f"rename my company to {new_name}",
         f"call this venture {new_name}", f"change the venture name to {new_name}",
         f'Please rename this venture to "{new_name}".',
+        f"Change the company name to {new_name}.",
+        f"Please set our startup’s name to “{new_name}”. Leave the other details alone.",
+        f"Rename this venture to {new_name}, keep everything else the same.",
+        f"Can you change just my project name to {new_name}?",
+        f"Rename my business to {new_name} and keep the original offer.",
     ]
     requests.append(f"Change just the venture name to {new_name}. Keep the same customer, offer, price and six-site public test. No outreach, signups or publishing.")
     for text in requests:
@@ -85,15 +90,19 @@ def test_venture_rename_preserves_questions_and_manager_identity(env, monkeypatc
             assert not session.scalars(select(ClarifierTurn).where(ClarifierTurn.session_id == session_id,
                 ClarifierTurn.role == "founder", ClarifierTurn.text == text)).all()
 
-    for invalid in ("", "Q", " " * 3, "Z" * 81, "Untitled", "ven_invalid", "Unfinished..."):
+    from app.intake.naming import VENTURE_NAME_MAX_CHARS
+    for invalid in ("", "Q", " " * 3, "Z" * (VENTURE_NAME_MAX_CHARS + 1), "Untitled", "ven_invalid", "Unfinished..."):
         rejected = client.patch(f"/ventures/{venture_id}", json={"name": invalid})
         assert rejected.status_code == 422, rejected.text
         reply = _chat(client, venture_id, f"rename this venture to {invalid}")
         assert reply["kind"] == "text" and "Your venture name was not changed." in reply["body_md"], reply
+        assert f"2 to {VENTURE_NAME_MAX_CHARS} characters" in reply["body_md"]
         assert client.get(f"/ventures/{venture_id}").json()["name"] == long_name
         assert pending_question(venture_id, answer) == (session_id, question_id)
 
-    for site_edit in (f"rename the headline to {new_name}", f"rename it to {new_name}", f"rename the button to {new_name}"):
+    for site_edit in (f"rename the headline to {new_name}", f"rename it to {new_name}", f"rename the button to {new_name}",
+                      f"Don't change the company name to {new_name}", f"Change the company website name to {new_name}",
+                      f"Could we change our project name to {new_name}?", f"Change the customer name to {new_name}"):
         assert classify_intent(site_edit) != "venture.rename"
     text = f"rename yourself to {new_name}"
     assert classify_intent(text) == "manager.rename"
