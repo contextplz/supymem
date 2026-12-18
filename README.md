@@ -39,9 +39,13 @@ Choose **Fill a form** and review the prefilled company facts. Try the practice 
 
 The draft uses an offline copy of blank text fields and dropdowns. It can’t access your signed-in browser, run website scripts or submit. Check the answers before using them. Keep private details out of the facts box.
 
-## Build with your own coding tool
+## Build an app
 
-Codex, Claude Code, Cursor and OpenCode support builds. Connect your tool in **Settings > Keys and connections > Coding tools** and approve its location. Cursor requires a CLI that supports its sandbox. Supymem does not fall back to its own builder. [Coding tool setup](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools) explains sign-in and permissions.
+Open **Builds**, describe one task and choose **Build with my model**. Your configured model receives the request and saved idea. It can make a small, self-contained browser app such as a quote calculator. Download the ZIP, review the source and open `index.html`. The included guide explains how to deploy on your own Cloudflare Pages account. No separate coding subscription is required. Reloading clears in-memory data. This option does not create a backend or shared accounts.
+
+For larger projects, choose **Build with your coding tool**.
+
+Codex, Claude Code, Cursor and OpenCode support builds. Connect your tool in **Settings > Keys and connections > Coding tools** and approve its location. Cursor requires a CLI that supports its sandbox. If no tool is connected, a general app request in chat can use your configured model. Requests naming a specific coding tool still require that tool. [Coding tool setup](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools) explains sign-in and permissions.
 
 ## How it runs
 
@@ -61,6 +65,6 @@ Use `./start --build` on Mac or `.\start.ps1 --build` on Windows. Look in `src-t
 
 Customer searches can return fewer matches than requested. In a live Mac trial, one of three requested bakeries matched. Check each candidate against its source. Requested scans still need live verification. If your request stalls, open **Settings > Capabilities** and check **Research**, plus **Find customers** for a search or **Run your experiments** for a scan. Follow the setup steps shown, then retry and verify that the work finishes. Partial leads or a scan plan alone are not completed results.
 
-A failed page build cannot be published. Connect a supported tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
+A failed landing page build cannot be published. Connect a supported tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
 
 Read [Contributing](CONTRIBUTING.md) to work on the app and [Security](SECURITY.md) to report a vulnerability privately. The code is licensed under [Apache-2.0](LICENSE). Keep [NOTICE](NOTICE) and check the [third-party inventory](docs/self-hosting/THIRD_PARTY.md) before redistributing.

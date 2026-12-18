@@ -25,7 +25,7 @@ class ClaudeAdapter:
         self.recorded = recorded
 
     def build_argv(self, req: CodingRequest) -> list[str]:
-        argv = ["claude", "-p", "--output-format", "stream-json"]
+        argv = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
         auth_mode = os.environ.get("CLAUDE_AUTH_MODE", "subscription").lower()
         if auth_mode == "api_key" and not is_local():
             argv.append("--bare")

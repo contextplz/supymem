@@ -2497,3 +2497,17 @@ const context = {document: {getElementById: name => elements[name]}, URLSearchPa
 })().catch(error => {console.error(error); process.exitCode = 1;});
 """, str(screen / "local-error.js"), domain], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_website_signing_plan_uses_local_keychain_without_printing_identity(tmp_path, monkeypatch, capsys):
+    release = load("website_signing", ROOT / "scripts/desktop/prepare_local_release.py")
+    app = tmp_path / "Website.app"
+    app.mkdir()
+    for key in release.APPLE_VARIABLES:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("APPLE_SIGNING_IDENTITY", "Developer ID Application: private-fixture")
+    monkeypatch.setenv("APPLE_NOTARY_PROFILE", "private-fixture-notary")
+    release.sign_mac(app, tmp_path / "Website.dmg", plan=True)
+    output = capsys.readouterr().out
+    assert output.count("--keychain-profile") == 2
+    assert "private-fixture" not in output and "--password" not in output

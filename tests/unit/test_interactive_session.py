@@ -90,6 +90,10 @@ def test_hermes_acp_is_stdio_control():
 def test_opencode_acp_is_stdio_control():
     argv = build_control_argv("opencode", mode="acp")
     assert argv[:2] == ["opencode", "acp"]
+    assert build_control_argv("opencode", workspace="/tmp/songback") == ["opencode", "acp"]
+    with pytest.raises(ValueError, match="print mode"):
+        build_control_argv("opencode", mode="acp", model="provider/model")
+    assert "--model" in build_control_argv("opencode", mode="print", model="provider/model")
 
 
 def test_codex_control_is_exec_json():
