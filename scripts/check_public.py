@@ -175,10 +175,6 @@ _ARTWORK_LISTS = {
     "connections/${CONNECTION_LOGOS[id]}.svg": ("components/connections/ConnectionsHub.tsx", r"CONNECTION_LOGOS:.*?= \{([^}]+)\}"),
     "toolkit/${id}.svg": ("components/office/CompanyHome.tsx", r"styles\.toolkits\}>\{\[([^\]]+)\]"),
 }
-# These rights-withheld assets already have no-image or still-image paths.
-_OPTIONAL_ART = {
-    "components/guide/CapabilityGuide.tsx": {"guide/hero.webp", "guide/${step.image}.webp", "guide/${story.image}.webp", "guide/${card.image}.webp"},
-}
 
 
 def artwork_paths(source: Path, template: str) -> set[str]:
@@ -201,8 +197,6 @@ def check_assets(root: Path) -> int:
                 continue
             for match in _ASSET.finditer(line):
                 reference = match["path"]
-                if reference in _OPTIONAL_ART.get(file.relative_to(source).as_posix(), ()):
-                    continue
                 paths = artwork_paths(source, reference) if reference in _ARTWORK_LISTS else {reference}
                 missing.update((file.relative_to(root), number, asset) for asset in paths
                                if ".." in Path(asset).parts or not (public / asset).is_file())
