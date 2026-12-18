@@ -18,13 +18,14 @@ Create a venture and describe your idea. Ask Charlie to summarize it, then reque
 
 Your request authorizes that work; saving a connection or enabling a switch does not authorize unrelated work. Outreach keeps disclosure, opt-out, postal address, suppression, permission checks, and caps; guessed emails stay off.
 
-## Connect your tool before building
+## Choose a build method
 
-In **Settings > Keys and connections > Coding tools**, follow the [coding-tool setup and supported builds](../../README.md#build-with-your-own-coding-tool) using your own login.
+Open **Builds** and describe one task.
 
-Charlie offers a build when it is your next useful step. When you ask, Charlie writes the brief, starts your tool, watches it, checks the result and shows it. Your tool builds your landing pages, product, fixes and small tools on your laptop. Start with a static page or small local web app; ask Charlie to split a larger product into smaller steps.
+- **Build with my model** creates a browser prototype using your saved idea and request. Choose **Download app and source**, extract the ZIP and review **index.html** before opening it. Reloading clears the prototype’s data. **README.txt** explains how to publish using your own account.
+- **Build with your coding tool** uses a [connected tool](../../README.md#build-with-your-own-coding-tool) for larger projects and landing pages. Keep Supymem open. Watch or stop the run in **Build activity**, then choose **Open result folder**.
 
-Watch or stop work in **Build activity** and choose **Open result folder** in your desktop app. If no tool is connected, Charlie offers [setup](keys.md#coding-tools), not another builder. Nothing is published unless you ask.
+Neither option deploys automatically. In chat, a general app request can use your model when no tool is connected. If you name a tool, Charlie needs that tool.
 
 ## Known issues
 

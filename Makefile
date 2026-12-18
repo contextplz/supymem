@@ -1,4 +1,4 @@
-.PHONY: help install seed verify test canary-test lint typecheck run up down logs \
+.PHONY: help install verify test canary-test lint typecheck run up down logs \
 	setup doctor migrate acceptance redteam company-os-dev desktop-dev desktop-build desktop-runtime desktop-dev-hosted desktop-build-hosted desktop-runtime-hosted desktop-build-fast-hosted desktop-build-review-hosted desktop-build-staging-hosted desktop-update-test qm-dev qm-dev-stop qm-install qm-ensure-crons \
 	skills-fetch skills-ingest worker tick smoke record-demo
 
@@ -151,11 +151,10 @@ help:
 	@echo "  install / setup  Install Python + Node deps (incl. Company OS)"
 	@echo "  doctor           Check your local desktop setup without showing keys"
 	@if [ -f scripts/check_llm_keys.py ]; then echo "  llm-check        Probe Anthropic / Foundry DeepSeek / Groq / Gemini keys"; fi
-	@echo "  seed             Ingest Amazon Reviews subset and generate tasks"
 	@echo "  up               docker compose up --build"
 	@echo "  down             docker compose down"
-	@echo "  verify           lint + typecheck + Company OS P0 tests (excludes canary/)"
-	@echo "  test             Company OS P0 unit + RL package tests"
+	@echo "  verify           Lint, typecheck, run selected Python tests and check the console"
+	@echo "  test             Run selected local Python tests"
 	@echo "  lint typecheck   Ruff / mypy"
 	@echo "  run              Start the local development stack"
 	@echo "  migrate          Alembic upgrade head (company_os)"
@@ -174,9 +173,6 @@ ifneq ($(wildcard scripts/llm_adapter_dev.py),)
 	@echo "  llm-adapter-dev  Anthropic façade → LLM_* (Foundry/DeepSeek) on :3600"
 	@echo "  llm-adapter-stop Stop the LLM adapter"
 endif
-	@if [ -d canary/services/environment ]; then printf '%s\n' \
-	  '  oracle           Deterministic oracle browser smoke (10 tasks)' \
-	  '  agent-smoke      Foundry-powered agent on 10 tasks (needs LLM_* env)'; fi
 	@if [ -f vendor/skills/MANIFEST.yaml ]; then echo "  skills-fetch     Fetch pinned external skill packs (private checkout)"; fi
 	@echo "  skills-ingest    Normalize installed packs into SQLite"
 	@if [ -f scripts/sync_vendors.sh ]; then printf '%s\n' \
@@ -229,10 +225,6 @@ install setup:
 	cd apps/console && $(PNPM) install || true
 	cd apps/desktop && $(PNPM) install || true
 	@if [ -d apps/marketing ]; then cd apps/marketing && $(PNPM) install; fi
-
-seed:
-	$(PY) scripts/ingest_amazon_reviews.py
-	$(PY) scripts/generate_tasks.py
 
 skills-fetch:
 	@test -f vendor/skills/MANIFEST.yaml || { echo 'The pinned skills manifest is not in this export. Use your private checkout to fetch those packs.'; exit 1; }
@@ -406,13 +398,8 @@ load-k6:
 	@command -v k6 >/dev/null && k6 run tests/load/ai_proxy.js || echo "k6 not installed; skipped"
 
 canary-test:
-	@test -d canary/services/environment/tests && test -d canary/apps/web || { echo 'The canary suite is not in this export. Run make test for the local unit suite.'; exit 1; }
-	-PYTHONPATH=canary/services/environment $(PY) -m pytest -q canary/services/environment/tests packages/agent_runner/tests canary/packages/browsergym_shopping/tests
-	-cd canary/apps/web && $(PNPM) test
-	-$(PY) scripts/openenv_smoke.py || true
-
-adaptive-demo:
-	$(PY) scripts/adaptive_e2e_demo.py
+	@echo "The shopping demo is retired. Run make test for local Python tests."
+	@exit 1
 
 lint:
 	$(VENV)/bin/ruff check packages/core services/company_os/app/db services/company_os/app/core scripts/doctor.py
@@ -421,15 +408,6 @@ lint:
 typecheck:
 	$(VENV)/bin/mypy --strict packages/core
 
-ifneq ($(wildcard canary/services/environment),)
-.PHONY: oracle agent-smoke
-oracle:
-	$(PY) -m agent_runner.cli oracle --limit 10
-
-agent-smoke:
-	$(PY) -m agent_runner.cli agent --limit 10
-endif
-
 verify: lint typecheck test
 	@echo "verify: lint + typecheck + pytest OK"
 	cd apps/console && $(PNPM) run typecheck
@@ -437,7 +415,7 @@ verify: lint typecheck test
 	@echo "Run 'make company-os-dev' for the founder stack."
 
 # ---------------------------------------------------------------------------
-# Local Docker Compose stack (P1). Does not touch the RL shopping compose file.
+# Legacy Docker Compose targets.
 # ---------------------------------------------------------------------------
 COMPOSE_COS := docker compose $(if $(wildcard .env.local),--env-file .env.local) -f docker-compose.companyos.yml
 # One-shot migrate/minio_init exit 0; --wait on the whole project treats that as failure.

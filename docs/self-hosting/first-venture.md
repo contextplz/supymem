@@ -22,13 +22,11 @@ Ask for a small experiment with a measurable result. Your request authorizes tha
 
 You can ask Charlie to find customers or run a scan. Partial leads, failed page builds, and proposed scans are not completed work. See [what to check before retrying](../../README.md#known-issues).
 
-## Build when it is your next step
+## Try the smallest useful prototype
 
-Charlie decides when a build is the right next step and offers it. In **Settings > Keys and connections > Coding tools**, follow the [coding-tool setup and supported builds](../../README.md#build-with-your-own-coding-tool) using your own login.
+Open **Builds** and describe one thing a customer could test. For example, “Let me paste invoice numbers and highlight duplicates.” Choose **Build with my model**. Download the source and try both a repeated number and a list with no duplicates.
 
-When you ask, Charlie writes the brief, starts your tool, watches it, checks the result and shows it. Your tool builds your landing pages, product, fixes and small tools on your laptop using your own subscription. Supymem does not write your code. Start with a static page or small local web app; ask Charlie to split a larger product into smaller steps.
-
-Keep your app open. Watch or stop the build in **Build activity** and choose **Open result folder** in your desktop app. Without a connected tool, Charlie offers [the setup step](keys.md#coding-tools) instead. Nothing is published unless you ask.
+For a landing page or a larger project, [build with a connected coding tool](QUICKSTART.md#choose-a-build-method). Nothing publishes automatically.
 
 ## Use only the accounts you need
 
