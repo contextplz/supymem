@@ -2583,3 +2583,38 @@ test('completed validation names idea confirmation on the pinned new path', asyn
     if (newPath) assert.equal(tree.props.ideaStatus.activity, 'Review your startup and priorities');
   }
 });
+
+test('chat prefills preserve typing without combining instructions across history load', () => {
+  setup();
+  const scope = 'founder:venture', chat = scope + ':private';
+  const values = new Map([[chat, 'My original notes']]);
+  window.localStorage = {getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key)};
+  let prefill;
+  window.addEventListener = (type, listener) => {
+    if (type === 'supymem-chat-prefill') prefill = text => listener({detail: {text}});
+  };
+  document.querySelector = () => null;
+  const h = harness('components/chat/useChatComposer.ts');
+  const render = (key = chat) => h.render(() => h.exports.useChatComposer(() => assert.fail('must not send'), key, key === scope), {});
+  const change = key => { render(key); for (const effect of h.layouts) effect(); };
+  render(scope); for (const effect of h.effects) effect();
+  prefill('Find leads'); prefill('Find leads');
+  assert.equal(render(scope).draft, 'Find leads');
+  assert.equal(values.has(scope), false);
+  prefill('Compare plans');
+  assert.equal(render(scope).draft, 'Compare plans');
+  change(chat);
+  assert.equal(render().draft, 'My original notes');
+  assert.match(render().error, /Compare plans/);
+  const edited = 'Review my numbers';
+  render().setDraft(edited);
+  prefill('Build a calculator'); prefill('Build a calculator');
+  assert.equal(render().draft, edited);
+  assert.match(render().error, /Build a calculator/);
+  assert.equal(values.get(chat), edited);
+  change('another:venture');
+  assert.equal(render('another:venture').draft, '');
+  assert.equal(render('another:venture').error, '');
+  prefill('Compare tools');
+  assert.equal(render('another:venture').draft, 'Compare tools');
+});
