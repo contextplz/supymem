@@ -185,7 +185,6 @@ def decide(venture_id, rows, direction="", *, copied_check=None):
             if isinstance(measured, dict):
                 if saved["spec"].get("metric") in ("phrase_matches", "signal_matches") and sample is None:
                     sample = _website_result(saved, measured)
-                    label += " · " + sample[1]
                 complaints, retrieved = measured.get("qualifying_complaints"), measured.get("retrieved_sources")
                 if ledger._number(complaints, integer=True) and ledger._number(retrieved, integer=True):
                     label += f" · {complaints:g} qualifying complaints from {retrieved:g} search results"
@@ -246,11 +245,12 @@ def answer(venture_id, text):
         timeline = history(session, venture)
     current_idea = next((entry for entry in timeline if entry["current"]), None)
     lines = [f"**Plan**\n{plan['plan']}", f"**Why**\n{plan['why']}", f"**Next**\n{plan['next']}"]
-    if current_idea:
-        lines.insert(0, "**Current idea**\n" + current_idea["summary"])
+    show_history = re.search(r"\b(history|pivot|change course|changed)\b", text, re.I)
+    if current_idea and not show_history:
+        lines.append("**Current idea**\n" + current_idea["summary"])
     if plan["evidence"]:
         lines.append("**Evidence**\n" + "\n".join("- " + item["text"] for item in plan["evidence"][:5]))
-    if len(timeline) > 1:
+    if show_history and timeline:
         lines.append("**Recent changes**\n" + "\n".join(
             f"- {datetime.fromisoformat(item['created_at']).astimezone().date()} · {item['source']} · {item['summary']}" +
             (f" · {item['reason']}" if item["reason"] else "") for item in timeline[:5]))

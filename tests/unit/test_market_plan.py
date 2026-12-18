@@ -130,7 +130,11 @@ def test_plan_in_chat_tracks_the_same_idea_and_explicit_pivot(local_owner_app, m
         with db()() as s:
             assert "small law firms" in evidence(s, task)["idea"]
         assert "agencies declined" in current["reason"]
-        assert current["reason"] in send("Why did we pivot?")
+        brief = send("What’s our plan and why?")
+        assert brief.index("**Plan**") < brief.index("**Current idea**") and brief.count(current["summary"]) == 1
+        assert "Recent changes" not in brief
+        history = send("Why did we pivot?")
+        assert current["reason"] in history and history.count(current["summary"]) == 1
 
 
 @pytest.mark.parametrize("change", [
@@ -217,6 +221,7 @@ def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches
     assert "title or excerpt" in plan["why"]
     assert "Request a quote" in plan["evidence"][0]["text"]
     assert "Stop if fewer" not in plan["evidence"][0]["text"]
+    assert "title or excerpt" not in plan["evidence"][0]["text"]
 
 
 def test_private_chat_schedules_pauses_and_resumes_one_founder_review(local_owner_app):  # noqa: F811
