@@ -169,8 +169,8 @@ def test_print_sample_shows_every_verdict_and_excludes_unverified_firms(monkeypa
     page("A & B Printing Ltd. | Request a Quote", "Print in Leeds", "A&B Printing Ltd", "absent")
     page("King’s Print", "Request  a quote today", "King's Print", "direct")
     page("Café Print", "Request a quoted estimate", "Café Print", "absent")
-    page("Kite Print", "Request a quote", "Kite Print", "unknown")
-    page("Magazine", "Request a quote", "", "unqualified")
+    page("Kite Print", "Request a quote", "Kite Print", "size_unknown")
+    page("Magazine", "Request a quote", "", "third_party")
     page("Fineprint Co", "Request a quote", "Print Co", "direct")
     page("King’s Print", "Request a quote", "King’s Print", "direct")
     page("No result", "Request a quote", "", None)
@@ -188,7 +188,8 @@ def test_print_sample_shows_every_verdict_and_excludes_unverified_firms(monkeypa
     assert reply["measured"] == {"events": 3, "phrase_matches": 2}
     assert "firm0.example · Match in title" in body and "firm1.example · Match" in body
     assert "firm2.example · Phrase not found" in body
-    assert "firm3.example · Unknown" in body and "firm4.example · Outside" in body
+    assert "firm3.example · Unknown · business size not verified" in body
+    assert "firm4.example · Outside the requested group · third-party page" in body
     assert "firm5.example · Unknown" in body and "firm6.example · Duplicate" in body
     assert all(f"firm{i}.example · Unknown" in body for i in (7, 8, 9))
     assert [source["href"] for source in reply["citations"]] == [page["url"] for page in pages]
