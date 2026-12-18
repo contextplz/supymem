@@ -113,6 +113,13 @@ def _measurement(spec, saved, result):
     return (metric, cohort), passed, label
 
 
+def unreachable_target(matches: int, assessed: int, goal: int, target: int) -> str:
+    maximum = matches + goal - assessed
+    if maximum >= target:
+        return ""
+    return f"Even if every remaining site qualifies, at most {maximum:g} of {goal:g} can match."
+
+
 def _website_result(saved, measured):
     rule = saved["spec"]
     goal = rule.get("min_sample")
@@ -130,8 +137,12 @@ def _website_result(saved, measured):
                 "Set a stop rule before a fresh sample. Keep this one exploratory.")
     detail += f" The target was {target:g} of {goal:g}."
     if total < goal:
-        return ("The sample is incomplete.", detail,
-                f"Check {goal - total:g} more distinct businesses before deciding.")
+        reason = unreachable_target(matches, total, goal, target)
+        if not reason:
+            unit = "business" if goal - total == 1 else "businesses"
+            return ("The sample is incomplete.", detail,
+                    f"Check {goal - total:g} more distinct {unit} before deciding.")
+        detail += " " + reason
     if matches < target:
         return ("Stop using this phrase to find buyers." if literal else "Stop this test before building.", detail,
                 "Test a different observable sign of the problem before building.")

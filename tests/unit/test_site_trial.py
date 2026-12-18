@@ -20,7 +20,7 @@ def test_stop_rule_is_never_a_recruitment_hypothesis():
     assert requested_hypothesis("Check if people will pay $12.50") == "people will pay $12.50"
 
 
-@pytest.mark.parametrize("observed,qualified,build", [(4, 4, False), (20, 4, False), (20, 5, True)])
+@pytest.mark.parametrize("observed,qualified,build", [(4, 4, False), (19, 3, False), (19, 4, False), (20, 4, False), (20, 5, True)])
 def test_private_trial_counts_only_firsthand_quotes_and_honors_the_stop_rule(monkeypatch, observed, qualified, build):
     from app.chat import site_trial
     from app.api import model_apps
@@ -46,6 +46,7 @@ def test_private_trial_counts_only_firsthand_quotes_and_honors_the_stop_rule(mon
         assert "accessible alternative" not in builder.await_args.args[1].prompt
     elif observed < 20:
         assert "Incomplete" in reply["body_md"]
+        assert ("Stop." in reply["body_md"]) == (qualified + 20 - observed < 5)
     else:
         assert "Stop" in reply["body_md"]
 

@@ -195,7 +195,10 @@ def test_question_language_keeps_action_requests_out_of_plan_readback():
         assert not _QUESTION.fullmatch(text)
 
 
-@pytest.mark.parametrize("count,matches,expected", [(2, 0, "incomplete"), (6, 0, "stop"), (6, 2, "costs")])
+@pytest.mark.parametrize("count,matches,expected", [
+    (2, 0, "incomplete"), (4, 0, "incomplete"), (5, 0, "stop"), (5, 1, "incomplete"),
+    (5, 2, "incomplete"), (6, 0, "stop"), (6, 2, "costs"),
+])
 def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches, expected):
     from app.ventures.market_plan import decide
     signal = ("Check 6 public websites of Independent commercial printing companies in the UK with 5-30 employees "
@@ -209,6 +212,8 @@ def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches
     plan = decide("v", [scan])
     assert plan["state"] == "explore" and expected in plan["plan"].lower()
     assert "demand" in plan["why"]
+    if count == 5 and matches == 0:
+        assert "at most 1" in plan["why"] and "more distinct" not in plan["next"]
     assert "title or excerpt" in plan["why"]
     assert "Request a quote" in plan["evidence"][0]["text"]
     assert "Stop if fewer" not in plan["evidence"][0]["text"]

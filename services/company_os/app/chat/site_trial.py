@@ -71,6 +71,7 @@ def _quoted(text: str) -> str:
 
 async def run(venture_id, text, *, allow_build=True):
     from app.api import model_apps
+    from app.ventures.market_plan import unreachable_target
     from app.chat.guard import paused_reply
     from app.secrets.detect import looks_like_secret
 
@@ -172,7 +173,9 @@ async def run(venture_id, text, *, allow_build=True):
     actions = []
     if assessed < count:
         target = f" The target is {minimum} of {count}." if minimum else ""
-        lines.append(f"Incomplete sample.{target} I held the next step.")
+        reason = unreachable_target(n, assessed, count, minimum)
+        decision = f"Stop. {reason}" if reason else "I held the next step."
+        lines.append(f"Incomplete sample.{target} {decision}")
     elif minimum and n < minimum:
         lines.append(f"Stop. The test required {minimum} matches. I held the build.")
     elif minimum:
