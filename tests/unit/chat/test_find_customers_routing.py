@@ -307,7 +307,8 @@ def test_inferred_search_requires_a_leading_audience_request(venture, audience, 
     ("Identify five prospects for my current venture.", "independent bookstores in Canada",
      "Search for {audience}. Don't email anyone."),
 ])
-def test_repeat_search_uses_the_explicit_audience_after_the_venture_name(venture, monkeypatch, lead, audience, qualifier):
+@pytest.mark.parametrize("error_code", ["search_engine_limited", "no_public_candidates"])
+def test_repeat_search_uses_the_explicit_audience_after_the_venture_name(venture, monkeypatch, lead, audience, qualifier, error_code):
     from unittest.mock import AsyncMock
     from app.chat import customers, execute
     from app.chat.intent import classify_intent, requested_customer_search
@@ -317,7 +318,7 @@ def test_repeat_search_uses_the_explicit_audience_after_the_venture_name(venture
     request = lead + " " + qualifier.format(audience=audience)
     saved = "accounts payable managers"
     monkeypatch.setattr(customers, "_view", lambda vid: {"state": "needs_input", "can_prepare": True,
-        "discovery_started": True, "error_code": "search_engine_limited", "icp": {"who": saved, "mode": "business"},
+        "discovery_started": True, "error_code": error_code, "icp": {"who": saved, "mode": "business"},
         "discovery_note": request})
     monkeypatch.setattr(customers, "saved_search_request", lambda *args, **kwargs: "")
     monkeypatch.setattr(execute, "local_capability_reply", lambda name: None)

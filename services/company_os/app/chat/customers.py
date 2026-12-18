@@ -446,8 +446,7 @@ def _search_card(view: dict, *, retry: bool = False) -> dict[str, Any]:
     icp = view.get("icp") or {}
     # Consumers are found through communities; requesting this search is the opt-in the old audience form set for them.
     state = {"retry": retry, **({"recruitment_opt_in": True} if icp.get("mode") == "consumer" else {})}
-    empty = (retry and view.get("error_code") == "no_public_candidates"
-             and not (view.get("search_request") and view["search_request"] != view.get("discovery_note")))
+    empty = retry and view.get("error_code") == "no_public_candidates" and not view.get("search_request")
     note = "" if empty else str(view.get("search_request") or view.get("discovery_note") or "")[:2000]  # the same search again keeps its saved request
     who = str(icp.get("who") or "")
     if is_local() and note == f"Find {who} to talk to.":
@@ -712,10 +711,10 @@ def send_block_message(code: str) -> str:
     return _SEND_ERRORS.get(code) or BLOCKED.get(code) or "Open Find customers and review your saved drafts and send records before retrying."
 
 
-def _send_section(venture_id: str, view: dict) -> tuple[str, list[dict]]:
+def _send_section(venture_id: str, view: dict, *, review_only: str = "") -> tuple[str, list[dict]]:
     batch = next((b for b in view.get("batches") or [] if b.get("approved_count")), None)
     if batch is None:
-        return "", []
+        return review_only, []
     reason = view.get("send_blocked_reason")
     if reason and reason != "gtm_allow_sending_required":
         actions: list[dict] = []
@@ -732,6 +731,8 @@ def _send_section(venture_id: str, view: dict) -> tuple[str, list[dict]]:
         resets_at = (guard.day_start() + timedelta(days=1)).isoformat()
         return ("Your daily send limit is reached. Your approved drafts stay saved. "
                 f"Your limit resets at {resets_at} UTC. You can ask to send your saved emails after it resets."), []
+    if review_only:
+        return review_only, []
     n = min(batch["approved_count"], batch["cap"], remaining)
     sender = (view.get("gmail") or {}).get("sender") or "your Gmail"
     if batch.get("senders"):
@@ -1167,7 +1168,8 @@ def render(venture_id: str, view: dict, *, lead_limit: int | None = None, offset
             actions.append({"label": "Connect Gmail", "action": "connections.connect", "payload": {"query": "connect gmail"}, "style": "primary"})
         parts.append(f"{emailable} of them publish an email address. {setup} Drafts still depend on fit and permission.")
     review = (view.get("outreach_next_step") or journey._next_step(venture_id, view)) if is_local() and show_saved and drafts else {}
-    send_text, send_actions = (review["body_md"], []) if review.get("reason") == "approved_drafts" else _send_section(venture_id, view)
+    send_text, send_actions = _send_section(venture_id, view,
+        review_only=review["body_md"] if review.get("reason") == "approved_drafts" else "")
     if send_text:
         parts.append(send_text)
         actions += send_actions
@@ -1463,14 +1465,16 @@ async def find_reply(venture_id: str, query: str = "", *, explicit: bool = False
             MEM.pop(_SUGGESTED.format(venture_id), None)
             return question_reply(f"Use **{who}** as your audience, or type a different group. I'll search public sources. Nothing is sent.",
                 [{"label": f"Use {who}", "action": "chat.reply", "text": f"My customers are {who}.", "style": "primary"}])
-        repeat_requested = is_local() and requested and view.get("discovery_started") and view.get("state") not in {"queued", "running"}
+        # A bare request after an empty search should offer other routes. A specific
+        # audience, place or count still starts the requested search.
+        repeat_requested = (is_local() and requested and view.get("discovery_started")
+                            and view.get("state") not in {"queued", "running"}
+                            and (bool(note) or view.get("error_code") != "no_public_candidates"))
         if view.get("can_prepare") and (
                 repeat_requested or requested and not view.get("discovery_started") and not _unchecked_audience(venture_id, view)
                 or note and view.get("discovery_started") and (
                     requested or not str(view.get("discovery_note") or "").endswith(note))):
             card = _search_card(view, retry=bool(view.get("discovery_started")))
-            if repeat_requested:
-                card["style"] = "primary"
             reply = _reply(f"I'll look for public contacts for {_search_audience(view).rstrip('.!? ') or 'your audience'}. Nothing is sent.", [card])
         else:
             view["start_search"] = (requested or not query) and not view.get("discovery_started")
