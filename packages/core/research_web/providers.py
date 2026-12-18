@@ -20,7 +20,7 @@ class SearchResult:
     url: str
     snippet: str
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, str]:
         return {"title": self.title, "url": self.url, "snippet": self.snippet}
 
 
@@ -108,7 +108,7 @@ class BraveProvider(WebSearchProvider):
         ]
 
 
-_PROVIDERS = {
+_PROVIDERS: dict[str, type[DuckDuckGoProvider] | type[TavilyProvider] | type[BraveProvider]] = {
     "duckduckgo": DuckDuckGoProvider,
     "tavily": TavilyProvider,
     "brave": BraveProvider,
@@ -117,11 +117,11 @@ _PROVIDERS = {
 
 def build_provider(name: str, api_key: Optional[str] = None) -> WebSearchProvider:
     cls = _PROVIDERS.get(name, DuckDuckGoProvider)
-    if cls.requires_key:
+    if issubclass(cls, (TavilyProvider, BraveProvider)):
         if not api_key:
             raise ValueError(f"web search provider '{name}' needs an API key")
-        return cls(api_key)  # type: ignore[call-arg]
-    return cls()  # type: ignore[call-arg]
+        return cls(api_key)
+    return cls()
 
 
 def provider_names() -> list[str]:

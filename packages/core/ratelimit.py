@@ -11,8 +11,15 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable, Iterable
+from typing import TYPE_CHECKING
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+
+if TYPE_CHECKING:
+    from redis import Redis
+
+_Windows = Iterable[tuple[int, int]]
 
 
 WINDOW_SCRIPT = """
@@ -61,7 +68,7 @@ def identity_key(value: str) -> str:
     return hashlib.sha256(value.strip().lower().encode()).hexdigest()
 
 
-def client_ip(request, *, proxy_hops: int = 0) -> str:
+def client_ip(request: Request, *, proxy_hops: int = 0) -> str:
     """Count from the right in ALB append mode; direct requests never trust XFF."""
     peer = request.client.host if request.client else "unknown"
     forwarded = ",".join(request.headers.getlist("x-forwarded-for")).split(",")
@@ -113,11 +120,11 @@ def expensive_action(path: str, method: str) -> bool:
 
 
 class RateLimiter:
-    def __init__(self, *, redis_url: str | None = None, clock=time.time) -> None:
+    def __init__(self, *, redis_url: str | None = None, clock: Callable[[], float] = time.time) -> None:
         self._url = os.getenv("REDIS_URL", "").strip() if redis_url is None else redis_url
-        self._redis = None
+        self._redis: Redis | None = None
         self._clock = clock
-        self._windows: dict[str, deque] = {}
+        self._windows: dict[str, deque[tuple[float, float]]] = {}
         self._failures: dict[str, tuple[int, float, float, int]] = {}
         self._lock = threading.RLock()
         self._sweep_at = 0.0
@@ -130,7 +137,7 @@ class RateLimiter:
         # ponytail: 5s breaker so a Redis outage costs one timeout, not one per request.
         self._down_until = self._clock() + 5
 
-    def _client(self):
+    def _client(self) -> Redis:
         if self._redis is None:
             import redis
 
@@ -141,11 +148,17 @@ class RateLimiter:
                                               retry=Retry(NoBackoff(), 0))
         return self._redis
 
+    def _retry_seconds(self, script: str, key_count: int, *args: str | int) -> int:
+        result = self._client().eval(script, key_count, *args)
+        if isinstance(result, Awaitable):
+            raise TypeError("The rate limiter requires a synchronous Redis client")
+        return int(result)
+
     def _key(self, key: str) -> str:
         # ponytail: one Redis hash slot for atomic multi-key admission, shard by principal if throughput outgrows it.
         return "cos:rl:{limits}:" + identity_key(key)
 
-    def _local(self, specs) -> int:
+    def _local(self, specs: list[tuple[str, int, int]]) -> int:
         now = self._clock()
         with self._lock:
             # ponytail: bounded process-local outage budget, Redis restores cross-replica enforcement.
@@ -167,17 +180,17 @@ class RateLimiter:
                     self._windows[key].append((now, now + window))
             return math.ceil(retry)
 
-    def check(self, key: str, windows, *, auth: bool = False) -> None:
+    def check(self, key: str, windows: _Windows, *, auth: bool = False) -> None:
         self.check_many([(key, windows)], auth=auth)
 
-    def check_many(self, groups, *, auth: bool = False) -> None:
+    def check_many(self, groups: Iterable[tuple[str, _Windows]], *, auth: bool = False) -> None:
         specs = [(f"{key}:{seconds}", count, seconds) for key, windows in groups for count, seconds in windows]
         if self._redis_up():
             try:
-                args = [uuid.uuid4().hex]
+                args: list[str | int] = [uuid.uuid4().hex]
                 for _key, count, seconds in specs:
                     args.extend((count, seconds))
-                retry = int(self._client().eval(WINDOW_SCRIPT, len(specs), *[self._key(key) for key, _, _ in specs], *args))
+                retry = self._retry_seconds(WINDOW_SCRIPT, len(specs), *[self._key(key) for key, _, _ in specs], *args)
             except Exception:
                 self._redis_failed()
                 if not auth:
@@ -207,7 +220,7 @@ class RateLimiter:
                     self._client().delete(self._key("failure:" + key))
                     retry = 0
                 else:
-                    retry = int(self._client().eval(FAILURE_SCRIPT, 1, self._key("failure:" + key), operation, max_fails, window_s, max_level))
+                    retry = self._retry_seconds(FAILURE_SCRIPT, 1, self._key("failure:" + key), operation, max_fails, window_s, max_level)
             except Exception:
                 self._redis_failed()
             else:

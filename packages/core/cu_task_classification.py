@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -18,7 +19,11 @@ _PRIVATE_HOSTS = {"mail.google.com", "calendar.google.com", "drive.google.com", 
                   "outlook.live.com", "outlook.office.com", "outlook.office365.com"}
 
 
-def classify_cu_task(task: dict) -> tuple[CuTaskClass, str]:
+def _record(value: object) -> Mapping[str, object]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def classify_cu_task(task: Mapping[str, object]) -> tuple[CuTaskClass, str]:
     """Classify declared app/URL/step/tag intent without inspecting live sessions.
 
     This is metadata only: all tasks continue to run on the Mac. browser_public
@@ -27,11 +32,15 @@ def classify_cu_task(task: dict) -> tuple[CuTaskClass, str]:
     requirements conservatively retain a Mac/session-dependent classification.
     """
     # ponytail: declaration heuristics cannot prove anonymous access, validate it before any future cloud dispatch.
-    manifest = task.get("manifest") or {}
+    manifest = _record(task.get("manifest"))
     steps = task.get("steps") or manifest.get("steps") or []
     records = [task, manifest] + ([step if isinstance(step, dict) else {"instruction": step}
                                  for step in steps if isinstance(step, (dict, str))] if isinstance(steps, list) else [])
-    apps, tags, urls, actions, goals = [], set(), [], [], []
+    apps: list[str] = []
+    tags: set[str] = set()
+    urls: list[str] = []
+    actions: list[str] = []
+    goals: list[str] = []
     for record in records:
         for key, destination in (("target_app", apps), ("app", apps), ("applications", apps), ("application_bundle", apps),
                                  ("url", urls), ("urls", urls), ("origins", urls),
@@ -44,8 +53,9 @@ def classify_cu_task(task: dict) -> tuple[CuTaskClass, str]:
             tags.update([value.lower()] if isinstance(value, str) else
                         [item.lower() for item in value if isinstance(item, str)] if isinstance(value, list) else [])
         for key in ("instruction", "prompt", "task", "goal", "text", "description"):
-            if isinstance(record.get(key), str):
-                goal = record[key]
+            instruction = record.get(key)
+            if isinstance(instruction, str):
+                goal = instruction
                 if record is manifest:
                     goal = goal.split("\nReviewed browser policy:", 1)[0]
                     if "work toward: " in goal and ". Stay on these exact sites only:" in goal:
@@ -62,11 +72,12 @@ def classify_cu_task(task: dict) -> tuple[CuTaskClass, str]:
         return "native_app", "cross_app"
     if re.search(r"\b(?:open|launch|in|using|with|into|to) (?:apple |macos )?(?:notes|calendar|mail|finder|numbers|preview|reminders|textedit)\b", goal):
         return "native_app", "native_goal"
-    browser = manifest.get("general_browser_verification") or task.get("general_browser_verification") or {}
-    verification = manifest.get("browser_verification") or task.get("browser_verification") or {}
+    browser = _record(manifest.get("general_browser_verification") or task.get("general_browser_verification"))
+    verification = _record(manifest.get("browser_verification") or task.get("browser_verification"))
     urls.extend(value for value in (browser.get("start_url"), verification.get("url")) if isinstance(value, str))
-    urls.extend(value for value in browser.get("read_urls", []) if isinstance(value, str))
-    urls.extend(value for value in verification.get("expected_locations", []) if isinstance(value, str))
+    for locations in (browser.get("read_urls"), verification.get("expected_locations")):
+        if isinstance(locations, Iterable):
+            urls.extend(value for value in locations if isinstance(value, str))
     urls.extend(re.findall(r"https?://[^\s<>\"']+", goal))
     web_goal = re.search(r"\b(gmail|linkedin|google (?:calendar|docs|sheets|drive))\b", goal)
     has_browser = bool(urls or normalized_apps or web_goal or "browser" in tags or "browser_public" in tags

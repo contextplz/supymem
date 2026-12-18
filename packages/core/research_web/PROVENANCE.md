@@ -4,7 +4,9 @@ MIT-licensed modules from the existing OpenWorker checkout, packaged because ven
 
 Source: https://github.com/andrewyng/openworker/tree/9702c86c7f90425d93fb2de877833ead2f446686
 
-Only `guard.py`, `providers.py`, and the upstream license were copied. The table records the original files. `providers.py` and `LICENSE` still match; Supymem modified `guard.py` to harden URL validation and address pinning. Runtime dependencies are Python standard library, existing httpx for callers, and existing ddgs for the keyless provider. Paid provider classes remain upstream code; hosted GTM selects duckduckgo explicitly and passes no API key.
+The table records the original files. The license is unchanged. Supymem updated URL validation, address pinning and type annotations in `guard.py`. In `providers.py`, Supymem typed the search results and provider registry and made constructor selection explicit. The provider implementations still use the original search calls.
+
+Runtime dependencies are the Python standard library, httpx for callers and ddgs for the keyless provider.
 
 | Original path | SHA-256 |
 | --- | --- |

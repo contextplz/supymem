@@ -1,6 +1,17 @@
 """Closed, content-free runtime failure metadata shared by capture and ingest."""
 from __future__ import annotations
 
+from typing import TypedDict
+
+
+class RuntimeDiagnostic(TypedDict):
+    phase: str
+    reason: str
+    phase_ms: int
+    elapsed_ms: int
+
+
+
 RUNTIME_PHASES = (
     "starting", "claiming", "launching", "observing", "deciding", "acting",
     "waiting", "verifying", "cleanup", "settling", "sidecar_start", "sidecar_health", "sidecar_run",
@@ -17,7 +28,7 @@ RUNTIME_REASONS = (
 MAX_RUNTIME_MS = 86_400_000
 
 
-def closed_runtime_diagnostic(value: object) -> dict | None:
+def closed_runtime_diagnostic(value: object) -> RuntimeDiagnostic | None:
     """Reject extra keys and arbitrary slugs; a naming convention is not a vocabulary."""
     if not isinstance(value, dict) or set(value) != {"phase", "reason", "phase_ms", "elapsed_ms"}:
         return None
@@ -28,10 +39,11 @@ def closed_runtime_diagnostic(value: object) -> dict | None:
         return None
     if value["phase_ms"] > value["elapsed_ms"]:
         return None
-    return {key: value[key] for key in ("phase", "reason", "phase_ms", "elapsed_ms")}
+    return {"phase": value["phase"], "reason": value["reason"],
+            "phase_ms": value["phase_ms"], "elapsed_ms": value["elapsed_ms"]}
 
 
-def compatible_runtime_diagnostic(value: object, source: str | None, intent: str | None, label: str) -> dict | None:
+def compatible_runtime_diagnostic(value: object, source: str | None, intent: str | None, label: str) -> RuntimeDiagnostic | None:
     diagnostic = closed_runtime_diagnostic(value)
     if diagnostic is None:
         return None

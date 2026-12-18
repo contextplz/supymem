@@ -5,12 +5,15 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from functools import wraps
+from typing import TypeVar
+
+_Text = TypeVar("_Text", str, str | None)
 
 
-def prose_only(edit: Callable[[str], str]) -> Callable[[str], str]:
+def prose_only(edit: Callable[[_Text], str]) -> Callable[[_Text], str]:
     """Keep formatted data intact when editing surrounding Markdown prose."""
     @wraps(edit)
-    def apply(text: str) -> str:
+    def apply(text: _Text) -> str:
         if not text or "```" not in text:
             return edit(text)
         parts = re.split(r"(?ms)(^ {0,3}```[^\n]*\n.*?^ {0,3}```[ \t]*$)", text)

@@ -7,13 +7,15 @@ import os
 import re
 import secrets
 import stat
+from collections.abc import Callable
+from importlib import import_module
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 def _loopback(host: str) -> bool:
@@ -69,7 +71,8 @@ def local_readiness_request(connection: HTTPConnection) -> bool:
 def public_request(connection: HTTPConnection) -> bool:
     if connection.scope["type"] != "http":
         return False
-    path, method = connection.scope["path"], connection.scope["method"]
+    path: str = connection.scope["path"]
+    method: str = connection.scope["method"]
     if path.startswith("/api/v1/"):
         path = path[len("/api/v1"):]
     if method in {"GET", "POST"} and path in {"/public/unsubscribe", "/public/email/unsubscribe"}:
@@ -92,7 +95,7 @@ def public_request(connection: HTTPConnection) -> bool:
 def _proxy_secret() -> bytes:
     try:
         if os.name == "nt":
-            from app.core.local_windows import private_open
+            private_open: Callable[[Path, int], int] = import_module("app.core.local_windows").private_open
 
             descriptor = private_open(owner_secret_path(), os.O_RDONLY)
         else:
@@ -100,7 +103,7 @@ def _proxy_secret() -> bytes:
         with os.fdopen(descriptor, "rb") as source:
             metadata = os.fstat(source.fileno())
             if not stat.S_ISREG(metadata.st_mode) or (os.name != "nt" and (
-                    metadata.st_mode & 0o077 or metadata.st_uid != os.geteuid())):
+                    metadata.st_mode & 0o077 or not hasattr(os, "geteuid") or metadata.st_uid != os.geteuid())):
                 raise ValueError()
             secret = source.read(129).strip()
         if not re.fullmatch(rb"[0-9a-f]{64}", secret):
@@ -213,7 +216,7 @@ class LocalNetworkMiddleware:
                     headers={"Cache-Control": "no-store"})(scope, receive, send)
             return
 
-        async def local_send(message):
+        async def local_send(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
                 names = {name.lower() for name, _ in headers}

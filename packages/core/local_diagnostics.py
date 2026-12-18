@@ -3,7 +3,12 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import datetime, timezone
+from importlib import import_module
+from pathlib import Path
+from typing import TextIO
 
 _LOCAL_CODES = frozenset({"local_job_failed", "coding_preview_failed", "native_product_preview_unavailable", "coding_preview_stop_unconfirmed",
     "coding_checks_unavailable", "coding_source_changed", "chat_action_failed", "chat_reply_timeout",
@@ -13,14 +18,17 @@ _CONNECTION_ERROR_TYPES = frozenset({"APIConnectionError", "APITimeoutError", "C
 
 def write_error(error: BaseException | None, *, code: str = "chat_action_failed") -> None:
     try:
-        from app.core.local_mode import is_local
+        is_local: Callable[[], bool] = import_module("app.core.local_mode").is_local
     except ImportError:
         return
     if not is_local():
         return
     try:
-        from app.config import data_root
-        from app.core.local_process import check_private, file_lock, open_private
+        data_root: Callable[[], Path] = import_module("app.config").data_root
+        process = import_module("app.core.local_process")
+        check_private: Callable[[TextIO], None] = process.check_private
+        file_lock: Callable[[TextIO], AbstractContextManager[object]] = process.file_lock
+        open_private: Callable[[Path, int], int] = process.open_private
         from desktop_runtime.cu_public_errors import PUBLIC_EXCEPTION_TYPES, public_failure_code
 
         frames, seen = [], set()

@@ -23,13 +23,13 @@ def public_copy_observation(rendered: str) -> tuple[list[str], str]:
 
 
 class _PublicText(HTMLParser):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.excluded = 0
         self.stack: list[tuple[str, bool]] = []
         self.parts: list[str] = []
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}:
             return
         attributes = dict(attrs)
@@ -38,17 +38,17 @@ class _PublicText(HTMLParser):
         self.stack.append((tag, excluded))
         self.excluded += excluded
 
-    def handle_startendtag(self, tag, attrs):
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         pass
 
-    def handle_endtag(self, tag):
+    def handle_endtag(self, tag: str) -> None:
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index][0] == tag:
                 self.excluded -= sum(excluded for _, excluded in self.stack[index:])
                 del self.stack[index:]
                 break
 
-    def handle_data(self, data):
+    def handle_data(self, data: str) -> None:
         if not self.excluded:
             self.parts.append(data)
 
