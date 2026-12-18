@@ -14,6 +14,10 @@ _CHANGE = re.compile(r"\b(?:change|changing|update|updating|set|setting|replace|
                      + _OWNER + _FIELD + r"(?:\s+field)?\s+(?:to|with|as|=)\s+" + _VALUE, re.IGNORECASE)
 _PIVOT = re.compile(r"^(?:please |let['’]s )?pivot\s+(?:" + _OWNER + _FIELD + r"\s+)?to\s+"
                     r"(?P<target>[^?!\n]{2,500}?)(?:,?\s+because\s+(?P<reason>[^?!\n]{1,500}))?\.?$", re.I)
+# Read the whole instruction before _clean removes trailing clauses.
+_PIVOT_HOLD = re.compile(r"[.;]\s+|\b(?:wait|hold off|pending|subject to|not yet|cancel|never mind|scratch that|"
+                         r"(?:do not|don['’]?t|never)\s+(?:save|apply|change|update|make|pivot|edit|record)|"
+                         r"without (?:saving|changing|updating))\b", re.I)
 _FOCUS = re.compile(r"\b(?:focus\s+on|(?:start|begin)\s+with)\s+" + _VALUE, re.IGNORECASE)
 _STATED = re.compile(r"(?:^|[.;,:!]\s+|\b(?:and|but)\s+)" + _OWNER + _FIELD + r"(?:\s+field)?\s+(?:is\s+now|is|are\s+now|are|(?:should|will|would)\s+be)\s+" + _VALUE, re.IGNORECASE)
 _FOR = re.compile(r"(?:^|[.;,:!]\s+|\b(?:actually|no|wait|sorry)[,:]?\s+)(?:it['’]?s|it\s+is|this\s+is|it\s+should\s+be)\s+(?:(?:really|actually|meant|now)\s+)?for\s+" + _VALUE, re.IGNORECASE)
@@ -69,6 +73,7 @@ def _usable(field: str, value: str) -> bool:
 def parse(text: str, fields: dict | None = None) -> dict[str, str] | None:
     """The fields this message says to change, or None. Anything unclear stays ordinary chat."""
     from app.chat.guard import hostile_input
+    from app.chat.idea_proposal import CONDITIONAL
     from app.chat.research_revision import parse as research_correction
     from app.intake.smart import _prefill
 
@@ -76,6 +81,8 @@ def parse(text: str, fields: dict | None = None) -> dict[str, str] | None:
     if not text or text.endswith("?") or hostile_input(text) or research_correction(text):
         return None
     if pivot := _PIVOT.fullmatch(text):
+        if CONDITIONAL.search(pivot["target"]) or _PIVOT_HOLD.search(text):
+            return None
         field = _field(pivot["field"] or "offer")
         value = _clean(pivot["target"])
         if (_ALSO_REQUESTS.search(text) or not _usable(field, value)
@@ -151,14 +158,12 @@ def apply(venture_id: str, text: str, actor_subject: str | None) -> dict | None:
     from app.idea import service
     from app.state import db
     from app.tenancy import current_or_none
-    from app.ventures.current_idea import revision_fields
+    from app.ventures.current_idea import current_session, revision_fields
     from app.workspaces.service import role_of
 
     with db()() as session:
         venture = session.get(Venture, venture_id)
-        row = venture and session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1))
+        row = current_session(venture, session)
         if not row or not row.current_revision_id:
             return None
         fields = revision_fields(session.get(IdeaRevision, row.current_revision_id))
@@ -169,6 +174,9 @@ def apply(venture_id: str, text: str, actor_subject: str | None) -> dict | None:
         if not role_allows(role_of(row.workspace_id, subject_person_id(actor_subject)), get_action("idea.answer").required_permission):
             return None  # Ordinary routing answers these, including anyone without permission to change the idea.
         if not patch:
+            if _PIVOT.fullmatch(text.strip()):
+                return {"kind": "text", "body_md": "Your idea is unchanged. When you’re ready, tell me exactly what to change.",
+                        "actions": [], "citations": []}
             if _USE_SUMMARY.fullmatch(text.strip()) and _usable("summary", fields.get("summary") or ""):
                 return {"kind": "text", "body_md": founder_copy("Your summary is saved:\n\n" + fields["summary"]
                     + "\n\nOpen Idea to review it, or tell me what should change."),

@@ -21,6 +21,8 @@ from app.chat.actions import get_action, question_reply
 from app.chat.confirm import ConfirmationCard
 from app.experiments import MAX_ACTION_LENGTH, ledger, normalize_action
 from app.state import db
+from app.db.models import Venture
+from app.ventures.current_idea import current_session
 
 _NOT_RUN = ledger.NOT_RUN
 _KIND_FIELD = {"narrower_wedge": "offer", "different_customer": "customer",
@@ -95,8 +97,7 @@ def _idea_gate(venture_id: str) -> dict | None:
     from app.idea.service import loads
     from app.ventures.current_idea import intake_pending
     with db()() as session:
-        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.state != "abandoned").order_by(IdeaSession.created_at.desc()).limit(1))
+        idea = current_session(session.get(Venture, venture_id), session)
         if not idea or not intake_pending(venture_id, session=session):
             return None
         confirmed = idea.state == "confirmed" and idea.current_revision_id == idea.confirmed_revision_id
@@ -510,11 +511,10 @@ def _saved_validation_tests(venture_id: str) -> list[dict]:
     """Proposed tests in the newest finished validation report for the current idea revision."""
     from sqlalchemy import select
 
-    from app.db.supymem_models import IdeaSession, ValidationRun
+    from app.db.supymem_models import ValidationRun
 
     with db()() as s:
-        idea = s.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.state != "abandoned").order_by(IdeaSession.created_at.desc()).limit(1))
+        idea = current_session(s.get(Venture, venture_id), s)
         if idea is None:
             return []
         runs = s.scalars(select(ValidationRun).where(ValidationRun.session_id == idea.id,
@@ -1355,7 +1355,7 @@ async def revise_run(venture_id: str, payload: dict, actor_subject: str | None) 
     """Start the founder-confirmed idea revision through the existing idea paths."""
     from sqlalchemy import select
 
-    from app.db.supymem_models import IdeaSession, ValidationRun
+    from app.db.supymem_models import ValidationRun
     from app.idea import service as idea_service
     from app.idea.validation import decide
 
@@ -1365,8 +1365,7 @@ async def revise_run(venture_id: str, payload: dict, actor_subject: str | None) 
     idea_link = {"label": "Review the revision", "href": f"/v/{venture_id}/idea", "style": "primary"}
     try:
         with db()() as s:
-            idea = s.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-                IdeaSession.state != "abandoned").order_by(IdeaSession.created_at.desc()).limit(1))
+            idea = current_session(s.get(Venture, venture_id), s)
             if idea is None:
                 return _reply("There is no saved idea to revise yet.", [idea_link])
             sid, case, state, rev = idea.id, idea.case, idea.state, idea.current_revision_id

@@ -1043,3 +1043,55 @@ def test_a_full_sentence_name_answer_reaches_the_venture(client):
     assert confirmed.status_code == 200, confirmed.text
     with db()() as session:
         assert session.get(Venture, confirmed.json()["venture_id"]).name == "Policy Harbor"
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_pivot_keeps_the_current_offer_and_requires_an_unconditional_request(client, confirmed):
+    import json
+    from datetime import timedelta
+
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+    from app.state import db
+    from core.clock import utcnow
+
+    venture = client.post("/ventures", json={"raw_idea": "Check invoices for agencies", "start": False}).json()
+    vid, wid, now = venture["id"], venture["workspace_id"], utcnow()
+    with db()() as session:
+        # A newer creation date does not make a stale draft the current brief.
+        for index, offer in enumerate(["Check invoices"] if confirmed else ["Check invoices", "Audit freight"]):
+            created = now - timedelta(days=3 - index)
+            sid, rid = f"session{index}", f"revision{index}"
+            session.add(IdeaSession(id=sid, workspace_id=wid, venture_id=vid, case="know",
+                state="confirmed" if confirmed else "reviewing", current_revision_id=rid,
+                confirmed_revision_id=rid if confirmed else None, confirmed_at=now if confirmed else None,
+                created_at=created, updated_at=now - timedelta(days=index)))
+            session.flush()
+            session.add(IdeaRevision(id=rid, session_id=sid, workspace_id=wid, venture_id=vid, rev=1,
+                source="agent", summary=offer, structured=json.dumps({"offer": offer, "customer": "design agencies",
+                "problem": "Overcharges", "pricing_hypothesis": "$99/month", "first_user_path": "referrals"}),
+                created_at=created))
+        session.commit()
+
+    def page():
+        return client.get(f"/ventures/{vid}/idea-page").json()
+
+    before = page()
+    assert next(item for item in before["history"] if item["current"])["id"] == "revision0"
+    if confirmed:
+        for directive in ("Pivot to a paid audit. Do not change my saved idea.",
+                          "Pivot to a paid audit only if ten customers agree.",
+                          "Pivot to a paid audit. Wait for my approval.",
+                          "Pivot to a paid audit because agencies declined, but don't save it."):
+            reply = _say(client, vid, directive)
+            assert "unchanged" in reply["body_md"] and not reply["actions"]
+            after = page()
+            assert after["history"] == before["history"] and after["market_plan"] == before["market_plan"]
+
+    receipt = _say(client, vid, "Pivot our audience to small law firms because agencies declined.")
+    assert "small law firms" in receipt["body_md"] and "Audit freight" not in receipt["body_md"]
+    after = page()
+    current = next(item for item in after["history"] if item["current"])
+    assert "small law firms" in current["summary"] and "Check invoices" in current["summary"]
+    assert "agencies declined" in current["reason"]
+    assert "Check invoices" in after["market_plan"]["next"]
+    assert "Check invoices" in _say(client, vid, "Show our current market plan")["body_md"]

@@ -19,6 +19,7 @@ from sqlalchemy import select
 from app.db.models import Job, Venture
 from app.db.supymem_models import ClarifierTurn, IdeaRevision, IdeaSession
 from app.state import db
+from app.ventures.current_idea import current_session
 from core.clock import utcnow
 from core.ids import new_id
 
@@ -46,9 +47,7 @@ def requested_saved_review(venture_id: str, text: str) -> bool:
         venture = session.get(Venture, venture_id)
         if not venture or not venture.workspace_id:
             return False
-        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1))
+        idea = current_session(venture, session)
         if not idea or not idea.current_revision_id:
             return False
         return True
@@ -66,6 +65,7 @@ _IDEA_OK = re.compile(r"(?:(?:yes|yeah|yep)[,\s]+)?(?:this|that|it|(?:this|that|
                       r"(?:the|my|our|this)\s+idea[.!]*", re.I)
 _IDEA_COMMAND = re.compile(r"\b(?:confirm|approve|accept)(?:\s+(?:(?:(?:my|the|this|our)\s+)?"
                           r"(?:idea|summary)|this|that|it|now|yet)\b|\s*(?:[.!;]|$))", re.I)
+CONDITIONAL = re.compile(r"\b(?:unless|if|when|once|after|before|until|assuming|provided|as\s+long\s+as)\b", re.I)
 # "Confirm my idea, and do not search" limits what follows the confirmation; it does not take it back.
 _LIMIT_AFTER = re.compile(r",?\s*(?:(?:and|but)\s+(?:please\s+)?(?:do\s+not|don['’]t|never)\b|without\b)[^.!;\n]*[.!;]?\s*$", re.I)
 
@@ -83,7 +83,7 @@ def clear_approval(text: str, *, question_showing: bool = False) -> bool:
         return True
     approved = False
     for sentence in re.split(r"(?<=[.!;\n])\s*", text):
-        conditional = re.search(r"\b(?:unless|if|when|once|after|before|until|assuming|provided|as\s+long\s+as)\b", sentence, re.I)
+        conditional = CONDITIONAL.search(sentence)
         limitation = _LIMIT_AFTER.search(sentence)
         if limitation and _IDEA_COMMAND.search(limitation.group()):
             return False
@@ -111,9 +111,7 @@ def typed_confirm(venture_id: str, actor_subject: str | None) -> dict[str, Any]:
 
     with db()() as session:
         venture = session.get(Venture, venture_id)
-        row = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1)) if venture else None
+        row = current_session(venture, session)
         saved = get_session(row.id) if row and row.current_revision_id else None
         working = row and any(loads(job.payload_json).get("session_id") == row.id
             and (job.kind == "idea.clarify_turn" or loads(job.payload_json).get("revision_id") == row.current_revision_id)
@@ -195,9 +193,7 @@ def review(venture_id: str) -> dict[str, Any]:
 
     with db()() as session:
         venture = session.get(Venture, venture_id)
-        row = session.scalar(select(IdeaSession).where(
-            IdeaSession.venture_id == venture_id, IdeaSession.workspace_id == venture.workspace_id,
-            IdeaSession.state != "abandoned").order_by(IdeaSession.created_at.desc()).limit(1)) if venture else None
+        row = current_session(venture, session)
         if row is None:
             return _reply("Tell me the customer, problem or offer you have in mind. I will help you fill in your idea.")
         saved = get_session(row.id)

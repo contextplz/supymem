@@ -945,13 +945,19 @@ def test_revise_starts_idea_revision_only_on_confirm(venture, monkeypatch):
     from app.db.supymem_models import IdeaSession
     from app.state import db
     from core.clock import utcnow
+    from datetime import timedelta
+    now = utcnow()
     with db()() as s:
         s.add(IdeaSession(id="ids_1", workspace_id=_ws, venture_id=vid, case="know", state="confirmed",
                           current_revision_id="rev_1", confirmed_revision_id="rev_1",
-                          created_at=utcnow(), updated_at=utcnow()))
+                          created_at=now - timedelta(days=3), updated_at=now))
+        s.add(IdeaSession(id="ids_2", workspace_id=_ws, venture_id=vid, case="know", state="confirmed",
+                          current_revision_id="rev_2", confirmed_revision_id="rev_2",
+                          created_at=now - timedelta(days=2), updated_at=now - timedelta(days=1)))
         s.commit()
     out = run(experiments.revise_run(vid, {"kind": "different_customer", "text": "Church youth groups"}, None))
     assert "Started an idea revision" in out["body_md"] and len(seen) == 2
+    assert seen[0]["revision_id"] == "rev_1"
     bad = run(experiments.revise_run(vid, {"kind": "nonsense", "text": "x"}, None))
     assert "Started" not in bad["body_md"]
 

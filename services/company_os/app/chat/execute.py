@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.ventures.current_idea import current_idea
+from app.ventures.current_idea import current_idea, current_session
 
 from app.chat.conversations import pending_key
 
@@ -1159,7 +1159,6 @@ def _idea_review_failure(venture_id: str) -> dict[str, Any] | None:
     from sqlalchemy import select
     from app.core.jobs import CLAIMABLE, LEASED
     from app.db.models import Job
-    from app.db.supymem_models import IdeaSession
     from app.idea.service import loads
     from core.clock import as_utc, utcnow
 
@@ -1167,9 +1166,7 @@ def _idea_review_failure(venture_id: str) -> dict[str, Any] | None:
         venture = session.get(Venture, venture_id)
         if not venture:
             return None
-        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1))
+        idea = current_session(venture, session)
         if not idea or idea.state == "confirmed":
             return None
         latest = next((job for job in session.scalars(select(Job).where(Job.venture_id == venture_id,
@@ -1205,7 +1202,6 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
     from sqlalchemy import select
     from app.db.models import Job, Venture
     from app.core.jobs import ACTIVE_JOB_STATUSES
-    from app.db.supymem_models import IdeaSession
     from app.idea.service import SAVED_IDEA_OPENING, get_session, loads
     from app.idea.agent import Understanding
     from app.idea.runner import _understanding_summary
@@ -1215,9 +1211,7 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
 
     with db()() as session:
         venture = session.get(Venture, venture_id)
-        row = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1)) if venture else None
+        row = current_session(venture, session)
         saved = get_session(row.id) if row else None
         queued = next((job for job in session.scalars(select(Job).where(Job.venture_id == venture_id,
             Job.workspace_id == row.workspace_id, Job.kind.in_(["idea.clarify_turn", "idea.validate"]),
@@ -1944,7 +1938,7 @@ def _confirm_idea_for_research(venture_id: str, actor_subject: str | None, *,
     reply when the idea cannot be confirmed yet, else None."""
     from sqlalchemy import select
 
-    from app.db.supymem_models import IdeaRevision, IdeaSession, ValidationRun
+    from app.db.supymem_models import IdeaRevision, ValidationRun
     from app.idea.service import _loads, _project_intent, confirm
     from app.idea.validation import METHODS, decide
 
@@ -1963,9 +1957,7 @@ def _confirm_idea_for_research(venture_id: str, actor_subject: str | None, *,
         return None
 
     with db()() as session:
-        idea = session.scalar(select(IdeaSession).where(
-            IdeaSession.venture_id == venture_id, IdeaSession.state != "abandoned",
-        ).order_by(IdeaSession.created_at.desc()).limit(1))
+        idea = current_session(session.get(Venture, venture_id), session)
         if idea is None:
             return _validation_first(venture_id)
         if idea.state == "confirmed":
