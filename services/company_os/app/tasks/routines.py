@@ -646,7 +646,8 @@ def report(payload):
         body = artifact.body_md if artifact and artifact.venture_id == child.venture_id else (
             " ".join(filter(None, (reason["reason"], reason.get("unblock_action")))) if reason else (
                 run.summary if run else "Your work did not start. Retry your routine in your private chat."))
-        body = f"Your routine: {child.title}\n\n{body}\n\nReview your saved work in Now."
+        if not is_review:
+            body = f"Your routine: {child.title}\n\n{body}"
         review = service.action(child, session=session)
         actions = [review]
         if child.state == "approval_required" and not is_local():

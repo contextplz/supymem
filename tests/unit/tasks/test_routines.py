@@ -1174,6 +1174,8 @@ def test_private_founder_review_changes_only_on_saved_evidence(local_routine_env
         message = session.scalars(select(ChatMessage)).one()
         assert message.conversation_id == case["conversation"]
         assert "Walk me through" in message.body_md
+        assert "Review your saved work in Now" not in message.body_md
+        assert "(Saved " not in message.body_md
         assert session.scalars(select(VentureDocument)).one().venture_id == case["venture"]
     fire_next()
     with env["factory"]() as session:
@@ -1368,6 +1370,9 @@ def test_review_preserves_complete_multi_case_answer(local_routine_env):
     draft = "\n".join(f"Case {i} " + "An illustrative example. " * 15 + "Outcome uncertain." for i in range(6))
     review = Review(source="draft", why="The draft suggests a simulation.", next_step="Run the examples.", draft=draft)
     assert render(review).endswith(draft)
+    review.source = "market_plan"
+    assert "market_plan" not in render(review)
+    assert "market plan" in render(review)
 
 
 def test_review_recovers_reported_criteria_only_from_the_same_idea(local_routine_env):
@@ -1443,7 +1448,7 @@ def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch, 
                 assert reviews
                 for row in reviews:
                     row.kind = "text"
-                    row.body_md += " Displayed in chat only."
+                    row.body_md = row.body_md.replace("\n\nBased on your pilot.", " (Saved pilot)") + " Displayed in chat only."
                 session.commit()
         assert "Hold the offer" in send("Simulation only. Two missed errors.")["body_md"]
         assert "Two missed errors" in str(calls[-1]["pilot"])
