@@ -580,3 +580,43 @@ test('market plan requests do not close a pressure-test question', async () => {
   for (const query of [plan.body_md, 'What’s our plan?', 'Why did we pivot?']) assert.ok(isMarketPlanRequest(query));
   for (const answer of ['My plan is to talk to buyers', 'Show our current market plan to buyers']) assert.ok(!isMarketPlanRequest(answer));
 });
+
+test('only the current controls for a proposal survive an edit or revision', async () => {
+  const {liveActions} = await import('./chatActionPolicy.ts');
+  const payload = {session_id: 'intake', revision_id: 'first'};
+  const approve = {label: 'Looks right', action: 'idea.proposal.approve', payload};
+  const edit = {label: 'Edit', action: 'idea.proposal.edit', payload};
+  const link = {label: 'View idea', href: '/v/example/idea/current'};
+  const proposal = {id: 'proposal', role: 'assistant', kind: 'idea_clarification_ready', actions: [approve, edit, link]};
+  const keep = {...approve, label: 'Keep original and start review', payload: {...payload, edit_turn_id: 'turn'}};
+  const editing = {...proposal, id: 'editing', actions: [keep]};
+  const unrelated = {...proposal, id: 'other', actions: [{...approve, payload: {...payload, session_id: 'separate'}}]};
+  const revised = {...proposal, id: 'revised', actions: [{...approve, payload: {...payload, revision_id: 'second'}}]};
+  const live = (message, ...later) => liveActions(message, [message, ...later], 0, false, message.actions);
+  assert.deepEqual(live(proposal, unrelated), proposal.actions);
+  assert.deepEqual(live(proposal, editing), [link]);
+  assert.deepEqual(live(editing, revised), []);
+  assert.deepEqual(live(revised), revised.actions);
+  assert.deepEqual(live(editing, {role: 'user', kind: 'market_plan_request'}, {role: 'assistant', kind: 'text', actions: [link]}), [keep]);
+  assert.deepEqual(live(editing, {role: 'assistant', kind: 'error'}), [keep]);
+  for (const kind of ['idea_clarification_pending', 'idea_clarification_ready', 'question', 'startup_review']) {
+    const result = {role: 'assistant', kind};
+    assert.deepEqual(live(proposal, result), [link], kind);
+    assert.deepEqual(live(editing, result), [], kind);
+  }
+  assert.deepEqual(live(editing, {role: 'assistant', kind: 'question', reply_to_message_id: 'another-request'}), [keep]);
+  const result = {role: 'assistant', kind: 'experiment_result'};
+  assert.deepEqual(live(editing, result), [keep], 'a separate website test cannot approve the proposal');
+  assert.deepEqual(live(editing, {...result, reply_to_message_id: 'other'}), [keep]);
+  assert.deepEqual(live(editing, {...result, reply_to_message_id: editing.id}), []);
+  const approved = {...result, approved_revision_id: 'first'};
+  assert.deepEqual(live(editing, approved), []);
+  assert.deepEqual(live(proposal, approved), [link]);
+  assert.deepEqual(live(revised, {...approved, reply_to_message_id: revised.id}), revised.actions);
+  const receipt = {action: 'idea.proposal.approve', message_id: editing.id, state: 'started'};
+  assert.deepEqual(live(editing, {...result, confirmed_action: receipt}), []);
+  assert.deepEqual(live(proposal, {...result, confirmed_action: receipt}), proposal.actions);
+  for (const partial of [{state: 'not_started'}, {state: 'starting'}, {action: 'experiment.start'}]) {
+    assert.deepEqual(live(editing, {...result, reply_to_message_id: editing.id, confirmed_action: {...receipt, ...partial}}), [keep]);
+  }
+});
