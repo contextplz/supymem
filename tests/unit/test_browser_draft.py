@@ -276,3 +276,44 @@ def test_private_chat_drafts_answers_from_approved_facts_without_submission(tmp_
 def test_other_requests_are_not_form_drafts(draft, text):
     from app.chat.form_draft import maybe_draft
     assert asyncio.run(maybe_draft("unrelated", text)) is None
+
+
+def test_chat_fills_only_the_requested_private_copy_without_editing_the_idea(tmp_path, monkeypatch):
+    from tests.unit.product.test_computer_use_jobs import _client
+
+    client = _client(tmp_path, monkeypatch)
+    from app.api import browser_draft
+    from app.db.supymem_models import IdeaRevision
+    from app.state import db
+
+    venture = client.post("/ventures", json={"raw_idea": "Review invoices", "start": False}).json()
+    path = f"/ventures/{venture['id']}/chat"
+    chat = client.post(path + "/conversations", json={"idempotency_key": "private-form"}).json()
+    opened = []
+
+    async def run(draft, body, workspace, vid):
+        assert workspace == venture["workspace_id"] and vid == venture["id"]
+        opened.append(body)
+        draft.status.state = "ready"
+        draft.status.message = "Filled 2 of 6 fields. Nothing was submitted."
+        draft.status.answers = [{"label": "Company name", "value": "MenuSnap"}]
+        draft.status.skipped = ["Funding"]
+        draft.prepared.set()
+
+    monkeypatch.setattr(browser_draft, "_run", run)
+    prompt = ("Fill the practice YC application privately. Use these fictional facts only. "
+              "Company name: MenuSnap. Founder: Alex Shah. Product: we turn uploaded café menus into accessible web pages. "
+              "Location: Bengaluru, India. Progress: prototype only, no customers or revenue. Website: https://menusnap.example. "
+              "Use the local practice form only. Leave missing information blank. Never submit it.")
+    payload = {"message": prompt, "conversation_id": chat["id"], "idempotency_key": "fill-once"}
+    with db()() as session:
+        before = session.query(IdeaRevision).count()
+    for _ in range(2):
+        response = client.post(path, json=payload)
+        assert response.status_code == 200, response.text
+        answer = response.json()["body_md"]
+        assert "Filled 2" in answer and "MenuSnap" in answer and "Funding" in answer
+    assert len(opened) == 1 and not opened[0].url
+    assert "Alex Shah" in opened[0].facts and "Review invoices" not in opened[0].facts
+    with db()() as session:
+        assert session.query(IdeaRevision).count() == before

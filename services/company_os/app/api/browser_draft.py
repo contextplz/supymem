@@ -53,6 +53,7 @@ class Run:
     status: Status = field(default_factory=Status)
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
+    prepared: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 _runs: dict[str, Run] = {}
@@ -291,6 +292,7 @@ async def _run(run: Run, body: Request, workspace: str, venture: str) -> None:
                 page.on("close", closed)
                 async with asyncio.timeout(120):
                     await _fill(page, run, body, workspace, venture)
+                run.prepared.set()
                 if not run.stop.is_set():
                     await asyncio.wait_for(run.stop.wait(), timeout=1800)
             finally:
@@ -341,7 +343,32 @@ async def start(venture_id: str, body: Request) -> Status:
         raise HTTPException(409, "Close your current browser draft before opening another one.")
     run = _runs[venture_id] = Run()
     run.task = asyncio.create_task(_run(run, body, workspace, venture_id))
+    run.task.add_done_callback(lambda _: run.prepared.set())
     return run.status
+
+
+async def practice_from_chat(venture_id: str, facts: str) -> str:
+    """Wait for the checked fields, leaving the private copy open for review."""
+    try:
+        status = await start(venture_id, Request(facts=facts))
+    except ValidationError:
+        return "Use 8 to 4,000 characters of public facts for the practice form."
+    except HTTPException as exc:
+        if exc.status_code in {409, 422}:
+            return str(exc.detail)
+        raise
+    run = _runs[venture_id]
+    try:
+        await run.prepared.wait()
+    except asyncio.CancelledError:
+        await stop(venture_id, status.id)
+        raise
+    lines = [status.message]
+    if status.state == "ready":
+        lines.extend(f"{item['label']} · {item['value']}" for item in status.answers)
+        if status.skipped:
+            lines.append("Left blank · " + ", ".join(status.skipped))
+    return "\n\n".join(lines)
 
 
 @router.post("/{draft_id}/stop")

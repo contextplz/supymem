@@ -12,6 +12,40 @@ _PRACTICE = ["What does your company do?", "Who is your customer?", "What proble
              "How far along are you?", "How much revenue do you have?"]
 
 
+_FILL_PRACTICE = re.compile(
+    r"^(?:(?:can|could|would) you )?(?:please )?fill(?: out| in)? (?:the |a |my |our )?"
+    r"(?:local )?(?:(?:yc|y combinator|founder) practice|practice(?: (?:yc|y combinator|founder))?) "
+    r"(?:application(?: form)?|form)\b", re.I)
+
+
+async def practice_request(request, venture_id, text):
+    match = _FILL_PRACTICE.match(text.strip())
+    if not match:
+        return None
+    from llm_gateway.sole import workspace_llm_context
+    from app.api import browser_draft
+    from app.chat.conversations import resolve
+    from app.chat.store import append_message
+    from app.core.providers_local import _local_api
+
+    _local_api(request)
+    chat = resolve(venture_id)
+    if chat.visibility != "private" or not chat.workspace_id:
+        return append_message(venture_id, role="assistant", body_md="Use a private chat to fill the practice form.")
+    append_message(venture_id, role="user", body_md=text, conversation_id=chat.id)
+    rest = text.strip()[match.end():]
+    details = re.search(r"\bfacts?(?: only)?[.:]|(?=\bcompany(?: name)?:)", rest, re.I)
+    facts = rest[details.end():].strip() if details else ""
+    if re.search(r"\b(?:do not|don['’]t|never|without) (?:use|open|launch|start|fill) (?:a |the )?(?:browser|chrome|form)\b|\bchat only\b", rest, re.I):
+        body = "I left Chrome closed. Ask me to draft application answers here in chat."
+    elif not facts and (details or rest.strip(" .?!")):
+        body = "Which company details should I use? Try “Fill the practice application. Facts: …”"
+    else:
+        with workspace_llm_context(chat.workspace_id):
+            body = await browser_draft.practice_from_chat(venture_id, facts or _confirmed_facts(chat))
+    return append_message(venture_id, role="assistant", body_md=body, conversation_id=chat.id)
+
+
 def _confirmed_facts(chat):
     from app.db.models import Venture
     from app.db.supymem_models import IdeaSession

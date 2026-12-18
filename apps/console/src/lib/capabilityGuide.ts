@@ -173,7 +173,7 @@ const LOCAL_GUIDE_CAPABILITIES: readonly GuideCapability[] = [
   { id: "application", title: "Draft YC application answers", topic: "Work & memory", stages: allStages,
     description: "Use your confirmed idea for practice questions. For your own application, add the questions below the request, one per line.",
     result: "Charlie flags missing answers for your input. Nothing is submitted. Review the facts before using a draft.",
-    note: "For a visual preview, choose Fill a form in the sidebar. Your vision model sees your facts, labels and a screenshot of the blank draft. Charlie fills an offline copy in Chrome.",
+    note: "Ask “Fill the practice YC application” or choose Fill a form. Charlie fills an offline copy in Chrome. Your vision model receives your facts, labels and a screenshot of the blank draft.",
     prompt: "Draft YC application answers.", privateChat: true, destination: "overview", action: "Open chat" },
   { id: "pilot", title: "Decide what to do with a pilot result", topic: "Research", stages: allStages,
     description: "Run a founder review in a private chat. Choose Add pilot result, then give Charlie the numbers, your target and what changed.",
