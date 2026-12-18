@@ -207,6 +207,13 @@ def review(venture_id: str) -> dict[str, Any]:
     latest = (saved.get("turns") or [])[-1:]
     turn = latest[0] if latest else None
     if question_open(turn, saved["state"]):
+        if (saved["state"] == "reviewing" and turn["text"] == EDIT_QUESTION
+                and turn.get("revision_id") and turn["revision_id"] == revision.get("id")):
+            previous = saved["turns"][-2] if len(saved["turns"]) > 1 else None
+            if previous and previous["kind"] == "proposal" and previous.get("revision_id") == revision["id"]:
+                lines.append(founder_copy(previous["text"]))
+            lines.append("Type a correction, or keep this proposal and start the review. Nothing has started yet.")
+            return _edit_reply(saved["id"], revision["id"], turn["id"], "\n\n".join(lines))
         if (turn.get("options") or {}).get("phase") == "gstack":
             from app.gstack.office_hours import question_reply
             body, actions = question_reply(turn["id"])
@@ -325,6 +332,26 @@ def current_edit_action(venture_id: str, waiting: tuple[str, str] | None, questi
                 row, rid, turn = _locked(session, venture_id, payload)
                 if _editing(row, rid, turn) and turn.id == waiting[1]:
                     return action
+    return None
+
+
+def restore_edit(venture_id: str, waiting: tuple[str, str] | None, question_id: str | None):
+    """A legacy question proves this chat saw the edit, never that the founder approved it."""
+    from app.chat.store import list_messages
+
+    if not waiting or (question_id and question_id != waiting[1]):
+        return None
+    shown = next((m for m in reversed(list_messages(venture_id)) if m["role"] == "assistant"
+                  and m["kind"] == "idea_clarification_ready"), None)
+    if not any(a.get("action") == "chat.reply" and (a.get("payload") or {}).get("question_id") == waiting[1]
+               for a in (shown or {}).get("actions") or []):
+        return None
+    preview = review(venture_id)
+    for action in preview["actions"]:
+        payload = action.get("payload") or {}
+        if (action.get("action") == "idea.proposal.approve"
+                and (payload.get("session_id"), payload.get("edit_turn_id")) == waiting):
+            return preview
     return None
 
 

@@ -1993,6 +1993,38 @@ def test_typed_keep_original_does_not_approve_stale_or_unseen_edits(client, seen
     assert not _gstack_jobs(vid)
 
 
+def test_legacy_edit_question_recovers_current_offer_for_explicit_approval(client, seen):
+    from app.db.models import ChatMessage
+    from app.state import db
+
+    vid, base = proposed(client)
+    payload = {"session_id": base.rsplit("/", 1)[1], "revision_id": _revision(client, base)}
+    endpoint = f"/ventures/{vid}/chat"
+    edit = request(client, "POST", endpoint + "/confirm", json={"action": "idea.proposal.edit", "payload": payload}).json()
+    keep, = edit["actions"]
+    turn = keep["payload"]["edit_turn_id"]
+    # Older releases reopened an edit as a generic question, losing the review button.
+    with db()() as session:
+        row = session.get(ChatMessage, edit["id"])
+        row.actions_json = json.dumps([{"action": "chat.reply", "label": "Skip the questions",
+                                       "payload": {"question_id": turn}}])
+        session.commit()
+    text = "Keep original and start review."
+    stale = request(client, "POST", endpoint, json={"message": text, "question_id": "older"}).json()
+    assert stale["kind"] == "needs_you"
+    recovered = request(client, "POST", endpoint, json={"message": text}).json()
+    assert recovered["actions"] == [keep]
+    assert IDEA["customer"] in recovered["body_md"]
+    assert _revision(client, base) == payload["revision_id"]
+    reopened = request(client, "POST", endpoint + "/confirm", json={"action": "idea.review"}).json()
+    assert reopened["actions"] == [keep]
+    assert not _gstack_jobs(vid)
+    approved = request(client, "POST", endpoint + "/confirm", json={
+        "action": keep["action"], "payload": keep["payload"]}).json()
+    assert approved["approved_revision_id"] == payload["revision_id"]
+    assert len(_gstack_jobs(vid)) == 1
+
+
 def test_keep_original_requires_the_whole_instruction():
     from app.chat.idea_proposal import KEEP_ORIGINAL
 
