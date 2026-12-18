@@ -1442,6 +1442,7 @@ def _scan_result(spec, buckets, actual_micro, failed):
 
 
 async def _scan(spec, provider):
+    from app.credits.errors import CreditError
     from app.gtm import enrich, journey
     from app.research.deep import _NO_SCRAPE_HOSTS
     from app.research import local_providers
@@ -1462,15 +1463,20 @@ async def _scan(spec, provider):
     source_failures = {}
     search_issue = None
     local = is_local()
+    widening = local and spec["scan"] in {"demand", "competitors"} and bool(spec.get("broader_queries"))
+    stop_calls = False
+
+    def provider_blocked(exc):
+        return getattr(getattr(exc, "response", None), "status_code", getattr(exc, "status_code", None)) in {401, 402, 403, 429}
 
     async def fetch(callback, price, action, *, summary="", source_url=None):
-        nonlocal actual_micro, succeeded, failed, search_issue
+        nonlocal actual_micro, succeeded, failed, search_issue, stop_calls
         try:
             with activity.track(spec, action=action, tool=provider.name, evidence_level="desk_research", evidence_summary=summary, source_url=source_url) as receipt:
                 try:
                     response = await callback()
                 except EXPECTED_PAGE_READ_ERRORS as exc:
-                    if not local or action != "fetch":
+                    if not local or action != "fetch" or (price and provider_blocked(exc)):
                         raise
                     response, reason = None, enrich.source_failure_reason(exc)
                 else:
@@ -1486,7 +1492,13 @@ async def _scan(spec, provider):
                 if action == "fetch" and not receipt["evidence_summary"]:
                     receipt["outcome"] = "empty"
         except Exception as exc:
-            if local and action == "search" and isinstance(exc, local_providers.SearchEngineLimited):
+            if local and isinstance(exc, CreditError):
+                stop_calls = True
+                search_issue = "Your spending limit or billing status stopped this scan. Check your model and spending settings."
+            elif local and (action == "search" or price) and provider_blocked(exc):
+                stop_calls = True
+                search_issue = "Your provider declined further requests. Check its limits and your connection before retrying."
+            elif local and action == "search" and isinstance(exc, local_providers.SearchEngineLimited):
                 search_issue = (local_providers.SEARCH_BUDGET_EXHAUSTED
                                 if isinstance(exc, local_providers.SearchBudgetExhausted) else local_providers.SEARCH_LIMITED)
             else:
@@ -1510,9 +1522,17 @@ async def _scan(spec, provider):
             context["problem"] = icp["problem"]
         prior = plan.fallback({"problem": icp["problem"], "customer": icp["who"]})
 
+        pending, searched, visited = [], set(), set()
+
         async def gather(queries, recency, page_limit, read_context):
             batches, hits, pages = [], [], 0
             for query in queries:
+                if search_issue:
+                    break
+                key = " ".join(query.casefold().split())
+                if widening and key in searched:
+                    continue
+                searched.add(key)
                 batch = await fetch(lambda: provider.search(query, **({"tbs": recency} if recency else {})), spec["search_micro"], "search", summary=query)
                 batches.append(batch or [])
             # Share the page budget across queries before reading lower-ranked results.
@@ -1524,12 +1544,27 @@ async def _scan(spec, provider):
                     if url and url not in seen:
                         seen.add(url)
                         hits.append({**hit, "url": url})
+            # First-pass search hits can outnumber the approved page reads.
+            # Use leftover candidates if wider queries fail or repeat the same URLs.
+            if widening:
+                hits.extend(pending)
+                pending.clear()
+                first, rest, ranked = [], [], visited.copy()
+                for hit in hits:
+                    host = urlsplit(hit["url"]).hostname
+                    (rest if host in ranked else first).append(hit)
+                    ranked.add(host)
+                hits = first + rest
             for hit in hits:
+                if stop_calls:
+                    break
                 text, metadata = str(hit.get("content") or hit.get("snippet") or ""), hit.get("metadata") or {}
                 host = urlsplit(hit["url"]).hostname or ""
                 blocked_reader = is_local() and provider.name == "duckduckgo" and any(
                     host == blocked or host.endswith("." + blocked) for blocked in _NO_SCRAPE_HOSTS)
+                deferred = widening and pages >= page_limit and not blocked_reader
                 if pages < page_limit and not blocked_reader:
+                    visited.add(host)
                     scraped = await fetch(lambda: provider.scrape(hit["url"]), spec["scrape_micro"], "fetch", source_url=hit["url"])
                     pages += 1
                     if local and scraped is None:
@@ -1552,9 +1587,14 @@ async def _scan(spec, provider):
                 source = await asyncio.to_thread(extractor, icp, hit, text, metadata, utcnow(), read_context)
                 if source:
                     sources.append(source)
+                elif deferred and host not in visited:
+                    pending.append(hit)
 
         await gather(params["queries"][:MAX_SEARCHES], params["recency"], min(spec["pages"], MAX_PAGES), context)
-        broadened = bool(spec.get("broader_queries") and succeeded) and len(sources) < WEAK_EVIDENCE
+        # A transient built-in search failure can still leave independent free
+        # queries available. Never repeat paid searches or override a limit.
+        can_search = not search_issue and (succeeded or (widening and provider.name == "duckduckgo"))
+        broadened = bool(spec.get("broader_queries") and can_search) and len(sources) < WEAK_EVIDENCE
         if broadened:
             today = utcnow()
             await gather(spec["broader_queries"], "qdr:y", BROADER_PAGES, {**context,
@@ -1562,16 +1602,21 @@ async def _scan(spec, provider):
         buckets.append({"key": variant["key"], "label": variant["label"], "params": params,
                         "sources": sources, "alternatives": alternatives, "retrieved_sources": len(seen), "broadened": broadened,
                         **({"inspected_sources": inspected} if is_local() else {})})
-    if not succeeded or (source_failures and not any(bucket["inspected_sources"] for bucket in buckets)):
+    evidence = any(bucket.get("inspected_sources") or bucket["sources"] for bucket in buckets)
+    if not succeeded or ((source_failures or search_issue) and not evidence):
         result = {"error": ("You could not retrieve any sources. In Settings > Keys and connections > Your search and reader, choose Built-in or check your selected provider settings, then retry your scan."
                             if is_local() else "Your experiment could not retrieve any sources. You can retry."),
                   "actual_micro": actual_micro, "failed_sources": failed}
-        if search_issue and not succeeded:
+        if search_issue:
             result["error"] = search_issue
         if is_local() and not _local_enabled("research"):
             result["error"] = _local_blocked_message("research")
     else:
         result = await asyncio.to_thread(_scan_result, spec, buckets, actual_micro, failed)
+        if local and failed and spec["scan"] in {"demand", "competitors"}:
+            result["insight"] += f"\nThis is a partial result. {failed} request{'s' if failed != 1 else ''} failed."
+        if search_issue:
+            result["insight"] += "\n" + search_issue
     if spec["scan"] == "search_demand":
         from app.connections.traffic import add_search_demand
         result = await asyncio.to_thread(add_search_demand, spec, result)

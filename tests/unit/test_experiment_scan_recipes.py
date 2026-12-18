@@ -812,3 +812,110 @@ def test_requested_competitor_scope_survives_queue_and_rejects_non_products(rese
     assert queries and all(topic in q and "private" not in q for q in queries)
     assert [item["url"] for item in result["by_variant"][0]["alternatives"]] == ["https://vendor.example/product"]
     assert result["complaints"] == 0
+
+
+@pytest.mark.parametrize("scan", ["competitors", "demand"])
+def test_scan_uses_remaining_pages_without_repeating_failed_reads(research_snapshot, monkeypatch, scan):
+    from app.experiments import autonomous
+
+    monkeypatch.setattr(autonomous, "is_local", lambda: True)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    calls, reads = [], []
+    rows = [{"url": f"https://site{i}.example/info", "title": f"Site {i}"} for i in range(12)]
+
+    async def search(query, **kwargs):
+        calls.append(query)
+        if query == "new query":
+            raise TimeoutError()
+        return rows
+
+    async def scrape(url):
+        reads.append(url)
+        if url in {row["url"] for row in rows[:6]}:
+            raise TimeoutError()
+        return "Readable account of a problem"
+
+    def complaint(icp, hit, text, metadata, now, context):
+        return {**hit, "quote": text} if text.startswith("Readable") else None
+
+    monkeypatch.setattr(autonomous, "_complaint", complaint)
+    provider = SimpleNamespace(name="openai", search_micro=10, scrape_micro=1, search=search, scrape=scrape)
+    spec = next(s for s in autonomous.select_runnable(research_snapshot, provider) if s["scan"] == scan)
+    spec.update(queries=["first"], variants=[], broader_queries=["new query", "first"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["first", "new query"]
+    assert reads == [item["url"] for item in rows[:9]]
+    assert result["complaints"] == 3 and result["measured"]["retrieved_sources"] == 12
+    assert result["failed_sources"] == 7 and len(result["source_failures"]) == 6
+    assert "partial result" in result["insight"] and result["actual_micro"] <= spec["ceiling_micro"]
+
+
+def test_scan_handles_search_failure_without_overriding_limits(research_snapshot, monkeypatch):
+    from app.experiments import autonomous
+    from app.research import local_providers
+
+    monkeypatch.setattr(autonomous, "is_local", lambda: True)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    calls = []
+    blocked = False
+
+    async def search(query, **kwargs):
+        calls.append(query)
+        if blocked and query == "blocked":
+            raise local_providers.SearchBudgetExhausted("private details")
+        if not blocked and query == "first":
+            raise TimeoutError()
+        return [{"url": "https://source.example/info", "title": "A user account"}]
+
+    async def scrape(url):
+        return "I need help reconciling this invoice."
+
+    monkeypatch.setattr(autonomous, "_complaint", lambda icp, hit, text, *rest: {**hit, "quote": text})
+    provider = SimpleNamespace(name="duckduckgo", search_micro=0, scrape_micro=0, search=search, scrape=scrape)
+    spec = next(s for s in autonomous.select_runnable(research_snapshot, provider) if s["scan"] == "demand")
+    spec.update(queries=["first"], variants=[], broader_queries=["other"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["first", "other"] and result["complaints"] == 1
+    calls.clear()
+    blocked = True
+    spec.update(queries=["first", "blocked", "not allowed"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["first", "blocked"] and result["complaints"] == 1
+    assert local_providers.SEARCH_BUDGET_EXHAUSTED in result["insight"] and "private details" not in str(result)
+    calls.clear()
+    spec.update(queries=["blocked", "not allowed"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["blocked"] and result["error"] == local_providers.SEARCH_BUDGET_EXHAUSTED
+
+
+@pytest.mark.parametrize("blocker", ["quota", "billing"])
+def test_partial_paid_scan_keeps_evidence_and_stops_at_provider_block(research_snapshot, monkeypatch, blocker):
+    import httpx
+    from app.experiments import autonomous
+
+    monkeypatch.setattr(autonomous, "is_local", lambda: True)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    calls = []
+    async def search(query, **kwargs):
+        calls.append(query)
+        return [{"url": "https://a.example/first"}, {"url": "https://a.example/second"},
+                {"url": "https://b.example/different"}]
+
+    async def scrape(url):
+        calls.append(url)
+        if len(calls) == 2:
+            return "A qualifying account of a problem"
+        if blocker == "billing":
+            raise autonomous.CreditsUnavailable("private details")
+        request = httpx.Request("GET", "https://reader.example")
+        raise httpx.HTTPStatusError("private details", request=request, response=httpx.Response(429, request=request))
+
+    monkeypatch.setattr(autonomous, "_complaint", lambda icp, hit, text, *rest: {**hit, "title": "Account", "quote": text} if text else None)
+    provider = SimpleNamespace(name="firecrawl", search_micro=10, scrape_micro=1, search=search, scrape=scrape)
+    spec = next(s for s in autonomous.select_runnable(research_snapshot, provider) if s["scan"] == "demand")
+    spec.update(queries=["first"], variants=[], broader_queries=["never"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["first", "https://a.example/first", "https://b.example/different"]
+    assert result["complaints"] == 1 and result["actual_micro"] == 11
+    assert "partial result" in result["insight"] and "private details" not in str(result)
+    assert ("spending limit" if blocker == "billing" else "provider") in result["insight"]
