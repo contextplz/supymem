@@ -1097,6 +1097,24 @@ cp "$TOOLS/pkg-config.saved" "$TOOLS/pkg-config"
     assert (root / "trace").read_text().count("download node") == before
 
 
+@pytest.mark.parametrize("cached", [True, False])
+def test_mac_desktop_needs_standalone_node_for_isolated_product_checks(tmp_path, cached):
+    root, tools, environment = start_checkout(tmp_path, "warehouse.example", platform="Darwin", node_version="25.3.0")
+    write_startup_tool(tools / "otool", """
+if [[ "$2" == "$HOME/"* ]]; then echo '    /usr/lib/libSystem.B.dylib'
+else echo '    @rpath/libnode.141.dylib'; fi""")
+    if cached:
+        write_startup_tool(root / "home/.local/share/node-v22.23.4-darwin-arm64/bin/node", "echo v22.23.4")
+    write_startup_tool(root / "scripts/run_local.sh", 'node --version')
+    result = subprocess.run(["/bin/bash", str(root / "start")], env=environment, input="n\n",
+                            capture_output=True, text=True)
+    if cached:
+        assert result.returncode == 0 and "v22.23.4" in result.stdout
+    else:
+        assert result.returncode != 0 and "standalone Node" in result.stdout
+        assert "Nothing was installed." in result.stdout
+
+
 @pytest.mark.parametrize("domain", ["inventory.example", "cycling.example"])
 @pytest.mark.parametrize("mode", ["--build", "--web", None])
 @pytest.mark.parametrize("cached", [False, True])
