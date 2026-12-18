@@ -102,7 +102,7 @@ def recommendation(venture_id: str, state: dict) -> dict | None:
         if exc.status_code not in {409, 503}:
             raise
         return {"id": "build:connect:" + signal, "title": "Connect your coding tool",
-                "why": exc.detail["message"], "action": None, "payload": {}, "href": "/settings/local#coding-tools"}
+                "why": exc.detail["message"], "action": "", "payload": {}, "href": "/settings/local#coding-tools"}
     text = (f"Implement this requested fix with {tool}.\n\n{bug['text']}" if bug else
             f"Build my landing page with {tool} from my saved idea." if label == "Build your landing page" else
             f"Build a first working version of my app with {tool} from my saved idea.")

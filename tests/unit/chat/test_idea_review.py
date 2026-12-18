@@ -538,6 +538,8 @@ def test_typed_confirmation_is_done_or_explains_when_to_retry(confirmation_saved
 
     monkeypatch.setattr(router.general, "handle", forbidden)
     monkeypatch.setattr(router, "_dispatch_intent", forbidden)
+    monkeypatch.setattr("app.chat.next_moves._choose_move", lambda *_: pytest.fail(
+        "Saving the idea must not ask a model to rank recommendations"))
     if working == "race":
         original_confirm = service.confirm
 
@@ -572,8 +574,11 @@ def test_typed_confirmation_is_done_or_explains_when_to_retry(confirmation_saved
                 fields = json.loads(session.get(IdeaRevision, saved.confirmed_revision_id).structured)
                 assert fields["customer"] == audience and fields["problem"] == problem
                 if is_local():
-                    assert reply["kind"] == "navigation"
-                    assert any(action.get("action") == "whats_next" for action in reply["actions"])
+                    assert reply["kind"] == "next_moves"
+                    assert "Ask me what to do next" not in reply["body_md"]
+                    primary = reply["actions"][0]
+                    assert primary["style"] == "primary" and primary["label"] in reply["body_md"]
+                    assert primary["href"] == "/settings/local#coding-tools"
                 else:
                     assert reply["actions"]
 

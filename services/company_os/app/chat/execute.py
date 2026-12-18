@@ -1391,9 +1391,11 @@ def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str |
             return {"kind": "text", "body_md": "Your idea is saved. I am preparing the test you requested.",
                 "actions": [], "citations": [], "experiment_request": request}
     if is_local() and questions_skipped:
-        # Confirmation is already saved. Show the recommendation in this turn.
+        # Saving the idea can show a next step without requesting another model call.
+        from app.chat.next_moves import compose
+
         try:
-            move = _whats_next(venture_id)
+            move = compose(venture_id)
             return {**move, "body_md": "Your idea is saved.\n\n" + move["body_md"]}
         except Exception as exc:
             log_founder_exception(exc, venture_id, "idea.next_step")
