@@ -546,3 +546,22 @@ test("queued alternative confirmation returns promptly and polling shows its sav
   assert.equal(messages.some((row: any) => /couldn't reach/i.test(row.body_md)), false);
   assert.equal(page.requests.filter(request => request.path.endsWith("/chat/confirm")).length, 1);
 });
+
+test("opening a routine loads a private chat not yet listed and rejects stale or shared selections", async () => {
+  const {page, view} = await loadedConversations();
+  await view.reloadConversations(false, undefined, "chat_new");
+  assert.ok(page.calls.at(-1)!.path.endsWith("?current=chat_new"));
+  assert.equal(page.render("ven_one").conversationId, "chat_new");
+  assert.equal(page.storage.get(conversationSelectionKey("usr_one", "ven_one")), "chat_new");
+  for (const id of ["chat_legacy", "missing"]) {
+    await view.reloadConversations(false, undefined, id);
+    assert.equal(page.render("ven_one").conversationId, "chat_new");
+  }
+  const pending = deferred<any>();
+  page.setApi(async () => pending.promise);
+  const read = view.reloadConversations(false, undefined, "chat_private");
+  page.retire();
+  pending.resolve({ok: true, status: 200, data: catalog()});
+  await read;
+  assert.equal(page.storage.get(conversationSelectionKey("usr_one", "ven_one")), "chat_new");
+});

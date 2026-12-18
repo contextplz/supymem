@@ -9,8 +9,8 @@ test('current onboarding conversation appears immediately in both chat surfaces 
     compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022},
   }).outputText;
   for (const [ventureId, text] of [['ven_industrial', 'What do manufacturing teams use today?'], ['ven_family', 'What do parents use to plan dinners?']]) {
-    const published = [], listeners = new Map(), selected = [], chat = {conversationsAvailable: true, conversationId: 'current',
-      conversationItems: [], archivedConversationItems: [], messages: [], reloadConversations() {}, selectConversation: id => selected.push(id)};
+    const published = [], listeners = new Map(), selected = [], loads = [], chat = {conversationsAvailable: true, conversationId: 'current',
+      conversationItems: [], archivedConversationItems: [], messages: [], reloadConversations(...args) { loads.push(args); }, selectConversation: id => selected.push(id)};
     const exports = {};
     vm.runInNewContext(source, {exports, require: () => ({useEffect: effect => effect(), useRef: current => ({current}), isLocalConsole: () => false}),
       window: {dispatchEvent: event => published.push(event), addEventListener: (type, callback) => listeners.set(type, callback), removeEventListener() {}},
@@ -24,6 +24,11 @@ test('current onboarding conversation appears immediately in both chat surfaces 
     assert.equal(render().items[0].id, 'current');
     assert.equal(render().items[0].text, text);
     listeners.get('supymem:chat-jump')({detail: {id: 'current'}});
+    assert.deepEqual(selected, ['current']);
+    loads.length = 0;
+    listeners.get('supymem:chat-jump')({detail: {ventureId: 'other', id: 'wrong'}});
+    listeners.get('supymem:chat-jump')({detail: {ventureId, id: 'routine'}});
+    assert.deepEqual(loads, [[false, undefined, 'routine']]);
     assert.deepEqual(selected, ['current']);
     chat.conversationItems = [{id: 'current', title: 'Saved title'}];
     assert.equal(render().items.length, 1);

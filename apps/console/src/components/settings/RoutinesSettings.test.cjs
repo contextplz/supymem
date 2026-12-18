@@ -7,7 +7,9 @@ const jsx = (type, props) => typeof type === 'function' ? type(props) : { type, 
 const nodes = tree => Array.isArray(tree) ? tree.flatMap(nodes) : !tree || typeof tree !== 'object' ? [] : [tree, ...nodes(tree.props?.children)];
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function harness(domain) {
+function harness(domain, local = false) {
+  const events = [];
+  let off = [], configOK = true;
   const slots = [], effects = [], calls = [], exports = {}, listeners = new Map();
   let cursor = 0, subject = `founder_${domain}`, epoch = 1, flag = true, succeed = true, pending = null;
   const props = { ventureId: `venture_${domain}`, workspaceId: `workspace_${domain}` };
@@ -24,24 +26,32 @@ function harness(domain) {
   };
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/RoutinesSettings.tsx`, 'utf8'), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
-  } }).outputText, { exports, window: { addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: name => listeners.delete(name) },
+  } }).outputText, { exports, CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail; } },
+    window: { dispatchEvent: event => events.push(event), addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: name => listeners.delete(name) },
     FormData: class { constructor(values) { this.values = values; } get(name) { return this.values[name]; } },
     require: name => name === 'react' ? react : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
       : name.endsWith('/ErrorNotice') ? { ErrorNotice: ({ error }) => error ? { type: 'p', props: { role: 'alert', children: error } } : null } : {
-      verifiedSessionSubject: () => subject, verifiedSessionEpoch: () => epoch,
+      useLocalMode: () => local, verifiedSessionSubject: () => subject, verifiedSessionEpoch: () => epoch,
       api: async (url, options) => {
         calls.push({ url, options });
-        if (url === '/api/ui-config') return { ok: true, data: flag ? { routines_v1: true } : {} };
+        if (url === '/api/local/capabilities') return {ok: configOK, data: {capabilities:
+          ['routines', 'content', 'background_work'].map(name => ({name, state: off.includes(name) ? 'off' : 'ready'}))}};
+        if (url === '/api/ui-config') return { ok: configOK, data: flag ? { routines_v1: true } : {} };
         if (!options) return { ok: succeed, data: { items: saved ? [saved] : [] } };
         if (pending) return new Promise(resolve => { pending.resolve = resolve; });
         if (!succeed) return { ok: false };
         if (options.method === 'DELETE') saved = null;
+        else if (url.endsWith('/resume')) saved = {...saved, state: 'submitted', next_fire_at: '2026-12-31T09:00:00Z'};
+        else if (options.method === 'POST' && url.endsWith('/routines')) saved = {
+          ...JSON.parse(options.body), title: 'Private founder review', id: 'review1', conversation_id: 'chat1',
+          quiet_hours: {start:'22:00', end:'08:00'}, state: 'submitted', next_fire_at: '2026-12-31T09:00:00Z'};
         else saved = { ...saved, ...(options.method === 'POST' ? { state: 'paused', next_fire_at: null } : JSON.parse(options.body)) };
         return { ok: true, data: saved };
       },
     } });
   const render = () => { cursor = 0; const tree = exports.RoutinesSettings(props); while (effects.length) effects.shift()(); return tree; };
-  return { render, calls, props, listeners,
+  return { render, calls, props, listeners, events,
+    off(...names) { off = names; }, breakConfig() {configOK = false;}, clear() { saved = null; }, saved(values) { saved = {...saved, ...values}; },
     setFlag(value) { flag = value; }, setSuccess(value) { succeed = value; },
     defer() { pending = {}; return pending; },
     switchFounder() { subject = `other_${domain}`; epoch++; },
@@ -49,7 +59,8 @@ function harness(domain) {
 }
 
 test('routine guidance explains how to get a fresh private review after a pilot', async () => {
-  const app = harness('home_cooks');
+  const app = harness('home_cooks', true);
+  app.saved({ title: 'Private founder review' });
   app.render(); await tick();
   assert.ok(nodes(app.render()).some(node => node.type === 'p' && /Add pilot result.*new private review/.test(node.props.children)));
 });
@@ -119,4 +130,55 @@ test('a retained routine handler cannot write after an account switch before rer
     assert.equal(env.calls.length, before);
     assert.equal(env.render(), null);
   }
+});
+
+const find = (h, label) => nodes(h.render()).find(n => n.props['aria-label'] === label || n.props.children === label);
+test('a private daily review requires a deliberate schedule, shows costs and opens the saved thread', async () => {
+  const h = harness('ledger', true);
+  h.clear(); h.render(); await tick();
+  const form = find(h, 'Schedule daily founder review');
+  assert.ok(form);
+  assert.ok(nodes(form).some(n => n.type === 'p' && /model.*budget/i.test(n.props.children)));
+  assert.ok(nodes(form).some(n => n.props.name === 'time' && n.props.required));
+  assert.equal(h.calls.filter(c => c.options).length, 0);
+  const submit = () => form.props.onSubmit({ preventDefault() {}, currentTarget: {time: '10:30', timezone: 'Asia/Kolkata'} });
+  submit(); submit(); await tick();
+  assert.equal(h.calls.filter(c => c.options).length, 1);
+  assert.deepEqual(JSON.parse(h.calls.at(-1).options.body), {goal:'Every day at 10:30 run a founder review', timezone:'Asia/Kolkata'});
+  assert.equal(find(h, 'Schedule daily founder review'), undefined);
+  const open = find(h, 'Open private chat').props.onClick;
+  open();
+  assert.equal(h.events[0].type, 'supymem:chat-jump');
+  assert.equal(h.events[0].detail.id, 'chat1');
+  assert.equal(h.events[0].detail.ventureId, h.props.ventureId);
+  const pause = find(h, 'Pause Private founder review');
+  pause.props.onClick(); await tick();
+  const resume = find(h, 'Resume Private founder review');
+  assert.equal(resume.props.disabled, false);
+  resume.props.onClick(); resume.props.onClick(); await tick();
+  assert.equal(h.calls.filter(c => c.url.endsWith('/resume')).length, 1);
+  assert.ok(find(h, 'Pause Private founder review'));
+  h.switchFounder(); open(); resume.props.onClick(); await tick();
+  assert.equal(h.events.length, 1);
+  assert.equal(h.calls.filter(c => c.url.endsWith('/resume')).length, 1);
+});
+test('disabled local routines still reveal saved work and allow pause without enabling any feature', async () => {
+  const h = harness('ledger', true);
+  h.setFlag(false); h.off('routines'); h.render(); await tick();
+  assert.ok(find(h, 'Pause Saved ledger summary'));
+  assert.ok(nodes(h.render()).some(n => n.props.href === '/settings/local/capabilities#routines-title'));
+  assert.equal(find(h, 'Schedule daily founder review'), undefined);
+  find(h, 'Pause Saved ledger summary').props.onClick(); await tick();
+  assert.equal(find(h, 'Resume Saved ledger summary').props.disabled, true);
+  assert.equal(h.calls.filter(c => c.options).length, 1);
+});
+test('setup or load failures do not masquerade as empty schedules', async () => {
+  const h = harness('ledger', true);
+  h.breakConfig(); h.render(); await tick();
+  assert.ok(find(h, 'Refresh saved status'));
+  assert.equal(find(h, 'Schedule daily founder review'), undefined);
+  const app = harness('service', true);
+  app.off('background_work'); app.render(); await tick();
+  assert.equal(find(app, 'Schedule daily founder review'), undefined);
+  assert.ok(nodes(app.render()).some(n => n.props.href === '/settings/local/capabilities#background_work-title'));
 });

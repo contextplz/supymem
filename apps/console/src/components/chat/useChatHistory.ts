@@ -44,8 +44,12 @@ export function useChatHistory(ventureId: string, chat: ReturnType<typeof useVen
     chat.conversationBusy, chat.conversationError, chat.newConversation, chat.updateConversation, chat.reloadConversations]);
   useEffect(() => {
     const jump = (event: Event) => {
-      const id = (event as CustomEvent<{id?: string}>).detail?.id;
+      const {id, ventureId: target} = (event as CustomEvent<{id?: string; ventureId?: string}>).detail || {};
       if (!id) return;
+      if (target) {
+        if (target === ventureId && saved && !chat.conversationBusy) void chat.reloadConversations(false, undefined, id);
+        return;
+      }
       if (saved) {chat.selectConversation(id); return;}
       requestAnimationFrame(() => document.querySelector(`#supymem-chat-panel [data-message-id="${CSS.escape(id)}"]`)
         ?.scrollIntoView({block: "center", behavior: "smooth"}));
@@ -57,5 +61,5 @@ export function useChatHistory(ventureId: string, chat: ReturnType<typeof useVen
     window.addEventListener("supymem:chat-jump", jump);
     window.addEventListener("supymem:chat-new", fresh);
     return () => {window.removeEventListener("supymem:chat-jump", jump); window.removeEventListener("supymem:chat-new", fresh);};
-  }, [saved, chat.selectConversation, chat.newConversation, chat.conversationBusy]);
+  }, [ventureId, saved, chat.reloadConversations, chat.selectConversation, chat.newConversation, chat.conversationBusy]);
 }

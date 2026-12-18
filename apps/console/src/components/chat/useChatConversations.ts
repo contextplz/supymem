@@ -52,17 +52,17 @@ export function useChatConversations(ventureId: string) {
     return () => {mounted.current = false; window.removeEventListener("supymem-session-changed", retire);};
   }, []);
 
-  const loadConversations = useCallback(async (archived = false, signal?: AbortSignal) => {
+  const loadConversations = useCallback(async (archived = false, signal?: AbortSignal, privateId?: string) => {
     if (!current()) return;
     const startedSelection = selection.current;
     const request = ++loads.current[Number(archived)];
     let selected = startedSelection?.owner === owner ? startedSelection.id : null;
     if (!selected) {try {selected = window.sessionStorage.getItem(conversationSelectionKey(owner.actor!, ventureId));} catch {selected = null;}}
     try {
-      const path = conversationListPath(ventureId, selected, archived);
+      const path = conversationListPath(ventureId, privateId || selected, archived);
       const result = await apiLive(path, signal);
       if (!current() || selection.current !== startedSelection || loads.current[Number(archived)] !== request) return;
-      if (!archived && !result.ok && [404, 405].includes(result.status)) {
+      if (!privateId && !archived && !result.ok && [404, 405].includes(result.status)) {
         // An older Core keeps its existing shared chat, but cannot create new conversations.
         const version = selection.current?.owner === owner && selection.current.id === null ? selection.current.version : ++counter.current;
         if (selection.current?.owner === owner && selection.current.id !== null) composerVersion.current++;
@@ -75,6 +75,14 @@ export function useChatConversations(ventureId: string) {
       if (archived) {
         setState(previous => previous?.owner === owner ? {...previous, archivedItems: catalog.items.filter(item => item.archived), error: ""} : previous);
         return true;
+      }
+      if (privateId) {
+        if (!catalog.items.some(item => item.id === privateId && item.visibility === "private" && !item.archived)) {
+          setState(previous => previous?.owner === owner ? {...previous, error: "This private chat is unavailable. Check your archived chats."} : previous);
+          return false;
+        }
+        selected = privateId;
+        try {window.sessionStorage.setItem(conversationSelectionKey(owner.actor!, ventureId), privateId);} catch { /* Selection works without storage. */ }
       }
       if (!startedSelection && !catalog.items.some(item => item.id === selected)) {
         try {selected = window.sessionStorage.getItem(conversationSelectionKey(owner.actor!, ventureId));} catch {selected = null;}
