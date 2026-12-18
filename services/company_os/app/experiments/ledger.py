@@ -13,6 +13,7 @@ import re
 import time
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from core.clock import as_utc, utcnow
 from core.copy import founder_copy, no_dashes
@@ -176,6 +177,17 @@ def _view(row: Experiment) -> dict[str, Any]:
             "learning": no_dashes(row.learnings), "source": c.get("source", ""), "direction": c.get("direction", ""),
             "how_to_run": [founder_copy(step) for step in c.get("how_to_run", [])], "ran": c.get("ran"),
             "runner": c.get("runner"), "needs_evidence": _needs_evidence(c, row.outcome)}
+    result = c.get("result")
+    if c.get("runner") == "system" and isinstance(result, dict) and isinstance(result.get("sources"), list):
+        from app.intake.assets import public_site_url
+
+        sources = []
+        for source in result["sources"][:20]:
+            href = source.get("href") if isinstance(source, dict) else None
+            if isinstance(href, str) and href.startswith(("https://", "http://")) and public_site_url(href):
+                sources.append({"href": href, "label": urlsplit(href).hostname})
+        if sources:
+            view["sources"] = sources
     if c.get("sample"):
         view["source"] = "Sample"
         view["sample"] = True

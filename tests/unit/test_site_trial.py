@@ -256,6 +256,10 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
                     session.commit()
         else:
             assert "6 matching" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
+            detail, = client.get(f"/ventures/{vid}/experiments").json()["items"]
+            assert detail["sources"] == [
+                {"href": page["url"], "label": f"co{i}.example"} for i, page in enumerate(pages)]
+            assert "6 matching" in detail["learning"]
         assert asyncio.run(site_trial.delegated(vid, "a")) is None
         again = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
         assert ("interrupted" if interrupted else "6 matching") in again["body_md"]
