@@ -740,6 +740,7 @@ impl LocalStack {
         } else {
             command.stdin(Stdio::piped()).env("SUPYMEM_LOCAL_KEY_PIPE", "1");
             command.args(["-I", "-c", r#"import sys
+sys.dont_write_bytecode = True
 from pathlib import Path
 root = Path(sys.argv.pop(1))
 runtime = Path(sys.executable).parent

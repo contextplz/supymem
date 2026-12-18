@@ -33,11 +33,11 @@ Model calls can include your idea, saved preferences, research, build status and
 
 In a private chat, ask “Run a founder review now.” Charlie uses saved evidence to choose a next step and prepare a private draft. To build on a draft with sources, ask in the same chat. Charlie can use the latest cited draft there. For a recurring review, ask “Every morning run a founder review.” Keep the desktop app open and the computer awake. An unchanged review can skip a model call. Open **Company controls** to adjust time zones and quiet hours. Ask “Pause routine Private founder review” to stop it. Reviews can use your model budget. They can’t send, publish or spend on your behalf.
 
-## Draft a form on Mac
+## Draft a form on Mac or Windows
 
-Choose **Fill a form** and review the prefilled company facts. Try the practice application or enter a public HTTPS address. Supymem opens a temporary Chrome window and sends the facts, field labels and an image of the blank draft to your vision model. It checks the entered values and shows which questions it skipped.
+Choose **Fill a form** and review the prefilled company facts. Try the practice application, enter a public HTTPS address or paste questions from an application behind a login. Supymem opens a temporary Chrome window and sends the facts, field labels and an image of the blank draft to your vision model. It checks the entered values and shows which questions it skipped.
 
-The draft uses an offline copy of blank text fields. It can’t access your signed-in browser, run website scripts or submit. Check the answers before using them. Keep private details out of the facts box.
+The draft uses an offline copy of blank text fields and dropdowns. It can’t access your signed-in browser, run website scripts or submit. Check the answers before using them. Keep private details out of the facts box.
 
 ## Build with your own coding tool
 
