@@ -18,9 +18,11 @@ export function applyChatPrefill(text: string): void {
 // Same event the next-step buttons use (AppShell opens the panel and hands it to the launcher).
 const ASK_EVENT = "supymem:ask";
 
-export function prefillChat(text: string): void {
+export function prefillChat(text: string, privateChat = false): void {
   if (typeof window === "undefined") return;
   // An open composer listens for this directly; a closed panel opens from the ask below and then replays it.
-  applyChatPrefill(text);
-  window.dispatchEvent(new CustomEvent(ASK_EVENT, { detail: { action: PREFILL_ACTION, payload: { text } } }));
+  // Reviews must reach only the selected private chat. The launcher chooses it after loading history.
+  if (!privateChat) applyChatPrefill(text);
+  const payload = privateChat ? { privatePrompt: text } : { text };
+  window.dispatchEvent(new CustomEvent(ASK_EVENT, { detail: { action: PREFILL_ACTION, payload } }));
 }

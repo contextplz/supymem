@@ -164,6 +164,8 @@ export function ChatDock({
   voiceScreen,
   onQuestionBack,
   draftPrefill,
+  initialSuggestion,
+  takePrivatePrompt,
   visible = true,
 }: {
   messages: ChatMessage[];
@@ -197,6 +199,8 @@ export function ChatDock({
   onReloadHistory?: () => void | Promise<void>;
   voiceScreen?: VoiceScreen;
   onQuestionBack?: () => void | Promise<void>;
+  initialSuggestion?: string;
+  takePrivatePrompt?: (needsNewChat: boolean) => string | undefined;
   draftPrefill?: {id: string; text: string; questionId?: string};
   visible?: boolean;
 }) {
@@ -299,7 +303,7 @@ export function ChatDock({
   const setMentionPrefix = office?.setMentionPrefix;
   const narrow =
     typeof window !== "undefined" && window.matchMedia("(max-width: 600px)").matches;
-  const composer = useChatComposer(onSend, chatDraftKey(subject, ventureId, conversationId), !historyReady, inputRef, messages);
+  const composer = useChatComposer(onSend, chatDraftKey(subject, ventureId, conversationId), !historyReady, inputRef, messages, initialSuggestion);
   const computerUseActive = useComputerUseActive();
   // A message typed while the previous reply is still "Sending…" waits its turn instead of being dropped.
   const waiting = useRef<string[]>([]);
@@ -607,6 +611,14 @@ export function ChatDock({
   const lastQuestionIndex = messages.findLastIndex((message) => questionOptionsFor(message).length > 0);
   const activeQuestion = lastQuestionIndex >= 0 && !messages.slice(lastQuestionIndex + 1).some((message) => ["founder", "user"].includes(message.role))
     ? messages[lastQuestionIndex] : null;
+  useEffect(() => {
+    if (!visible || !historyReady || !takePrivatePrompt) return;
+    const prompt = takePrivatePrompt(!conversationId || !!activeQuestion || !!composer.draft || composer.pending);
+    if (prompt) {
+      composer.suggest(prompt);
+      inputRef.current?.focus();
+    }
+  }, [visible, historyReady, takePrivatePrompt, conversationId, activeQuestion, composer.draft, composer.pending, composer.suggest]);
   if (collapsed) {
     return (
       <button type="button" className="ghost sm" onClick={onToggle}>

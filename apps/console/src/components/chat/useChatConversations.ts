@@ -9,7 +9,7 @@ import {isCompanyOperationsPath} from "@/lib/operationsScope";
 import {chatConversationCatalog, chatConversationItem, chatRouteCurrent, conversationListPath, conversationSelectionKey, type ChatConversation, type ChatConversationCatalog, type ChatConversationPatch} from "@/lib/chatConversations";
 
 type Owner = {actor: string | null; epoch: number; venture: string; path: string; search: string; workspace: string | null};
-type Model = {owner: Owner; catalog: ChatConversationCatalog | null; listedItems?: ChatConversation[]; archivedItems?: ChatConversation[]; selected: string | null; version: number; ready: boolean; busy: boolean; error: string};
+type Model = {initialSuggestion?: string; owner: Owner; catalog: ChatConversationCatalog | null; listedItems?: ChatConversation[]; archivedItems?: ChatConversation[]; selected: string | null; version: number; ready: boolean; busy: boolean; error: string};
 
 export function useChatConversations(ventureId: string) {
   const activity = useActivityRefresh(ventureId);
@@ -93,7 +93,7 @@ export function useChatConversations(ventureId: string) {
       selection.current = {owner, id: selected, version};
       setState(previous => {
         const retained = previous?.owner === owner ? [...(previous.archivedItems || []), ...(previous.catalog?.items || [])].find(item => item.id === selected) : null;
-        return {owner, catalog: retained && !catalog.items.some(item => item.id === selected) ? {...catalog, items: [...catalog.items, retained]} : catalog,
+        return {owner, initialSuggestion: previous?.version === version ? previous.initialSuggestion : undefined, catalog: retained && !catalog.items.some(item => item.id === selected) ? {...catalog, items: [...catalog.items, retained]} : catalog,
           listedItems: catalog.items, archivedItems: previous?.owner === owner ? previous.archivedItems : undefined, selected, version, ready: true, busy: flight.current === owner, error: ""};
       });
       return true;
@@ -142,7 +142,7 @@ export function useChatConversations(ventureId: string) {
     composerVersion.current++;
     selection.current = {owner, id, version};
     try {window.sessionStorage.setItem(conversationSelectionKey(owner.actor!, ventureId), id);} catch { /* Selection works without storage. */ }
-    setState({...loaded, catalog: {...loaded.catalog, items: [...loaded.catalog.items.filter(row => row.id !== id), item]}, selected: id, version, error: ""});
+    setState({...loaded, initialSuggestion: undefined, catalog: {...loaded.catalog, items: [...loaded.catalog.items.filter(row => row.id !== id), item]}, selected: id, version, error: ""});
   }, [current, owner, ventureId]);
 
   const updateConversation = useCallback(async (id: string, patch: ChatConversationPatch) => {
@@ -167,7 +167,7 @@ export function useChatConversations(ventureId: string) {
     }
   }, [current, owner, ventureId, loadConversations]);
 
-  const newConversation = useCallback(async () => {
+  const newConversation = useCallback(async (initialSuggestion?: string) => {
     const loaded = catalogRef.current;
     if (!current() || loaded?.owner !== owner || !loaded.catalog || flight.current === owner) return false;
     const startedSelection = selection.current;
@@ -184,7 +184,7 @@ export function useChatConversations(ventureId: string) {
       composerVersion.current++;
       selection.current = {owner, id: item.id, version}; createAttempt.current = null;
       try {window.sessionStorage.setItem(conversationSelectionKey(owner.actor!, ventureId), item.id);} catch { /* No chat content is stored here. */ }
-      setState({owner, catalog: {...loaded.catalog, items: [item, ...loaded.catalog.items.filter(row => row.id !== item.id)]},
+      setState({owner, initialSuggestion, catalog: {...loaded.catalog, items: [item, ...loaded.catalog.items.filter(row => row.id !== item.id)]},
         archivedItems: loaded.archivedItems, selected: item.id, version, ready: true, busy: false, error: ""});
       await loadConversations();
       return current() && selection.current?.id === item.id;
@@ -198,7 +198,7 @@ export function useChatConversations(ventureId: string) {
     }
   }, [current, owner, ventureId, loadConversations]);
 
-  return {contextCurrent: current, conversationId: model?.selected ?? null, conversationVersion: model?.version ?? 0,
+  return {contextCurrent: current, initialSuggestion: model?.initialSuggestion, conversationId: model?.selected ?? null, conversationVersion: model?.version ?? 0,
     conversationKey: JSON.stringify([ventureId, composerVersion.current]),
     conversationReady: model?.ready === true, conversationCurrent: selectionCurrent,
     conversationItems: (model?.listedItems || model?.catalog?.items)?.filter(item => !item.archived) ?? [], archivedConversationItems: model?.archivedItems ?? [], conversationsAvailable: !!model?.catalog, conversationBusy: model?.busy === true,

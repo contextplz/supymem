@@ -2618,3 +2618,46 @@ test('chat prefills preserve typing without combining instructions across histor
   prefill('Compare tools');
   assert.equal(render('another:venture').draft, 'Compare tools');
 });
+
+test('guide review drafts wait for chat history, keep prior drafts and never answer a questionnaire', () => {
+  const question = {id: 'q', role: 'assistant', body_md: 'Who buys this?', actions: [
+    {label: 'Finance teams', action: 'chat.reply', payload: {question_id: 'q'}}]};
+  const prompt = 'Run a founder review now.';
+  for (const [id, messages, typed, needsNew] of [
+    [null, [], 'Shared notes', true], ['private', [question], '', true], ['private', [], 'My numbers', true],
+    ['private', [question, {id: 'reply', role: 'user', body_md: 'Finance teams'}], '', false],
+  ]) {
+    setup();
+    const calls = [], values = new Map();
+    const key = require('../../lib/chatComposer.ts').chatDraftKey('founder', 'ven_one', id);
+    if (typed) values.set(key, typed);
+    window.localStorage = {getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k)};
+    const chat = {managerName: 'Charlie', messages, conversationDraftId: id, contextCurrent: () => true,
+      newConversation: text => calls.push(text), confirmChatAction: () => assert.fail('unexpected action'), sendChat: () => assert.fail('unexpected send')};
+    const launcher = harness('components/chat/VentureChatLauncher.tsx', {
+      './useVentureChat': {useVentureChat: () => chat}, './useChatHistory': {useChatHistory() {}}, './ChatDock': {ChatDock: 'dock'}});
+    const props = {subject: 'founder', ventureId: 'ven_one', pendingAsk: {action: 'chat.prefill', payload: {privatePrompt: prompt}},
+      onAskSent: () => calls.push('consumed')};
+    const dock = harness('components/chat/ChatDock.tsx');
+    const render = ready => {
+      chat.historyReady = ready;
+      const panel = nodes(launcher.render(launcher.exports.VentureChatLauncher, props)).find(n => n.type === 'dock');
+      launcher.effects.forEach(run => run());
+      const tree = nodes(dock.render(dock.exports.ChatDock, panel.props));
+      const apply = dock.effects.find(effect => effect.toString().includes('takePrivatePrompt'));
+      apply(); apply();
+      return tree.find(n => n.type === 'textarea').props.value;
+    };
+    render(false); assert.deepEqual(calls, []);
+    render(true);
+    assert.deepEqual(calls, needsNew ? ['consumed', prompt] : ['consumed']);
+    assert.equal(render(true), needsNew ? typed : prompt);
+    assert.equal(values.get(key) || '', typed);
+    if (needsNew) {
+      const fresh = harness('components/chat/ChatDock.tsx');
+      const tree = nodes(fresh.render(fresh.exports.ChatDock, {messages: [], ventureId: 'ven_one', subject: 'founder',
+        conversationId: 'new', initialSuggestion: calls[1], onSend: () => assert.fail('unexpected send')}));
+      assert.equal(tree.find(n => n.type === 'textarea').props.value, prompt);
+    }
+  }
+});

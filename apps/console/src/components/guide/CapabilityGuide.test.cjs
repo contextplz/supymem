@@ -30,7 +30,7 @@ function render(ventureId, window = {}, local = false, capabilities = [], prefil
     if (id === "react/jsx-runtime") return { jsx, jsxs: jsx };
     if (id === "next/link" || id === "@/components/chat/ChatLink") return { default: "a", ChatAnchor: "a" };
     if (id === "@/lib/capabilityGuide") return guide;
-    if (id === "@/lib/chatPrefill") return { prefillChat: prompt => prefills.push(prompt) };
+    if (id === "@/lib/chatPrefill") return { prefillChat: (prompt, privateChat) => prefills.push(privateChat ? {privatePrompt: prompt} : prompt) };
     if (id === "@/components/layout/LocalModeBoundary") return { useLocalMode: () => local,
       useFeatureVisibility: () => (_surface, id) => !local || !["mac", "voice"].includes(id) };
     if (id === "@/lib/client") return { api: lifecycle?.api || (() => { throw Error('Unexpected hosted capability fetch'); }) };
@@ -141,7 +141,7 @@ test('every local example fills a chat draft without replacing its screen link o
       assert.equal(card.find(node => node.props['data-usage-control'] === 'guide_open').props.href,
         guide.guideDestinationHref(destination, domain.ventureId, true));
     }
-    assert.deepEqual(prefills, prompts.map(card => card.prompt));
+    assert.deepEqual(prefills, prompts.map(card => ["pilot", "routines"].includes(card.id) ? {privatePrompt: card.prompt} : card.prompt));
   }
 });
 
@@ -506,15 +506,15 @@ test('all four illustrated examples switch drafts and respect feature setup', ()
   for (const [label, expected] of [
     ['I have an idea', 'Design an experiment to test whether my audience has this problem.'],
     ['I need customers', 'Find customers who fit my venture.'],
-    ['I have results', 'Run a founder review now.'],
-    ['I’m stepping away', 'Every morning run a founder review.'],
+    ['I have results', {privatePrompt: 'Run a founder review now.'}],
+    ['I’m stepping away', {privatePrompt: 'Every morning run a founder review.'}],
   ]) {
     view().find(n => n.type === 'button' && text(n) === label).props.onClick();
     const next = view();
     assert.equal(text(next.find(n => n.props['aria-pressed'] === true)), label);
     assert.deepEqual(drafts, []);
     next.find(n => n.props['data-usage-control'] === 'guide_example').props.onClick();
-    assert.equal(drafts.pop(), expected);
+    assert.deepEqual(drafts.pop(), expected);
   }
   lifecycle.read.items = readyCapabilities.map(c => c.name === 'routines' ? {...c, state: 'off'} : c);
   assert.ok(!view().some(n => n.props['data-usage-control'] === 'guide_example'));

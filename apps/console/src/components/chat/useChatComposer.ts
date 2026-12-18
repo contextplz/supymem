@@ -17,11 +17,11 @@ function sendFailed(result: SendResult): boolean {
  * Shared send/clear/restore/pending for every chat composer.
  * Clears optimistically; restores the failed text only if the founder has not typed something new.
  */
-export function useChatComposer(onSend: (body: string) => void | Promise<SendResult>, draftKey: string | null = null, loading = false, inputRef?: RefObject<HTMLInputElement | HTMLTextAreaElement | null>, messages?: ChatMessage[]) {
+export function useChatComposer(onSend: (body: string) => void | Promise<SendResult>, draftKey: string | null = null, loading = false, inputRef?: RefObject<HTMLInputElement | HTMLTextAreaElement | null>, messages?: ChatMessage[], initialSuggestion = "") {
   const storage = draftStorage();
   const [typed, setTyped] = useState(() => readChatDraft(storage, draftKey));
   // Suggestions are ephemeral until edited. A saved draft always owns the input.
-  const [suggestion, setSuggestion] = useState("");
+  const [suggestion, setSuggestion] = useState(initialSuggestion);
   const draft = typed || suggestion;
   const setDraft = useCallback((value: string) => {
     setSuggestion("");
@@ -149,6 +149,7 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
   const refusal = latest?.id.startsWith("local-err-") ? latest : messages?.findLast(message => message.id.startsWith("local-uncertain-"));
   return {
     draft,
+    suggest: setSuggestion,
     acknowledgeDraft: (sent: string) => {
       if (activeKeyRef.current !== draftKey || draftRef.current.trim() !== sent.trim()) return;
       clearChatDraftIfMatches(storage, draftKey, draftRef.current);

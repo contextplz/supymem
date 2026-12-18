@@ -227,11 +227,17 @@ test("first session/catalog completion preserves the dock key; selecting another
 test("actual New Chat creates one actor-scoped private record, selects returned ID and never queues work", async () => {
   const {page, view} = await loadedConversations();
   assert.equal(view.conversationId, "chat_legacy");
-  const pending = view.newConversation(); view.newConversation();
+  const prompt = "Run a founder review now.";
+  const pending = view.newConversation(prompt); view.newConversation();
   assert.equal(await pending, true);
   const next = page.render("ven_one");
   assert.equal(next.conversationId, "chat_new"); assert.equal(next.conversationDraftId, "chat_new");
   assert.equal(next.conversationItems.length, 3);
+  assert.equal(next.initialSuggestion, prompt);
+  next.selectConversation("chat_legacy");
+  assert.equal(page.render("ven_one").initialSuggestion, undefined);
+  page.render("ven_one").selectConversation("chat_new");
+  assert.equal(page.render("ven_one").initialSuggestion, undefined);
   const posts = page.calls.filter(call => call.body);
   assert.equal(posts.length, 1); assert.equal(posts[0].path, "/api/ventures/ven_one/chat/conversations");
   assert.deepEqual(Object.keys(posts[0].body!), ["idempotency_key"]);
