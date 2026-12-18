@@ -1,18 +1,31 @@
 # Contributing
 
-Use the [README](README.md#start-from-source) to run the app from your checkout. On macOS or Linux, use `./start` for the desktop or `./start --web` for the browser. On Windows, use `.\start.ps1` or `.\start.ps1 --web`. Browser mode does not need the desktop build tools. Try sample mode if you do not want to use your own model key.
+[Run the desktop app from source](README.md#start-from-source). Choose **Try without a key** for fictional examples. Reproduce the issue in a disposable workspace before changing code.
 
-## Make a change
+## Choose a check
 
-1. Read the `AGENTS.md` instructions that apply to the files you touch. Find affected callers, settings, tests, and fixtures before editing.
-2. Fix the shared cause and keep the change small. Add a focused regression test for new behavior. Keep your own test data separate from your real workspace.
-3. Run the tests that cover your change. For docs changes, check links, commands, and paths against the current checkout. Say what passed, what failed, and what you did not check.
-4. In your pull request, explain what changed for the person using the app and how to verify it.
+Run the checks that cover your change. The [Public CI workflow](.github/workflows/public-ci.yml) lists the exact dependencies and full test commands.
 
-## Protect local users
+**Interface** · In `apps/console`, use Node 22 and pnpm 10.11.0.
 
-- Preserve existing data, access controls, consent, and spending limits. Never start unrelated work just because an account is connected.
-- Keep guessed email addresses off. Keep source disclosure, opt-out, suppression, and send caps on outreach.
-- Do not share real keys, environment dumps, private logs, or customer data. Report vulnerabilities through [Security](SECURITY.md).
+```sh
+pnpm install --frozen-lockfile --node-linker=hoisted
+pnpm run typecheck
+pnpm test
+```
 
-Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Check [LICENSE](LICENSE) and [NOTICE](NOTICE) before contributing third-party materials.
+**Python and documentation** · From the repository root, use Python 3.12 in a virtual environment. Follow the “Install locked ./start source dependencies and test tools” step in Public CI. With that environment active, run a focused test. For example, check the setup guides and links with
+
+```sh
+python -m pytest -q tests/unit/infra/test_docs_match_code.py tests/unit/infra/test_local_docs_contract.py
+```
+
+For desktop changes, exercise the affected path in the app. See [installed acceptance](docs/self-hosting/ACCEPTANCE.md) for checks that need a packaged build.
+
+## Open a pull request
+
+1. Keep the change focused. Add a regression test and update affected instructions.
+2. Explain what changed for the user, how to verify it, and which checks passed, failed or remain untested.
+3. Preserve existing data, permissions, consent and spending limits. Connecting an account alone must never start unrelated work. Outreach must retain source disclosure, opt-out, suppression and send caps. Keep guessed email addresses off.
+
+Use fictional examples and redact logs. Keep keys, environment dumps and customer data private. Follow [Security](SECURITY.md) for vulnerability reports and the [Code of Conduct](CODE_OF_CONDUCT.md) for discussions. Check [LICENSE](LICENSE) and [NOTICE](NOTICE) before adding third-party materials.

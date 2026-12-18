@@ -1,4 +1,4 @@
-/** UI-facing API shapes for Phase 9. Prefer generated types when make types lands. */
+/** API response types used by the desktop interface. */
 
 export type OnboardingStatus =
   | "pending"

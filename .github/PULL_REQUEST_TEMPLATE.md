@@ -1,22 +1,14 @@
-## What changes for you?
+## What changes for the user?
 
-Describe the problem and the smallest change that solves it. Link the issue.
-Keep the local desktop experience primary, Mac first, then Linux/Windows.
-Docker/browser changes are optional developer tooling.
+Describe the problem, the smallest fix and how to reproduce the original behavior. Link the issue if there is one.
 
-## Scope and risks
+## How did you check it?
 
-List affected callers, tests, fixtures, configuration and public exports.
-Describe any risk to your data, keys, permissions, accessibility or compatibility.
-Do not include keys, personal data or private vulnerability details.
+List the commands, results, desktop platforms tested and any checks still outstanding. Use [Contributing](../CONTRIBUTING.md) for setup. Share only redacted examples.
 
-## Checks and evidence
+## Compatibility
 
-List exact focused commands and real pass/fail counts. For a regression, state
-how you reproduced it on unchanged code. Include what you did not check and
-your next verification step. Use [CONTRIBUTING.md](../CONTRIBUTING.md).
-
-- [ ] You preserve validation, safety, consent, tenant isolation and charging checks.
-- [ ] You preserve outreach disclosure, opt-out, suppression and caps where relevant.
-- [ ] You preserve Mac app 0.1.108 compatibility without new native bridge commands or headers.
-- [ ] You update affected documentation, tests, fixtures and exports without unrelated changes.
+- [ ] Existing workspaces, permissions, consent and spending limits are preserved.
+- [ ] Changes to desktop commands or request headers handle older installed apps.
+- [ ] Outreach changes preserve disclosure, opt-out, suppression and send limits.
+- [ ] Relevant tests and documentation reflect the new behavior.

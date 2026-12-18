@@ -1,5 +1,5 @@
 .PHONY: help install seed verify test canary-test lint typecheck run up down logs \
-	setup doctor migrate types acceptance redteam company-os-dev desktop-dev desktop-build desktop-runtime desktop-dev-hosted desktop-build-hosted desktop-runtime-hosted desktop-build-fast-hosted desktop-build-review-hosted desktop-build-staging-hosted desktop-update-test qm-dev qm-dev-stop qm-install qm-ensure-crons \
+	setup doctor migrate acceptance redteam company-os-dev desktop-dev desktop-build desktop-runtime desktop-dev-hosted desktop-build-hosted desktop-runtime-hosted desktop-build-fast-hosted desktop-build-review-hosted desktop-build-staging-hosted desktop-update-test qm-dev qm-dev-stop qm-install qm-ensure-crons \
 	skills-fetch skills-ingest worker tick smoke record-demo
 
 PYTHON ?= python3.12
@@ -159,7 +159,6 @@ help:
 	@echo "  lint typecheck   Ruff / mypy"
 	@echo "  run              Start the local development stack"
 	@echo "  migrate          Alembic upgrade head (company_os)"
-	@echo "  types            Generate TypeScript types (stub until P1)"
 	@echo "  acceptance       Company OS acceptance scenarios"
 	@echo "  redteam          Company OS safety suite"
 	@echo "  company-os-dev   Open your local app (legacy stack in the private checkout)"
@@ -264,9 +263,6 @@ endif
 migrate:
 	cd services/company_os && COMPANY_OS_DB_URL=$${COMPANY_OS_DB_URL:-sqlite:///../../data/company_os.db} \
 		../../$(VENV)/bin/alembic upgrade head
-
-types:
-	$(PY) scripts/gen_types.py || echo "types generator not ready yet (P1)"
 
 acceptance:
 	$(PY) -m pytest -q tests/acceptance -m acceptance
