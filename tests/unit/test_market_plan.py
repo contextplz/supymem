@@ -66,7 +66,7 @@ def test_explicit_pivot_is_not_a_question_or_a_quote():
         assert not parse(text)
 
 
-def test_plan_in_chat_tracks_the_same_idea_and_explicit_pivot(local_owner_app):
+def test_plan_in_chat_tracks_the_same_idea_and_explicit_pivot(local_owner_app, monkeypatch):
     from uuid import uuid4
     from tests.company_os_harness import company_os_test_client
     from app.db.supymem_models import IdeaRevision, IdeaSession
@@ -107,6 +107,21 @@ def test_plan_in_chat_tracks_the_same_idea_and_explicit_pivot(local_owner_app):
         assert priority["state"] == "pivot"
         assert priority == client.get(f"/ventures/{vid}/idea-page").json()["market_plan"]
         assert priority["plan"] in send("Why this plan?")
+        assert priority["plan"] in send("Show our current market plan")
+        import asyncio
+        from app.chat import experiments
+
+        prompts = []
+        async def design(system, user, *args, **kwargs):
+            prompts.append(user)
+            return None
+
+        with monkeypatch.context() as m:
+            m.setattr(experiments, "_llm_json", design)
+            m.setattr(experiments, "_idea_gate", lambda *_: None)
+            m.setattr(experiments, "_experiment_snapshot", lambda *_: {})
+            asyncio.run(experiments.execute(vid, "experiment.start", {"text": "Design a test."}, None))
+        assert prompts and priority["plan"] in prompts[0]
         send("Pivot our audience to small law firms because agencies declined.")
         after = client.get(f"/ventures/{vid}/idea-page").json()
         current = next(item for item in after["history"] if item["current"])
@@ -151,3 +166,30 @@ def test_split_test_uses_qualified_replies_for_the_decision():
     row.context = json.dumps(ctx)
     line = decide("v", [row])["evidence"][0]["text"]
     assert "qualified reply rate ratio" in line and "1.5" in line and "1.1" not in line
+
+
+def test_public_search_discloses_counts_without_treating_hits_as_customers():
+    from app.ventures.market_plan import decide
+    scan = result("Do buyers complain?", 0)
+    ctx = json.loads(scan.context)
+    ctx["spec"].update(runner="scan", metric="qualifying_complaints")
+    ctx["result"].update(outcome="inconclusive",
+                         measured={"qualifying_complaints": 0, "events": 0, "retrieved_sources": 20})
+    scan.outcome = "inconclusive"
+    scan.context = json.dumps(ctx)
+    plan = decide("v", [scan])
+    assert plan["state"] == "explore"
+    line = plan["evidence"][0]["text"]
+    assert "0 qualifying complaints" in line and "20 search results" in line
+    assert "20 customers" not in line
+
+
+def test_question_language_keeps_action_requests_out_of_plan_readback():
+    from app.ventures.market_plan import _QUESTION
+    for text in ("Show our current market plan", "What’s the market plan?", "Why this plan?",
+                 "What influenced this plan?", "Why did you change course?",
+                 "What is the plan and why?", "Show me the pivot history"):
+        assert _QUESTION.fullmatch(text), text
+    for text in ("What's next?", "What is the plan for our other company?", "Show the plan and publish it",
+                 "Pivot to consulting", "Update the market plan"):
+        assert not _QUESTION.fullmatch(text)

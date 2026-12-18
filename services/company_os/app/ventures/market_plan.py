@@ -92,6 +92,11 @@ def decide(venture_id, rows, direction=""):
             label = "Reported by you"
         elif spec.get("runner") == "scan":
             label = "Public research"
+            measured = result.get("measured")
+            if isinstance(measured, dict):
+                complaints, retrieved = measured.get("qualifying_complaints"), measured.get("retrieved_sources")
+                if ledger._number(complaints, integer=True) and ledger._number(retrieved, integer=True):
+                    label += f" · {complaints:g} qualifying complaints from {retrieved:g} search results"
         elif ctx.get("runner") == "system" and not ctx.get("error"):
             if measurement := _measurement(spec, saved, result):
                 cohort, passed, label = measurement
@@ -101,13 +106,13 @@ def decide(venture_id, rows, direction=""):
         updated = updated or as_utc(row.ended_at).isoformat()
 
     # The newest decisive test sets the priority. Older unrelated tests remain visible.
-    latest = next(iter(results), None)
-    comparable = [item for (cohort, _), item in results.items() if cohort == latest[0]]
+    latest, _ = next(iter(results), (None, None))
+    comparable = [item for (cohort, _), item in results.items() if cohort == latest]
     win = next((title for passed, title in comparable if passed), None)
     loss = next((title for passed, title in comparable if not passed), None)
     if win and loss:
         state, plan = "pivot", f"Shift the next test to {win}"
-        why = f"“{loss}” missed its target. The alternative met its own {latest[0][0].replace('_', ' ')} target."
+        why = f"“{loss}” missed its target. The alternative met its own {latest[0].replace('_', ' ')} target."
         action = "Repeat the stronger test with a fresh group before scaling. Reverse course if it misses the same target."
     elif loss:
         state, plan = "hold", "Hold the failed approach."
@@ -126,9 +131,9 @@ def decide(venture_id, rows, direction=""):
 
 
 _QUESTION = re.compile(
-    r"(?:(?:show|explain|tell me) (?:me )?(?:the |our |my )?(?:current )?(?:plan|idea history|pivot history)"
-    r"|what(?:['’]s| is) (?:the |our |my )?(?:current )?plan"
-    r"|why (?:this plan|(?:did we|did you) (?:pivot|change course))"
+    r"(?:(?:show|explain|tell me) (?:me )?(?:the |our |my )?(?:current )?(?:(?:market )?plan|idea history|pivot history)"
+    r"|what(?:['’]s| is) (?:the |our |my )?(?:current )?(?:market )?plan"
+    r"|why (?:this (?:market )?plan|(?:did we|did you) (?:pivot|change course))"
     r"|what (?:changed|influenced (?:this|the|our) plan|are we doing next))"
     r"(?:[?,. ]+and why)?[!?. ]*", re.I)
 
