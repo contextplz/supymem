@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.core.local_mode import is_local, is_sample_workspace
 from app.db.models import MoneyLedgerEntry, Venture, VentureDocument
 from app.db.task_models import Task
-from app.db.supymem_models import Experiment, IdeaRevision, IdeaSession, ResearchDossier
+from app.db.supymem_models import Experiment, IdeaRevision, ResearchDossier
 from app.tasks import reports, service, usage
 from app.tasks.contracts import Contract
 from app.tasks.locks import lock_step, lock_task
@@ -90,7 +90,8 @@ def _latest_test(session, wid, vid, direction):
             measured = result.get("measured")
             if isinstance(measured, dict):
                 evidence["measured"] = {name: measured[name] for name in
-                    (system["spec"].get("metric"), "events", "retrieved_sources")
+                    (system["spec"].get("metric"), (system["spec"].get("success_threshold") or {}).get("metric"),
+                     "events", "retrieved_sources")
                     if name and _quoted(name, 80) == name and ledger._number(measured.get(name))}
         if origin != direction:
             previous = {**evidence, "earlier_revision": True}
@@ -160,24 +161,26 @@ def evidence(session, task):
     venture = session.get(Venture, vid)
     if not venture or venture.workspace_id != wid or venture.archived_at or is_paused(vid) or is_sample_workspace(wid):
         return {}
-    idea = session.scalar(select(IdeaSession).where(IdeaSession.workspace_id == wid,
-        IdeaSession.venture_id == vid, IdeaSession.state != "abandoned").order_by(IdeaSession.created_at.desc(), IdeaSession.id.desc()).limit(1))
-    revision = session.get(IdeaRevision, idea.current_revision_id) if idea and idea.current_revision_id else None
-    if revision and (revision.session_id, revision.workspace_id, revision.venture_id) != (idea.id, wid, vid):
-        return {}
+    from app.ventures.current_idea import current_idea, current_revision
+
+    revision = current_revision(venture, session)
     research = session.scalar(select(ResearchDossier.summary).where(
         ResearchDossier.workspace_id == wid, ResearchDossier.venture_id == vid,
         ResearchDossier.revision_id == (revision.id if revision else None),
         ResearchDossier.state == "complete", ResearchDossier.summary != "")
         .order_by(ResearchDossier.completed_at.desc(), ResearchDossier.id.desc()).limit(1))
-    facts = {"idea": (revision.summary if revision else "") or venture.raw_idea, "research": research}
+    facts = {"idea": current_idea(venture, session=session, for_display=True) if revision else venture.raw_idea, "research": research}
     facts = {k: text for k, v in facts.items() if (text := _quoted(v, 1600))}
     if not facts:
         return {}
-    latest = _latest_test(session, wid, vid, (idea.current_revision_id if idea else None) or "")
+    latest = _latest_test(session, wid, vid, revision.id if revision else "")
     facts.update(_private_work(session, task, compare_dates=bool(latest)))
     if latest:
         facts["experiment"] = latest
+        from app.ventures.market_plan import current
+        plan = current(session, venture)
+        if plan["state"] != "explore":
+            facts["market_plan"] = {**plan, "evidence": plan["evidence"][:6]}
     verified = Counter()
     for entry in session.scalars(select(MoneyLedgerEntry).where(MoneyLedgerEntry.venture_id == vid,
             MoneyLedgerEntry.source == "stripe", MoneyLedgerEntry.created_at <= service.naive_utc())):
@@ -244,6 +247,8 @@ async def prepare(factory, step_id):
                 "self-reports. Missing data is unknown. Never infer zero activity or lack of demand from silence. "
                 "A pilot is a private founder report, never proof of demand or payment. A simulation tests the workflow only. "
                 "Compare its outcome with the previous review and the stated threshold. Decide whether to continue, change or stop. "
+                "Use market_plan as the working priority. When a test misses its target, change the private work "
+                "instead of repeating it. Explain which observed results changed your plan and what could reverse it. "
                 "Do the next useful private work now. Include the result, a measurable stop condition and what still needs real evidence. "
                 "If the founder specified a private test, work through it in the draft before suggesting outreach. "
                 "The saved draft is prior AI work in this chat, not customer evidence. Carry out its proposed private test using the actual inputs. "

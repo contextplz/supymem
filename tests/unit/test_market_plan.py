@@ -1,0 +1,153 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from tests.unit.test_local_mode import local_owner_app
+
+pytestmark = pytest.mark.usefixtures("local_owner_app")
+
+
+def result(name, rate, **extra):
+    from core.clock import utcnow
+    spec = dict(venture_id="v", id=name, runner="observe", metric="booking_rate", min_sample=20,
+                success_threshold={"op": ">=", "value": .2}, failure_threshold={"op": "<", "value": .05})
+    outcome = "supported" if rate >= .2 else "refuted"
+    ctx = dict(runner="system", spec=spec, result=dict(outcome=outcome, measured={"events": 20, "booking_rate": rate},
+                                                       response_window_open=False))
+    ctx.update(extra)
+    return SimpleNamespace(id=name, venture_id="v", hypothesis=name, ended_at=utcnow(), started_at=None,
+                           context=json.dumps(ctx), state="concluded", metric="", outcome=outcome)
+
+
+def test_market_course_changes_only_with_measured_results():
+    from app.ventures.market_plan import decide
+    failed, worked = result("agency audit", 0), result("paid diagnostic", .25)
+    assert decide("v", [])["state"] == "explore"
+    assert decide("v", [failed])["state"] == "hold"
+    assert decide("v", [worked])["state"] == "continue"
+    plan = decide("v", [failed, worked])
+    assert plan["state"] == "pivot"
+    assert "paid diagnostic" in plan["plan"]
+    assert "agency audit" in plan["why"]
+    assert len(plan["evidence"]) == 2
+    assert decide("v", [worked, result("paid diagnostic", 0)])["state"] == "hold"
+
+
+@pytest.mark.parametrize("case", ["sample", "immature", "small", "desk", "reported", "wrong_direction", "mismatch", "missing"])
+def test_weak_or_wrong_evidence_cannot_drive_a_switch(case):
+    from app.ventures.market_plan import decide
+    row = result("offer", .25)
+    ctx = json.loads(row.context)
+    if case == "sample":
+        ctx["sample"] = True
+    elif case == "immature":
+        ctx["result"]["response_window_open"] = True
+    elif case == "small":
+        ctx["result"]["measured"]["events"] = 1
+    elif case == "desk":
+        ctx["spec"]["runner"] = "scan"
+    elif case == "reported":
+        ctx["runner"] = "founder"
+    elif case == "wrong_direction":
+        ctx["spec"]["direction"] = "previous"
+    elif case == "mismatch":
+        ctx["result"]["measured"]["booking_rate"] = 0
+    else:
+        ctx["result"] = {}
+    row.context = json.dumps(ctx)
+    assert decide("v", [result("old", 0), row])["state"] == "hold"
+
+
+def test_explicit_pivot_is_not_a_question_or_a_quote():
+    from app.chat.idea_corrections import parse
+    assert parse("Pivot our audience to small law firms because agencies declined.") == {"customer": "small law firms"}
+    assert parse("Pivot to a paid intake audit.") == {"offer": "a paid intake audit"}
+    for text in ("Pivot to something else", "Should we pivot to free reports?", "Don’t pivot to free reports", "They said pivot to free reports"):
+        assert not parse(text)
+
+
+def test_plan_in_chat_tracks_the_same_idea_and_explicit_pivot(local_owner_app):
+    from uuid import uuid4
+    from tests.company_os_harness import company_os_test_client
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+    from app.state import db
+    from core.clock import utcnow
+
+    with company_os_test_client(local_owner_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        venture = client.post("/ventures", json={"raw_idea": "Check invoices for agencies", "start": False}).json()
+        vid, wid = venture["id"], venture["workspace_id"]
+        now = utcnow()
+        with db()() as s:
+            s.add(IdeaSession(id="sid", workspace_id=wid, venture_id=vid, case="know", state="reviewing",
+                              current_revision_id="rev", created_at=now, updated_at=now))
+            s.flush()
+            s.add(IdeaRevision(id="rev", session_id="sid", workspace_id=wid, venture_id=vid, rev=1,
+                source="agent", summary="Check invoices for agencies", created_at=now,
+                structured=json.dumps({"offer": "Check invoices", "customer": "design agencies"})))
+            s.commit()
+        def send(text):
+            r = client.post(f"/ventures/{vid}/chat", json={"message": text, "idempotency_key": uuid4().hex})
+            assert r.status_code == 200, r.text
+            return r.json()["body_md"]
+        before = client.get(f"/ventures/{vid}/idea-page").json()
+        assert before["market_plan"]["plan"] in send("What’s our plan?")
+        from app.db.supymem_models import Experiment
+        from app.experiments import ledger
+        from app.tasks.founder_review import evidence
+        task = SimpleNamespace(venture_id=vid, workspace_id=wid, id="test-review", actor_id="test-owner")
+        with db()() as s:
+            for name, rate in (("Free report", 0), ("Paid audit", .25)):
+                row = result(name, rate)
+                ctx = json.loads(row.context)
+                ctx["spec"].update(venture_id=vid, direction="rev")
+                s.add(Experiment(id=name, workspace_id=wid, venture_id=vid, state="concluded", kind=ledger.KIND,
+                    hypothesis=name, ended_at=row.ended_at, context=json.dumps(ctx), outcome=row.outcome))
+            s.commit()
+            priority = evidence(s, task)["market_plan"]
+        assert priority["state"] == "pivot"
+        assert priority == client.get(f"/ventures/{vid}/idea-page").json()["market_plan"]
+        assert priority["plan"] in send("Why this plan?")
+        send("Pivot our audience to small law firms because agencies declined.")
+        after = client.get(f"/ventures/{vid}/idea-page").json()
+        current = next(item for item in after["history"] if item["current"])
+        assert after["market_plan"]["state"] == "explore"
+        assert "small law firms" in current["summary"]
+        with db()() as s:
+            assert "small law firms" in evidence(s, task)["idea"]
+        assert "agencies declined" in current["reason"]
+        assert current["reason"] in send("Why did we pivot?")
+
+
+@pytest.mark.parametrize("change", [
+    {"icp": {"who": "A different audience"}},
+    {"success_threshold": {"op": ">=", "value": .1}},
+    {"sample_unit": "downloads"},
+    {"metric": ["broken"]},
+])
+def test_unrelated_or_corrupt_results_do_not_drive_a_pivot(change):
+    from app.ventures.market_plan import decide
+    alternative = result("alternative", .25)
+    context = json.loads(alternative.context)
+    context["spec"].update(change)
+    alternative.context = json.dumps(context)
+    assert decide("v", [result("original", 0), alternative])["state"] != "pivot"
+
+
+def test_show_actual_rate_and_success_rule_and_reject_impossible_rates():
+    from app.ventures.market_plan import decide
+    assert decide("v", [result("impossible", 1.2)])["state"] == "explore"
+    line = decide("v", [result("new", .25)])["evidence"][0]["text"]
+    assert "25%" in line and "20%" in line and "20 events" in line
+
+
+def test_split_test_uses_qualified_replies_for_the_decision():
+    from app.ventures.market_plan import decide
+    row = result("two messages", .25)
+    ctx = json.loads(row.context)
+    ctx["spec"].update(runner="outreach_split", metric="reply_rate_ratio",
+        success_threshold=dict(metric="qualified_reply_rate_ratio", op=">=", value=1.5),
+        failure_threshold=dict(metric="qualified_reply_rate_ratio", op="<", value=1.5))
+    ctx["result"]["measured"].update(reply_rate_ratio=1.1, qualified_reply_rate_ratio=2)
+    row.context = json.dumps(ctx)
+    line = decide("v", [row])["evidence"][0]["text"]
+    assert "qualified reply rate ratio" in line and "1.5" in line and "1.1" not in line

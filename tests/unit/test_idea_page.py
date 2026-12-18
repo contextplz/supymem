@@ -10,7 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from tests.company_os_harness import company_os_test_client, load_company_os_app, local_chat as local_chat
-from tests.unit.test_local_mode import local_owner_app
+from tests.unit.test_local_mode import local_owner_app as local_owner_app
 
 
 @pytest.mark.parametrize("idea", ["A purchasing checklist for workshops", "A plant care diary for apartment gardeners"])
@@ -51,6 +51,10 @@ def test_local_idea_page_routes_accept_your_requests_without_hosted_identity(loc
         for path in (base, base + "/plans", base + "/idea-page", base + "/idea/sessions"):
             response = client.get(path)
             assert response.status_code == 200, (path, response.text)
+            if path == base + "/idea-page":
+                data = response.json()
+                assert data["history"][0]["summary"] == idea and data["history"][0]["current"]
+                assert data["market_plan"]["state"] == "explore"
         assert client.post(base + "/experiments/start", json={"hypothesis": idea, "action": "Ask your users about their current workflow", "success_measure": "Record their answers"}).status_code == 200
         assert client.post(base + "/idea/sessions").status_code == 201
         path = base + f"/idea/sessions/{session_id}"
@@ -81,7 +85,7 @@ def env(tmp_path, monkeypatch):
     from app import state
     from app.api.idea_page_api import router
     from app.authz import workspace
-    from app.db.models import GtmTouch, Job, Person, Venture, VentureDocument, Workspace, WorkspaceMember
+    from app.db.models import GtmTouch, Job, Person, Venture, Workspace
     from app.credits import policy
     from app.experiments import ledger
     from app.ventures import idea_page, lifecycle
@@ -299,8 +303,9 @@ def test_local_idea_refresh_only_runs_when_requested(env, monkeypatch, audience)
 
 
 def test_api_requires_identity_and_workspace_membership(env):
-    get = lambda subject, venture="ven_a": env.client.get(f"/ventures/{venture}/idea-page",
-                                                          headers={"X-Subject": subject} if subject else {})
+    def get(subject, venture="ven_a"):
+        return env.client.get(f"/ventures/{venture}/idea-page", headers={"X-Subject": subject} if subject else {})
+
     assert get(None).status_code == 401
     assert get("usr_b").status_code == 404
     assert get("usr_a").json() == {"venture_id": "ven_a", "page": None, "updated_at": None}
@@ -382,3 +387,131 @@ def test_what_we_know_links_both_ledgers_without_changing_the_idea(env, monkeypa
             assert reply["kind"] == "experiment_result"
         missing = asyncio.run(experiments.execute(venture_id, "experiment.list", {"experiment_id": "other_venture"}, None))
         assert "could not find" in missing["body_md"]
+
+
+def test_scoped_history_links_only_saved_results_and_separates_draft_from_pivot(env, monkeypatch):
+    from app.db.models import VentureDocument
+    from app.db.supymem_models import Experiment, IdeaRevision, IdeaSession
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    now = datetime.now(timezone.utc)
+    old = {"customer": "Clinics", "offer": "Schedule visits", "summary": "Clinic scheduling"}
+    new = {**old, "customer": "Veterinary practices", "summary": "Schedule vet visits",
+           "_change_reason": "Pilot access through the vet association"}
+    with env.factory() as s:
+        for sid, workspace, venture, state, current in [
+            ("old", "wsp_a", "ven_a", "confirmed", "approved"), ("new", "wsp_a", "ven_a", "reviewing", "latest"),
+            ("other", "wsp_b", "ven_b", "confirmed", "foreign")]:
+            s.add(IdeaSession(id=sid, workspace_id=workspace, venture_id=venture, case="know", state=state,
+                confirmed_revision_id=current if state == "confirmed" else None, current_revision_id=current,
+                created_at=now, updated_at=now + timedelta(seconds=10 if sid == "new" else 0)))
+        s.flush()
+        for num, (rid, sid, workspace, venture, fields) in enumerate([
+            ("approved", "old", "wsp_a", "ven_a", old),
+            ("copy", "new", "wsp_a", "ven_a", {**old, "_corrects_revision_id": "approved"}),
+            ("edited", "new", "wsp_a", "ven_a", new),
+            ("latest", "new", "wsp_a", "ven_a", {**new, "_answered_fields": {"private": "PRIVATE"}}),
+            ("foreign", "other", "wsp_b", "ven_b", {"offer": "PRIVATE"}),
+            ("bad", "new", "wsp_b", "ven_a", {"offer": "PRIVATE"}),
+            ("bad2", "other", "wsp_a", "ven_a", {"offer": "PRIVATE"}),
+        ]):
+            s.add(IdeaRevision(id=rid, session_id=sid, workspace_id=workspace, venture_id=venture, rev=num + 1,
+                source="founder", summary="PRIVATE chat", structured=json.dumps(fields), created_at=now + timedelta(seconds=num)))
+        for eid, venture in [("valid", "ven_a"), ("wrong", "ven_b")]:
+            s.add(Experiment(id=eid, venture_id=venture, workspace_id="wsp_a", state="concluded", kind="venture_test",
+                context=json.dumps({"direction": "approved"}), hypothesis="Clinics will pay"))
+        for eid, workspace, venture, direction in [("live", "wsp_a", "ven_a", "latest"),
+                                                    ("prior", "wsp_a", "ven_a", "approved"),
+                                                    ("elsewhere", "wsp_b", "ven_a", "latest"),
+                                                    ("other", "wsp_a", "ven_b", "latest")]:
+            s.add(Experiment(id=eid, venture_id=venture, workspace_id=workspace, state="concluded", kind="venture_test",
+                context=json.dumps({"direction": direction, "evidence_type": "founder_reported"}),
+                ended_at=now - timedelta(days=1), hypothesis=eid))
+        decision = {"parent_venture_id": "ven_a", "action": "experiment.pivot", "direction": "approved",
+                    "kind": "different_customer", "text": "Veterinary practices", "reply": {"body_md": "PRIVATE"},
+                    "founder_reason": "Clinic budgets are frozen",
+                    "evidence": [{"experiment_id": "valid", "outcome": "refuted", "hypothesis": "Clinics will pay",
+                                  "learning": "No paid trials", "sources": [{"url": "https://PRIVATE"}]},
+                                 {"experiment_id": "wrong", "learning": "PRIVATE"}, None]}
+        for did, data in [("pivot", decision), ("bad", {**decision, "parent_venture_id": "ven_b"}), ("empty", [])]:
+            s.add(VentureDocument(id=did, venture_id="ven_a", kind="experiment_decision", title="Decision",
+                body_md="PRIVATE", provenance_json=json.dumps(data), created_at=now + timedelta(seconds=1), updated_at=now))
+        s.commit()
+    body = env.module.read_for("ven_a", "usr_a")
+    rows = body["history"]
+    assert body["market_plan"]["state"] == "explore"
+    assert [item["href"] for item in body["market_plan"]["evidence"]] == ["/v/ven_a/experiments?experiment_id=live"]
+    assert "PRIVATE" not in json.dumps(rows)
+    assert [r["id"] for r in rows] == ["latest", "pivot", "approved"]
+    draft, pivot, confirmed = rows
+    assert draft["current"] and not draft["confirmed"] and draft["summary"] == "Schedule vet visits"
+    assert any("Clinics" in c and "Veterinary practices" in c for c in draft["changes"])
+    assert "Pivot" in pivot["source"] and not pivot["current"] and pivot["summary"] == "Veterinary practices"
+    assert not confirmed["current"] and confirmed["confirmed"]
+    assert draft["reason"] == "Pilot access through the vet association"
+    assert pivot["reason"] == "Clinic budgets are frozen"
+    assert not confirmed["reason"]
+    assert len(pivot["evidence"]) == 1 and "No paid trials" in pivot["evidence"][0]["text"]
+    assert pivot["evidence"][0]["href"] == "/v/ven_a/experiments?experiment_id=valid"
+
+
+def test_scoped_history_uses_the_edit_and_its_own_validation_note(env):
+    from app.db.models import Venture
+    from app.db.supymem_models import IdeaRevision, IdeaSession, ValidationRun
+
+    now = datetime.now(timezone.utc)
+    scope = {"workspace_id": "wsp_a", "venture_id": "ven_a"}
+    with env.factory() as s:
+        venture = s.get(Venture, "ven_a")
+        assert env.module.history(s, venture)[0]["summary"] == "Clinic scheduling"
+        s.add(IdeaSession(id="s", case="know", state="confirmed", current_revision_id="r2",
+            confirmed_revision_id="r2", created_at=now, updated_at=now, **scope))
+        s.flush()
+        for rev, customer in enumerate(["Clinics", "Dental offices"], 1):
+            s.add(IdeaRevision(id=f"r{rev}", session_id="s", rev=rev, source="founder", **scope,
+                structured=json.dumps({"offer": "Schedule visits", "customer": customer, "summary": "Clinic scheduling"}),
+                created_at=now + timedelta(seconds=rev)))
+        s.flush()
+        s.add(ValidationRun(id="run", session_id="s", revision_id="r1", method="board", state="complete", **scope,
+            founder_decision="change", founder_note="Only dentists booked a demo.", created_at=now))
+        s.commit()
+        current, original = env.module.history(s, venture)
+        assert current["current"] and current["confirmed"] and not original["current"]
+        assert "Dental offices" in current["summary"]
+        assert current["reason"] == "Only dentists booked a demo." and not original["reason"]
+        assert "Pivot" not in current["source"]
+        s.add(IdeaSession(id="correction", case="know", state="reviewing", current_revision_id="r3",
+            created_at=now + timedelta(seconds=3), updated_at=now + timedelta(seconds=3), **scope))
+        s.flush()
+        s.add(IdeaRevision(id="r3", session_id="correction", rev=1, source="founder", **scope,
+            structured=json.dumps({"offer": "Fill abandoned appointments", "customer": "Dental offices",
+                                   "_pivot": True, "_change_reason": "Offices lose income from cancellations."}),
+            created_at=now + timedelta(seconds=3)))
+        s.commit()
+        pivot, previous, original = env.module.history(s, venture)
+        assert pivot["current"] and not pivot["confirmed"] and "Pivot" in pivot["source"]
+        assert pivot["reason"] == "Offices lose income from cancellations."
+        assert previous["confirmed"] and previous["reason"] == "Only dentists booked a demo."
+
+
+def test_scoped_history_keeps_confirmed_sample_and_ignores_abandoned_chat(env):
+    from app.db.models import Venture
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+
+    now = datetime.now(timezone.utc)
+    with env.factory() as s:
+        for i, (state, source, summary) in enumerate([
+            ("confirmed", "demo", "Demo example: Fill empty appointments."),
+            ("abandoned", "founder", "PRIVATE unanswered message"),
+        ]):
+            scope = {"workspace_id": "wsp_a", "venture_id": "ven_a"}
+            at = now + timedelta(seconds=i)
+            s.add(IdeaSession(id=f"s{i}", case="know", state=state, current_revision_id=f"r{i}",
+                confirmed_revision_id="r0" if i == 0 else None, created_at=at, updated_at=at, **scope))
+            s.flush()
+            s.add(IdeaRevision(id=f"r{i}", session_id=f"s{i}", rev=1, source=source, summary=summary, created_at=at, **scope))
+        s.commit()
+        rows = env.module.history(s, s.get(Venture, "ven_a"))
+        assert [row["id"] for row in rows] == ["r0", "ven_a"]
+        assert rows[0]["current"] and rows[0]["confirmed"]
+        assert rows[0]["summary"].startswith("Demo example")

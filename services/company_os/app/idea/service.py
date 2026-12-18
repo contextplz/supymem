@@ -1461,7 +1461,7 @@ def review_clarification_manually(session_id: str, patch: dict[str, Any], *, ven
     return get_session(session_id)
 
 
-def patch_locked(session: Session, row: IdeaSession, patch: dict[str, Any], *, answer_correction: dict[str, Any] | None = None) -> IdeaRevision:
+def patch_locked(session: Session, row: IdeaSession, patch: dict[str, Any], *, answer_correction: dict[str, Any] | None = None, pivot_reason: str | None = None) -> IdeaRevision:
     if row.state in {"confirmed", "abandoned"}:
         raise RuntimeError("session_closed")
     from app.db.session import serialize_writes
@@ -1526,18 +1526,22 @@ def patch_locked(session: Session, row: IdeaSession, patch: dict[str, Any], *, a
             # rewrite. Personal projects also avoid a stale market review.
             fsm_transition(session, row, "proposing")
             fsm_transition(session, row, "reviewing")
+    structured.pop("_pivot", None)
+    structured.pop("_change_reason", None)
+    if pivot_reason is not None:
+        structured.update(_pivot=True, _change_reason=pivot_reason)
     rev = _append_revision(session, row, structured, source="founder")
     return rev
 
 
 def patch_revision(session_id: str, patch: dict[str, Any], *, venture_id: str | None = None, workspace_id: str | None = None,
-                   answer_correction: dict[str, Any] | None = None) -> dict[str, Any]:
+                   answer_correction: dict[str, Any] | None = None, pivot_reason: str | None = None) -> dict[str, Any]:
     factory = db()
     with factory() as session:
         row = session.get(IdeaSession, session_id, with_for_update=True)
         if row is None or (venture_id is not None and row.venture_id != venture_id) or (workspace_id is not None and row.workspace_id != workspace_id):
             raise KeyError(session_id)
-        rev = patch_locked(session, row, patch, answer_correction=answer_correction)
+        rev = patch_locked(session, row, patch, answer_correction=answer_correction, pivot_reason=pivot_reason)
         session.commit()
         rid = rev.id
         vid = row.venture_id

@@ -12,6 +12,8 @@ _MARKED = r"(?:no|nope|actually|wait|sorry|correction|wrong|not\s+quite|i\s+mean
 # shortcut: English phrasings seen in founder tests; extend from missed real messages, or use model extraction.
 _CHANGE = re.compile(r"\b(?:change|changing|update|updating|set|setting|replace|replacing|switch|switching|make|making|narrow|narrowing)\s+"
                      + _OWNER + _FIELD + r"(?:\s+field)?\s+(?:to|with|as|=)\s+" + _VALUE, re.IGNORECASE)
+_PIVOT = re.compile(r"^(?:please |let['’]s )?pivot\s+(?:" + _OWNER + _FIELD + r"\s+)?to\s+"
+                    r"(?P<target>[^?!\n]{2,500}?)(?:,?\s+because\s+(?P<reason>[^?!\n]{1,500}))?\.?$", re.I)
 _FOCUS = re.compile(r"\b(?:focus\s+on|(?:start|begin)\s+with)\s+" + _VALUE, re.IGNORECASE)
 _STATED = re.compile(r"(?:^|[.;,:!]\s+|\b(?:and|but)\s+)" + _OWNER + _FIELD + r"(?:\s+field)?\s+(?:is\s+now|is|are\s+now|are|(?:should|will|would)\s+be)\s+" + _VALUE, re.IGNORECASE)
 _FOR = re.compile(r"(?:^|[.;,:!]\s+|\b(?:actually|no|wait|sorry)[,:]?\s+)(?:it['’]?s|it\s+is|this\s+is|it\s+should\s+be)\s+(?:(?:really|actually|meant|now)\s+)?for\s+" + _VALUE, re.IGNORECASE)
@@ -73,6 +75,13 @@ def parse(text: str, fields: dict | None = None) -> dict[str, str] | None:
     text = (text or "").strip()
     if not text or text.endswith("?") or hostile_input(text) or research_correction(text):
         return None
+    if pivot := _PIVOT.fullmatch(text):
+        field = _field(pivot["field"] or "offer")
+        value = _clean(pivot["target"])
+        if (_ALSO_REQUESTS.search(text) or not _usable(field, value)
+                or re.fullmatch(r"(?:something|anything)(?: else| different| new)?|another (?:idea|market|direction)|it|that", value, re.I)):
+            return None
+        return {field: value}
     if summary := _SUMMARY.fullmatch(text):
         from app.chat.guard import outreach_task_reply
 
@@ -180,7 +189,9 @@ def apply(venture_id: str, text: str, actor_subject: str | None) -> dict | None:
         session_id, state, revision_id = row.id, row.state, row.confirmed_revision_id
     if state == "confirmed":  # Confirmed revisions are history: a correction forks a review, which keeps the audit trail.
         session_id = service.start_direction_correction(session_id, "know", venture_id=venture_id, revision_id=revision_id)["id"]
-    current = service.patch_revision(session_id, patch, venture_id=venture_id)
+    pivot = _PIVOT.fullmatch(text.strip())
+    current = service.patch_revision(session_id, patch, venture_id=venture_id,
+        **({"pivot_reason": pivot["reason"] or ""} if pivot else {}))
     with db()() as session:
         row = session.get(IdeaSession, session_id, with_for_update=True)
         latest = session.scalar(select(ClarifierTurn).where(ClarifierTurn.session_id == session_id)

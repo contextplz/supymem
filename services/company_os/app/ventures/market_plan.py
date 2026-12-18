@@ -1,0 +1,157 @@
+"""Derive the current testing priority from saved outcomes. No calls or writes on read."""
+from __future__ import annotations
+
+import json
+import re
+from urllib.parse import quote
+
+from sqlalchemy import select
+
+from app.db.supymem_models import Experiment
+from app.experiments import ledger
+from app.ventures.current_idea import current_revision, revision_fields
+from core.clock import as_utc, utcnow
+from core.copy import founder_copy
+
+
+def current(session, venture):
+    revision = current_revision(venture, session)
+    rows = session.scalars(select(Experiment).where(
+        Experiment.workspace_id == venture.workspace_id, Experiment.venture_id == venture.id,
+        Experiment.kind == ledger.KIND, Experiment.state == "concluded", Experiment.ended_at <= utcnow(),
+    ))
+    plan = decide(venture.id, rows, revision.id if revision else "")
+    if plan["state"] == "explore" and revision:
+        from app.ventures.idea_page import _shown
+
+        fields = revision_fields(revision)
+        customer, offer = (_shown(fields.get(key)) for key in ("customer", "offer"))
+        if customer and offer:
+            plan["plan"] = f"Test whether {customer} will commit to a pilot."
+            plan["next"] = (f"Prepare a pilot offer for “{offer}”. Before contacting anyone, "
+                            "choose how many buyers to ask and how many bookings would justify building.")
+    return plan
+
+
+def _measurement(spec, saved, result):
+    """Compare the metric the decision actually used, which may differ from the headline metric."""
+    from app.experiments.autonomous import outcome
+
+    rule = saved["spec"]
+    count = saved["collected"]
+    verdict = saved["outcome"]
+    measured = result.get("measured")
+    success, failure = rule.get("success_threshold"), rule.get("failure_threshold")
+    if (rule.get("runner") not in ("observe", "outreach_split") or result.get("error")
+            or result.get("response_window_open", False) is not False
+            or not success or not failure or not isinstance(measured, dict)
+            or not count or not rule.get("min_sample") or count < rule["min_sample"]
+            or verdict not in ("supported", "refuted") or verdict != result.get("outcome")):
+        return None
+    metric = success.get("metric", rule.get("metric"))
+    if not metric or metric != failure.get("metric", rule.get("metric")):
+        return None
+    value = measured.get(metric)
+    rate = metric.endswith(("_rate", "_share"))
+    if (not ledger._number(value) or rate and max(value, success["value"], failure["value"]) > 1
+            or outcome(rule, measured) != verdict):
+        return None
+    def display(number):
+        return f"{number * 100:.3g}%" if rate else f"{number:.3g}"
+
+    passed = verdict == "supported"
+    unit = spec.get("sample_unit")
+    unit = unit if isinstance(unit, str) and re.fullmatch(r"[a-z ]{1,30}", unit) else "events"
+    label = (f"{'Met' if passed else 'Missed'} target · {metric.replace('_', ' ')} {display(value)} "
+             f"across {count:g} {unit} · target {success['op']} {display(success['value'])}")
+    # Only compare outcomes with the same audience, sample definition and predeclared rules.
+    cohort = json.dumps([spec.get("icp"), rule["runner"], unit, rule["min_sample"], success, failure], sort_keys=True)
+    return (metric, cohort), passed, label
+
+
+def decide(venture_id, rows, direction=""):
+    from app.secrets.detect import looks_like_secret
+
+    evidence, results = [], {}
+    updated = None
+    for row in sorted(rows, key=lambda item: (as_utc(item.ended_at), item.id), reverse=True):
+        ctx = ledger._ctx(row)
+        if row.venture_id != venture_id or ctx.get("sample") or ctx.get("evidence_type") == "sample":
+            continue
+        spec = ctx.get("spec") or {}
+        if not isinstance(spec, dict) or (spec.get("direction", ctx.get("direction")) or "") != direction:
+            continue
+        saved = ledger._experiment(row, direction)
+        if not saved or not saved["hypothesis"] or looks_like_secret(saved["hypothesis"]):
+            continue
+        title = " ".join(founder_copy(saved["hypothesis"]).split())[:160]
+        result = ctx.get("result")
+        result = result if isinstance(result, dict) else {}
+        label = "Inconclusive"
+        if ctx.get("evidence_type") == "founder_reported":
+            label = "Reported by you"
+        elif spec.get("runner") == "scan":
+            label = "Public research"
+        elif ctx.get("runner") == "system" and not ctx.get("error"):
+            if measurement := _measurement(spec, saved, result):
+                cohort, passed, label = measurement
+                results.setdefault((cohort, title.casefold()), (passed, title))
+        label = f"{as_utc(row.ended_at).date()} · {label}"
+        evidence.append({"text": f"{label} · {title}", "href": f"/v/{venture_id}/experiments?experiment_id={quote(row.id, safe='')}"})
+        updated = updated or as_utc(row.ended_at).isoformat()
+
+    # The newest decisive test sets the priority. Older unrelated tests remain visible.
+    latest = next(iter(results), None)
+    comparable = [item for (cohort, _), item in results.items() if cohort == latest[0]]
+    win = next((title for passed, title in comparable if passed), None)
+    loss = next((title for passed, title in comparable if not passed), None)
+    if win and loss:
+        state, plan = "pivot", f"Shift the next test to {win}"
+        why = f"“{loss}” missed its target. The alternative met its own {latest[0][0].replace('_', ' ')} target."
+        action = "Repeat the stronger test with a fresh group before scaling. Reverse course if it misses the same target."
+    elif loss:
+        state, plan = "hold", "Hold the failed approach."
+        why = f"“{loss}” missed its target. That result applies to this test alone."
+        action = "Change one assumption and compare against the same target before investing more."
+    elif win:
+        state, plan = "continue", f"Repeat the promising test · {win}"
+        why = "The measured result met the target. A repeat will show whether it holds up."
+        action = "Try a fresh group using the same success rule before increasing spend."
+    else:
+        state, plan = "explore", "Test whether customers will commit."
+        why = ("The saved results do not establish a winning approach. A quiet search cannot rule out demand."
+               if evidence else "There is no measured result for this direction yet.")
+        action = "Define a buyer, a concrete commitment and a stop rule before building."
+    return {"state": state, "plan": plan, "why": why, "next": action, "evidence": evidence, "updated_at": updated}
+
+
+_QUESTION = re.compile(
+    r"(?:(?:show|explain|tell me) (?:me )?(?:the |our |my )?(?:current )?(?:plan|idea history|pivot history)"
+    r"|what(?:['’]s| is) (?:the |our |my )?(?:current )?plan"
+    r"|why (?:this plan|(?:did we|did you) (?:pivot|change course))"
+    r"|what (?:changed|influenced (?:this|the|our) plan|are we doing next))"
+    r"(?:[?,. ]+and why)?[!?. ]*", re.I)
+
+
+def answer(venture_id, text):
+    if not _QUESTION.fullmatch(text.strip()):
+        return None
+    from app.db.models import Venture
+    from app.state import db
+    from app.ventures.idea_page import history
+
+    with db()() as session:
+        venture = session.get(Venture, venture_id)
+        plan = current(session, venture)
+        timeline = history(session, venture)
+    current_idea = next((entry for entry in timeline if entry["current"]), None)
+    lines = [f"**Plan**\n{plan['plan']}", f"**Why**\n{plan['why']}", f"**Next**\n{plan['next']}"]
+    if current_idea:
+        lines.insert(0, "**Current idea**\n" + current_idea["summary"])
+    if plan["evidence"]:
+        lines.append("**Evidence**\n" + "\n".join("- " + item["text"] for item in plan["evidence"][:5]))
+    if len(timeline) > 1:
+        lines.append("**Recent changes**\n" + "\n".join(
+            f"- {item['created_at'][:10]} · {item['source']} · {item['summary']}" +
+            (f" · {item['reason']}" if item["reason"] else "") for item in timeline[:5]))
+    return "\n\n".join(lines)
