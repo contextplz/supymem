@@ -181,7 +181,7 @@ const LOCAL_GUIDE_CAPABILITIES: readonly GuideCapability[] = [
     prompt: "Run a founder review now.", destination: "overview", action: "Open chat", privateChat: true, requires: ["routines"] },
   { id: "routines", title: "Schedule a morning review", topic: "Work & memory", stages: allStages,
     description: "Keep Supymem open and your computer awake. Charlie can check saved evidence and draft the next step in a private chat.",
-    result: "Check the schedule and quiet hours in Company controls. Reviews can use your model budget. To stop, ask Charlie to pause the routine.",
+    result: "Say “Pause my founder review” or “Resume my founder review”. Change quiet hours in Company controls. Reviews use your model budget.",
     prompt: "Every morning run a founder review.", destination: "overview", action: "Open chat", privateChat: true, requires: ["routines"] },
   { id: "model-build", title: "Build a small app with your model", topic: "Website", stages: allStages,
     description: "In Builds, choose Build with my model. Describe one task, such as checking an invoice against a purchase order. No coding subscription is required.",

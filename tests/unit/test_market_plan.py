@@ -211,3 +211,27 @@ def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches
     assert "demand" in plan["why"]
     assert "Request a quote" in plan["evidence"][0]["text"]
     assert "Stop if fewer" not in plan["evidence"][0]["text"]
+
+
+def test_private_chat_schedules_pauses_and_resumes_one_founder_review(local_owner_app):
+    from uuid import uuid4
+    from tests.company_os_harness import company_os_test_client, configure_local_test_model
+    from app.core.local_secrets import update_settings
+
+    with company_os_test_client(local_owner_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        configure_local_test_model()
+        update_settings("capabilities", {"routines": True, "background_work": True, "content": True}, {})
+        venture = client.post("/ventures", json={"raw_idea": "Check invoices for agencies", "start": False}).json()
+        root = f"/ventures/{venture['id']}"
+        chat = client.post(root + "/chat/conversations", json={"idempotency_key": uuid4().hex}).json()
+
+        def send(message):
+            response = client.post(root + "/chat", json={"message": message,
+                "conversation_id": chat["id"], "idempotency_key": uuid4().hex})
+            assert response.status_code == 200, response.text
+            return response.json()["body_md"]
+
+        assert "routine is saved" in send("Every morning run a founder review.")
+        assert "routine is paused" in send("Pause my daily founder review.")
+        assert "Next run" in send("Resume my founder review.")
+        assert send("List my routines").count("Private founder review") == 1

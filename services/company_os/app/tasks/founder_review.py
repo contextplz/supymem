@@ -15,6 +15,7 @@ from app.tasks.contracts import Contract
 from app.tasks.locks import lock_step, lock_task
 
 SKILL = "tasks.founder_review"
+TITLE = "Private founder review"
 
 
 def requested(work):
@@ -24,7 +25,7 @@ def requested(work):
 
 
 def contract(work):
-    return Contract(title="Private founder review", goal=work, estimate_seconds=180,
+    return Contract(title=TITLE, goal=work, estimate_seconds=180,
         done_test={"type": "deterministic", "spec": {"predicate": "all_steps_verified"}},
         steps=[{"title": "Prepare the next step from saved evidence", "skill": SKILL,
                 "done_test": {"type": "deterministic", "spec": {"predicate": "workflow_receipt"}}}])

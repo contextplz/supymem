@@ -30,6 +30,7 @@ class ChatAction:
 _ACTIONS = (
     ChatAction("routines.create", "cap.write.work_start", "routines.action", required_permission="request_work"),
     ChatAction("routines.list", "cap.read.venture_status", "routines.action", required_permission="read"),
+    ChatAction("routines.resume", "cap.write.work_start", "routines.action", required_permission="request_work"),
     ChatAction("routines.pause", "cap.autopilot.pause", "routines.action", required_permission="request_work"),
     ChatAction("routines.delete", "cap.autopilot.pause", "routines.action", required_permission="request_work"),
     ChatAction("routines.approve", "cap.write.work_start", "routines.action", True, required_permission="request_work"),
@@ -231,7 +232,7 @@ _LOCAL_CAPABILITIES = {
         "background_work": ("autopilot.god_on", "god_mode.request", "work.start", "gtm.auto_search"),
         "build_with_my_tool": ("build.tool.start",),
         "run_for_me_experiments": ("experiment.beliefs.approve",),
-        "routines": ("routines.create", "routines.approve"),
+        "routines": ("routines.create", "routines.resume", "routines.approve"),
         "connected_apps": ("social_guide", "social_status", "experiment.export_sheet",
                            "experiment.survey.link", "experiment.tools.link"),
         "content": ("content.drafts", "outreach.draft", "outreach.drafts", "gtm.draft_rewrite"),

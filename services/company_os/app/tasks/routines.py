@@ -668,6 +668,13 @@ def command(text):
         return "routines.create", {"goal": phrase}
     if re.fullmatch(r"(?:show|list) (?:my |the )?routines[.!?]?|(?:my )?routines[.!?]?", phrase, re.I):
         return "routines.list", {}
+    if is_local():
+        review = re.fullmatch(r"(pause|resume) (?:my |the |our )?(?:daily |private )?founder reviews?[.!]?", phrase, re.I)
+        if review:
+            from app.tasks.founder_review import TITLE
+            return "routines." + review[1].lower(), {"routine_id": TITLE}
+        if resume_request := re.fullmatch(r"resume (?:my )?routine (.+)", phrase, re.I):
+            return "routines.resume", {"routine_id": resume_request[1]}
     match = re.fullmatch(r"(pause|delete|remove) (?:my )?routine\s+(.+)", phrase, re.I)
     if match:
         return "routines.pause" if match[1].lower() == "pause" else "routines.delete", {"routine_id": match[2]}
@@ -706,7 +713,20 @@ async def action(venture_id, name, payload):
         return {"kind": "text", "body_md": body, "actions": [] if is_local() else [approval_card(item) for item in items if item["state"] == "submitted"]}
     elif name == "routines.approve":
         body = approve(venture_id, payload["routine_id"], payload.get("approval_digest"))
+    elif name in {"routines.pause", "routines.delete", "routines.resume"}:
+        try:
+            if name == "routines.resume":
+                item = resume(venture_id, payload["routine_id"])
+                body = f"Your routine is active. Next run: {_next_run(item)}."
+            else:
+                change(venture_id, payload["routine_id"], delete=name == "routines.delete")
+                body = "Your routine is deleted." if name == "routines.delete" else "Your routine is paused. No further steps will start."
+        except RoutineBlocked as exc:
+            body = str(exc)
+        except HTTPException as exc:
+            if not is_local() or exc.status_code != 404:
+                raise
+            body = "I couldn’t identify one schedule. Ask “List my routines” and use the ID beside the one you want."
     else:
-        change(venture_id, payload["routine_id"], delete=name == "routines.delete")
-        body = "Your routine is deleted." if name == "routines.delete" else "Your routine is paused. No further steps will start."
+        raise ValueError("Unknown routine action")
     return {"kind": "text", "body_md": body, "actions": []}

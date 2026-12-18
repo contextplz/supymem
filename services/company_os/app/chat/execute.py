@@ -156,7 +156,7 @@ def _action_capability(action_name: str, payload: dict) -> str | None:
         return "content"
     if action_name in {"social_connect", "social_post"}:
         return "connected_apps"
-    if action_name in {"routines.create", "routines.approve"}:
+    if action_name in {"routines.create", "routines.resume", "routines.approve"}:
         return "routines"
     if action_name in {"autopilot.god_on", "gtm.automate", "gtm.auto_first"}:
         return "background_work"
@@ -506,7 +506,7 @@ async def _execute_action(
         return blocked
 
     if action_name.startswith("routines."):
-        if action_name in {"routines.create", "routines.approve"} and (blocked := local_capability_reply("routines")):
+        if action_name in {"routines.create", "routines.resume", "routines.approve"} and (blocked := local_capability_reply("routines")):
             return blocked
         if action_name == "routines.approve":
             if not confirmation_message_id:
