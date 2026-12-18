@@ -48,6 +48,12 @@ function harness(domain) {
   };
 }
 
+test('routine guidance explains how to get a fresh private review after a pilot', async () => {
+  const app = harness('home_cooks');
+  app.render(); await tick();
+  assert.ok(nodes(app.render()).some(node => node.type === 'p' && /Add pilot result.*new private review/.test(node.props.children)));
+});
+
 test('17: you can reread a routine after an uncertain change without replaying it', async () => {
   for (const domain of ['warehouse_operators', 'home_cooks']) {
     const app = harness(domain); app.render(); await tick(); app.setSuccess(false);

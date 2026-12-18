@@ -31,7 +31,9 @@ Model calls can include your idea, saved preferences, research, build status and
 
 ## Work while you’re away
 
-In a private chat, ask “Run a founder review now.” Charlie uses saved evidence to choose a next step and prepare a private draft. To build on a draft with sources, ask in the same chat. Charlie can use the latest cited draft there. For a recurring review, ask “Every morning run a founder review.” Keep the desktop app open and the computer awake. An unchanged review can skip a model call. Open **Company controls** to adjust time zones and quiet hours. Ask “Pause routine Private founder review” to stop it. Reviews can use your model budget. They can’t send, publish or spend on your behalf.
+In a private chat, ask “Run a founder review now.” Charlie uses saved evidence to choose a next step and prepare a private draft. To build on a draft with sources, ask in the same chat. Charlie can use the latest cited draft there. Choose **Add pilot result** or type “Pilot result: 4 of 10 trials passed. We needed 8.” Charlie compares it with the previous review in that chat and prepares the next private work immediately. Mark simulations explicitly. A reported result is not a verified payment.
+
+For a recurring review, ask “Every morning run a founder review.” Keep the desktop app open and the computer awake. An unchanged review can skip a model call. Open **Company controls** to adjust time zones and quiet hours. Ask “Pause routine Private founder review” to stop it. Reviews can use your model budget. They can’t send, publish or spend on your behalf.
 
 ## Draft a form on Mac or Windows
 

@@ -1934,6 +1934,25 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         )
         return {**reply, "id": saved.get("id")}
 
+    if is_local() and not question_id and not reply_to_question and text.strip().casefold().startswith("pilot result:"):
+        from app.chat.conversations import resolve
+        from app.chat.store import list_messages
+        from app.tasks import routines
+
+        note = text.split(":", 1)[1].strip()
+        if resolve(venture_id).visibility != "private":
+            return append_message(venture_id, role="assistant", body_md="Open New chat to record a private pilot result.")
+        if not note or len(note) > 3900:
+            return append_message(venture_id, role="assistant", body_md="After Pilot result: describe what happened in 1 to 3,900 characters.")
+        if not routines.enabled():
+            return append_message(venture_id, role="assistant", body_md="Enable routines in Settings to review pilot results.")
+        previous = next((m for m in reversed(list_messages(venture_id)) if m.get("kind") == "pilot_result"), None)
+        record = "Pilot result: " + note
+        if not previous or previous["body_md"] != record:
+            append_message(venture_id, role="user", body_md=record, kind="pilot_result")
+        reply = await execute_action(venture_id, "routines.create", payload={"goal": "Run a founder review now."}, actor_subject=actor_subject)
+        return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"], actions=reply["actions"])
+
     if not question_id and not reply_to_question and text.strip().casefold().startswith("record page counts:"):
         import json
         append_message(venture_id, role="user", body_md=text)

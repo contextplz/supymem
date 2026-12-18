@@ -1401,3 +1401,55 @@ def test_review_recovers_reported_criteria_only_from_the_same_idea(local_routine
         report("edited", "Current criterion.", 3)
         current = _latest_test(session, wid, vid, "edited")
         assert "earlier_revision" not in current and current["untrusted"]["decision_rule"] == "Current criterion."
+
+
+def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch):
+    from app.credits import metered
+    from app.db.models import ChatMessage, MoneyLedgerEntry
+    from app.db.supymem_models import Experiment, IdeaSession, IdeaRevision
+    from app.tasks import founder_review, usage
+    from app.chat.router import _handle_message
+
+    env, case = local_routine_env, local_routine_env["case"]
+    for model in (Experiment, IdeaSession, IdeaRevision, MoneyLedgerEntry):
+        model.__table__.create(env["factory"].kw["bind"], checkfirst=True)
+    calls = []
+
+    async def model(messages, **options):
+        facts = json.loads(messages[1]["content"])
+        calls.append(facts)
+        reservation = usage.before_call(120, 200)
+        usage.after_call(reservation, 80, 120)
+        review = dict(source="pilot", why="This is simulated.", next_step="Check the discrepancy.",
+                      draft="Use five invoices." if len(calls) == 1 else "Hold the offer and revise the test.")
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
+            message=SimpleNamespace(content=json.dumps(review)))])
+
+    monkeypatch.setattr(metered, "llm", model)
+    def send(note):
+        env["clock"][0] += timedelta(seconds=30)
+        return asyncio.run(_handle_message(case["venture"], "Pilot result: " + note, actor_subject=case["actor"]))
+    with founder(case):
+        first = send("Simulation only. Three trial runs passed. No real buyer.")
+        assert first["kind"] == "founder_review" and "five invoices" in first["body_md"], first
+        assert "Three trial runs" in str(calls[0]["pilot"])
+        assert "payments" not in calls[0]
+        assert "five invoices" in send("Simulation only. Three trial runs passed. No real buyer.")["body_md"]
+        assert len(calls) == 1
+        assert "Hold the offer" in send("Simulation only. Two missed errors.")["body_md"]
+        assert "Two missed errors" in str(calls[-1]["pilot"])
+        assert "five invoices" in str(calls[-1]["pilot"])
+        assert len(calls) == 2
+        assert "Hold the offer" in asyncio.run(founder_review.run_now(case["venture"]))["body_md"]
+        assert len(calls) == 2
+        assert send("")["kind"] != "founder_review"
+        assert len(calls) == 2
+        item = asyncio.run(env["routines"].create(case["venture"], "Every morning run a founder review"))
+    from app.db.task_models import Task
+    with env["factory"]() as session:
+        env["clock"][0] = session.get(Task, item["id"]).next_fire_at.replace(tzinfo=timezone.utc)
+    local_worker_job(env, "routines.fire")
+    with env["factory"]() as session:
+        assert session.scalar(select(Task.id).where(Task.create_key.startswith("routine-run:"))) is None
+    with env["factory"]() as session:
+        assert session.scalar(select(func.count()).select_from(ChatMessage).where(ChatMessage.kind == "pilot_result")) >= 2

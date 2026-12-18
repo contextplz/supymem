@@ -906,6 +906,9 @@ def test_local_chat_posts_only_a_changed_idle_recommendation(env, monkeypatch, i
         return [body for body, _ in _messages(venture_id, "next_moves")]
 
     monkeypatch.setattr(next_moves, "compose", card)
+    save("assistant", "Hold the offer until the private test passes.", kind="founder_review")
+    load()
+    assert not recommendations()
     save("assistant", "Your idea is saved.")
     load()
     load()

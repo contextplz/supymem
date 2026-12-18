@@ -10,7 +10,7 @@ const {cases} = require('../../test-fixtures/chat-contract/messages.json');
 const src = resolve(__dirname, '../..');
 const conversationId = 'thread_contract';
 
-function setup() {
+function setup(onButton) {
   const modules = new Map(), states = [], storage = new Map();
   let cursor, venture, request, history, post, saved, capabilities;
   const window = {__SUPYMEM__: {mode: 'local'}, setTimeout() {}, matchMedia: () => ({matches: false}), localStorage: {
@@ -33,6 +33,13 @@ function setup() {
     const module = {exports: {}};
     modules.set(file, module);
     const localRequire = name => {
+      if (onButton && name === 'react/jsx-runtime' && file.endsWith('/ChatDock.tsx')) {
+        const runtime = require(name);
+        return {...runtime, jsx(type, props, key) {
+          if (type === 'button') onButton(props);
+          return runtime.jsx(type, props, key);
+        }};
+      }
       if (name.endsWith('.css')) return {default: new Proxy({}, {get: (_, key) => key})};
       if (name === 'react' && file.endsWith('/useVentureChat.ts')) return hooks;
       if (name === 'next/navigation') return {usePathname: () => `/v/${venture}`, useRouter: () => ({}),
@@ -91,10 +98,26 @@ function setup() {
     render(messages, streaming) {
       return renderToStaticMarkup(React.createElement(FounderUIContext.Provider, {value: 'home'},
         React.createElement(ChatDock, {messages, streaming, ventureId: venture, conversationId, variant: 'panel',
-          onSend() {}, onAction() {}, autoFocus: false})));
+          subject: 'founder', onSend() { assert.fail('Unexpected chat submission'); }, onAction() {}, autoFocus: false})));
     },
   };
 }
+
+test('a saved private review can prefill a pilot result without sending or replacing a draft', () => {
+  let action;
+  const chat = setup(button => { if (button.children === 'Add pilot result') action = button; });
+  chat.reset('ven_pilot');
+  const review = {id: 'msg_review', role: 'assistant', kind: 'founder_review', body_md: 'Try a paid pilot.'};
+  for (const change of [{role: 'user'}, {kind: 'text'}, {id: 'local-temp'}])
+    assert.doesNotMatch(chat.render([{...review, ...change}]), /Add pilot result/);
+  assert.doesNotMatch(chat.render([review], {messageId: review.id, text: 'Starting'}), /Add pilot result/);
+  assert.match(chat.render([review]), /Add pilot result/);
+  assert.equal(action.disabled, false);
+  action.onClick();
+  assert.match(chat.render([review]), /Pilot result: /);
+  assert.equal(action.disabled, true);
+  assert.equal(chat.request, null);
+});
 
 const count = (text, substring) => text.split(substring).length - 1;
 const escaped = text => text.replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;'}[char]));

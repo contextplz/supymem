@@ -488,7 +488,9 @@ async def fire(payload):
             from app.tasks import founder_review, reports
             facts = founder_review.evidence(session, task)
             review_digest = reports.payload_digest(facts)
-            if not facts or review_digest == trigger.get("review_digest"):
+            reviewed = founder_review.review_key(wid, vid, actor, conversation, review_digest)
+            if not facts or review_digest == trigger.get("review_digest") or session.scalar(
+                    select(Task.id).where(Task.create_key == reviewed, Task.state == "completed")):
                 session.commit()
                 return
         try:
@@ -515,7 +517,7 @@ async def fire(payload):
             raise
 
 
-def post(payload, body, key, conversation, actions=None):
+def post(payload, body, key, conversation, actions=None, *, kind="text"):
     from app.chat.store import append_message
     with db()() as session:
         parent = _parent(session, payload)
@@ -527,7 +529,7 @@ def post(payload, body, key, conversation, actions=None):
                 or scope.visibility != "private" or scope.id != conversation or scope.actor_id != parent.owner_person_id):
             raise ValueError("routine_output_stopped")
     try:
-        append_message(payload["venture_id"], role="assistant", body_md=body, idempotency_key=key,
+        append_message(payload["venture_id"], role="assistant", body_md=body, kind=kind, idempotency_key=key,
                        conversation_id=conversation, output_authority=authority, actions=actions or [])
     except ValueError as exc:
         if str(exc) != "routine_output_stopped":
@@ -568,7 +570,8 @@ def report(payload):
         run = session.scalar(select(TaskRun).where(TaskRun.task_id == child.id))
         artifact = (session.get(VentureDocument, "task-report:" + run.id)
                     or session.get(VentureDocument, "task-draft:" + run.id)) if run else None
-        if artifact and json.loads(child.scope_json).get("review_digest"):
+        is_review = artifact and json.loads(child.scope_json).get("review_digest")
+        if is_review:
             from app.tasks.reports import verify_report
             if not verify_report(session, task_id=child.id, run_id=run.id, workspace_id=child.workspace_id,
                                  venture_id=child.venture_id)["verified"]:
@@ -582,7 +585,8 @@ def report(payload):
         actions = [review]
         if child.state == "approval_required" and not is_local():
             actions.append(approval_card(view(parent)))
-    post(payload, body, f"routine-result:{child.id}", payload.get("conversation_id"), actions)
+    post(payload, body, f"routine-result:{child.id}", payload.get("conversation_id"), actions,
+         kind="founder_review" if is_review else "text")
 
 
 def _manual_review(text):

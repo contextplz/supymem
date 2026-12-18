@@ -1102,6 +1102,18 @@ export function ChatDock({
                   </div>
                 )}
                 {!questionExtras && actionControls}
+                {local && ventureId && !hideComposer && !activeQuestion && role === "assistant" &&
+                  m.kind === "founder_review" && m.id.startsWith("msg_") && m.id !== streaming?.messageId && (
+                  <div className={styles.actions}>
+                    <button type="button" className={cx(styles.actionLink, styles.actionPrimary)}
+                      disabled={blocked || !!composer.draft.trim()}
+                      title={composer.draft.trim() ? "Finish your draft first" : "Send a result for a new private review"}
+                      onClick={() => {
+                        composer.setDraft("Pilot result: ");
+                        inputRef.current?.focus();
+                      }}>Add pilot result</button>
+                  </div>
+                )}
                 {local && ventureId && role === "assistant" && m.id !== streaming?.messageId && !isQuestionReply(m) &&
                   <MacDocumentAction key={scope.current} ventureId={ventureId} messageId={m.id} text={parsed.text} disabled={!!disabled} />}
               </div>

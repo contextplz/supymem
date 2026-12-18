@@ -63,6 +63,7 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
   return <section className="panel-card" aria-label="Your routines" style={{overflowWrap: "anywhere"}}>
     <h3>Your routines</h3>
     <p>To schedule a private draft, open New chat and ask “Every morning run a founder review.”</p>
+    <p>Choose “Add pilot result” below a review and send what happened. Charlie runs a new private review.</p>
     {!items.length && !error && <p>You have no saved routines.</p>}
     <ul>{items.map(item => <li key={item.id}>
       <strong>{item.title}</strong> <span>{item.state}</span>
