@@ -987,6 +987,7 @@ def test_looks_right_once_queues_one_gstack_run_and_replays_are_no_ops(client, s
     first = looks_right(client, vid, base, rid)
     assert "starting the review" in first["body_md"] and first["kind"] == "idea_clarification_pending"
     assert len(_gstack_jobs(vid)) == 1
+    assert first["approved_revision_id"] == rid
     second = looks_right(client, vid, base, rid)  # double-click
     assert "already approved" in second["body_md"]
     assert len(_gstack_jobs(vid)) == 1
@@ -1061,7 +1062,7 @@ def test_edit_stays_in_chat_changes_revision_and_requires_fresh_looks_right(clie
     assert edit.status_code == 200 and "What should change" in edit.json()["body_md"]
     turn = request(client, "GET", base).json()["turns"][-1]
     assert turn["kind"] == "question" and turn["role"] == "agent"
-    assert "replaced by a newer version" in looks_right(client, vid, base, old)["body_md"]  # Edit voids the old approval
+    assert "editing" in looks_right(client, vid, base, old)["body_md"]  # Edit voids the old approval
     # The founder types the correction in chat; it answers the saved Edit question.
     from app.chat.idea_bridge import pending_question
     pending = pending_question(vid, "The customer is independent bakeries with two to five staff members", force=True)
@@ -1845,3 +1846,23 @@ def test_detail_tag_accepts_selections_without_extra_text_and_keeps_them_assumpt
         if phase == "gstack":
             with db()() as session:
                 assert answers_for(session, sid)[0]["provenance"] == "suggested_choice"
+
+
+def test_keep_original_after_opening_edit_requires_current_edit_turn(client, seen):
+    vid, base = proposed(client)
+    sid, rid = base.rsplit("/", 1)[1], _revision(client, base)
+    endpoint = f"/ventures/{vid}/chat/confirm"
+    payload = {"session_id": sid, "revision_id": rid}
+    edit = request(client, "POST", endpoint, json={"action": "idea.proposal.edit", "payload": payload})
+    keep, = edit.json()["actions"]
+    assert keep["label"] == "Keep original and start review"
+    assert keep["action"] == "idea.proposal.approve"
+    assert _gstack_jobs(vid) == []
+    for attempt in (payload, {**payload, "edit_turn_id": "wrong"}):
+        response = request(client, "POST", endpoint, json={"action": keep["action"], "payload": attempt})
+        assert "editing" in response.json()["body_md"]
+        assert _gstack_jobs(vid) == []
+    for _ in range(2):
+        response = request(client, "POST", endpoint, json={"action": keep["action"], "payload": keep["payload"]})
+        assert response.status_code == 200
+        assert len(_gstack_jobs(vid)) == 1

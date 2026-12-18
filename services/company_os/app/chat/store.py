@@ -645,7 +645,7 @@ def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample:
         "body_md": body,
         "content": prose,
         "parts": parts or [{"type": "text", "text": prose}],
-        "citations": [c for c in cites if "job_started" not in c and "next_moves" not in c and "_proactive" not in c and "confirmed_action" not in c and _RID not in c and _REPLY_TO not in c and _INTERPRETED not in c and _PARTS not in c and _IDEA_REVISION not in c and "founder_references" not in c and "gtm_search_progress" not in c and "exploration_options" not in c and "numbers_input" not in c and _LOCAL_RECOMMENDATION_STAGE not in c
+        "citations": [c for c in cites if "job_started" not in c and "next_moves" not in c and "_proactive" not in c and "confirmed_action" not in c and "approved_revision_id" not in c and _RID not in c and _REPLY_TO not in c and _INTERPRETED not in c and _PARTS not in c and _IDEA_REVISION not in c and "founder_references" not in c and "gtm_search_progress" not in c and "exploration_options" not in c and "numbers_input" not in c and _LOCAL_RECOMMENDATION_STAGE not in c
             and _RECOMMENDATION not in c and not (c.get("source") == "yc_video_quote" and c.get("href") and c["href"] in r.body_md)],
         **({"numbers_input": state} if r.role == "assistant" and (state := next(
             (c["numbers_input"] for c in cites if "numbers_input" in c), None)) else {}),
@@ -659,6 +659,7 @@ def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample:
             (c["founder_references"] for c in cites if "founder_references" in c), None)) else {}),
         **({_RID: rid} if (rid := next((c[_RID] for c in cites if _RID in c), None)) else {}),
         **({_REPLY_TO: anchor} if (anchor := next((c[_REPLY_TO] for c in cites if _REPLY_TO in c), None)) else {}),
+        **({"approved_revision_id": approved} if (approved := next((c["approved_revision_id"] for c in cites if "approved_revision_id" in c), None)) else {}),
         **({"confirmed_action": receipt} if (receipt := next((c["confirmed_action"] for c in cites if "confirmed_action" in c), None)) else {}),
         "actions": actions,
         "created_at": (r.created_at.isoformat().replace("+00:00", "Z") + ("Z" if r.created_at.tzinfo is None else "")) if r.created_at else None,

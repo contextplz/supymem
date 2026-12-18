@@ -1307,7 +1307,8 @@ def _skip_and_confirm(venture_id: str, payload: dict[str, Any], actor_subject: s
 async def _first_site_test(venture_id: str, payload: dict, reply: dict) -> dict:
     # Freeform confirmations can contain limits such as "do not research yet".
     revision_id = reply.pop("_first_test_revision", None)
-    if not revision_id or not is_local() or set(payload) != {"session_id", "revision_id"}:
+    if not revision_id or not is_local() or set(payload) not in (
+            {"session_id", "revision_id"}, {"session_id", "revision_id", "edit_turn_id"}):
         return reply
     from app.chat import site_trial
 

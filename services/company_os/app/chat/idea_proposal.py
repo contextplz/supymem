@@ -293,6 +293,18 @@ def _is_open_proposal(row: IdeaSession, rid: str, latest: ClarifierTurn | None) 
             and latest.role == "agent" and latest.kind == "proposal" and latest.revision_id == rid)
 
 
+def _editing(row, rid, latest):
+    return (row.state == "reviewing" and row.current_revision_id == rid and latest is not None
+            and latest.revision_id == rid and latest.role == "agent" and latest.kind == "question"
+            and latest.text == EDIT_QUESTION)
+
+
+def _edit_reply(sid, rid, turn_id, body=EDIT_QUESTION):
+    return _reply(body, "idea_clarification_ready", [
+        {"label": "Keep original and start review", "action": "idea.proposal.approve",
+         "payload": {"session_id": sid, "revision_id": rid, "edit_turn_id": turn_id}, "style": "secondary"}])
+
+
 def approve(venture_id: str, payload: dict) -> dict[str, Any]:
     from app.core.fsm import advance
     from app.core.jobs import enqueue
@@ -304,8 +316,11 @@ def approve(venture_id: str, payload: dict) -> dict[str, Any]:
             session.commit()
             return _reply("You already approved this proposal, so I did not start it again. "
                           "The idea review continues in this chat.", "idea_clarification_pending")
-        if not _is_open_proposal(row, rid, latest):
-            session.commit()
+        if _editing(row, rid, latest):
+            if payload.get("edit_turn_id") != latest.id:
+                return _edit_reply(row.id, rid, latest.id,
+                    "You’re editing this proposal. Send a correction or keep the original. Nothing has started.")
+        elif "edit_turn_id" in payload or not _is_open_proposal(row, rid, latest):
             return _STALE
         advance(session, row, "clarifying")
         advance(session, row, "validating")
@@ -321,7 +336,7 @@ def approve(venture_id: str, payload: dict) -> dict[str, Any]:
 
     reply = _reply("Thanks. I'm starting the review of this proposal. I'll ask a few questions "
                   "here in chat; you can answer or skip them. Nothing was built or sent.", "idea_clarification_pending")
-    reply["citations"] = idea_references(structured)
+    reply["citations"] = [*idea_references(structured), {"approved_revision_id": rid}]
     if structured.get("_test_requested") is True and structured.get("_selected_test") and not structured.get("_questions_skipped"):
         reply["_first_test_revision"] = rid
     return reply
@@ -332,17 +347,16 @@ def edit(venture_id: str, payload: dict) -> dict[str, Any]:
 
     with db()() as session:
         row, rid, latest = _locked(session, venture_id, payload)
-        if (latest is not None and latest.role == "agent" and latest.kind == "question"
-                and latest.text == EDIT_QUESTION and latest.revision_id == rid and row.current_revision_id == rid):
-            session.commit()
-            return _reply(EDIT_QUESTION, "idea_clarification_ready")  # replayed Edit: same saved question
+        if _editing(row, rid, latest):
+            return _edit_reply(row.id, rid, latest.id)
         if not _is_open_proposal(row, rid, latest):
             session.commit()
             return _STALE
         # A saved agent question makes the founder's next chat message the
         # correction (chat.idea_bridge.pending_question -> idea.service.post_message).
-        session.add(ClarifierTurn(id=new_id("ict"), session_id=row.id, workspace_id=row.workspace_id,
+        turn_id, sid = new_id("ict"), row.id
+        session.add(ClarifierTurn(id=turn_id, session_id=sid, workspace_id=row.workspace_id,
                                   venture_id=row.venture_id, turn=_next_turn_number(session, row.id),
                                   role="agent", kind="question", text=EDIT_QUESTION, revision_id=rid, created_at=utcnow()))
         session.commit()
-    return _reply(EDIT_QUESTION, "idea_clarification_ready")
+    return _edit_reply(sid, rid, turn_id)
