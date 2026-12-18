@@ -1,5 +1,6 @@
 """Bounded samples of public sites. Search results supply URLs, never evidence."""
 import asyncio
+from itertools import islice
 import re
 from urllib.parse import urljoin, urlsplit
 
@@ -7,6 +8,7 @@ import httpx
 from lxml import etree, html
 from tldextract import TLDExtract
 
+from app.gtm.enrich import classify
 from app.gtm.scrapy_leads import _seed_url
 from app.intake.assets import public_site_url
 from app.research import local_providers
@@ -64,21 +66,37 @@ def _excerpt(page: str, url: str, metadata: dict) -> tuple[str, str]:
     return title, _plain(" ".join([" ".join(dict.fromkeys(files))[:700], *doc.itertext()]))
 
 
+def _segment(query: str) -> str:
+    # Sampling on the condition being tested would bias the observed match rate.
+    prefix = re.split(r"\bfor the phrase\b", query, maxsplit=1, flags=re.I)
+    audience, *rest = re.split(r"\b(?:websites|sites|pages)\b", prefix[0], maxsplit=1, flags=re.I)
+    if not rest:
+        return query
+    audience = re.sub(r"^public\b\s*", "", audience.strip(), flags=re.I)
+    location = rest[0] if len(prefix) > 1 else re.split(r"\bfor\b", rest[0], maxsplit=1, flags=re.I)[0]
+    return " ".join(part for part in (audience, re.sub(r"^of\s+", "", location.strip(), flags=re.I)) if part) or query
+
+
 async def read_sites(query: str, limit: int) -> list[dict]:
-    """Read at most 20 sites, in search order, counting the final domain only once."""
+    """Read up to 20 distinct sites. Only unbilled reads can replace failed pages."""
+    from app.autopilot.outreach import _AGGREGATORS
+
     if limit <= 0 or not query.strip():
         return []
     limit = min(limit, 20)
     deadline = asyncio.get_running_loop().time() + 60
-    async with asyncio.timeout(60):
-        hits = await local_providers.local_search(query, limit=limit)
-    candidates = {}
-    for hit in hits:
-        url = hit.get("url") if isinstance(hit, dict) else None
-        if domain := _domain(url):
-            candidates.setdefault(domain, url)
-            if len(candidates) == limit:
-                break
+    settings = local_providers._values()
+    provider = settings.get("provider") or "builtin"
+    segment = _segment(query.strip())
+    # Preserve configured search limits for providers that bill by batch or cap result counts.
+    pool = 2 * limit if provider in {"builtin", "openai"} else limit
+    attempts = limit if settings.get("firecrawl_url") or provider in {"tavily", "firecrawl"} else 2 * limit
+    queries = [f"{segment} official websites"]
+    if provider == "openai":
+        queries = [f"Find {pool} distinct official websites for {segment}. "
+                   "One URL per business. Exclude directories and lists. Keep snippets short."]
+    elif provider == "builtin":
+        queries.append(segment)
 
     async def read(url: str) -> dict | None:
         remaining = min(8, deadline - asyncio.get_running_loop().time())
@@ -89,23 +107,47 @@ async def read_sites(query: str, limit: int) -> list[dict]:
                 page = await local_providers.fetch_page(url, timeout_s=remaining, main_only=False)
             metadata = getattr(page, "metadata", {})
             final = metadata.get("url", metadata.get("sourceURL", url))
-            if not _domain(final) or not page.strip():
+            if not (domain := _domain(final)) or domain in _AGGREGATORS or not page.strip():
                 return None
             title, text = _excerpt(page, final, metadata)
-            if text:
+            if text and classify(final, title) == "company":
                 return {"url": final, "title": _plain(title)[:200], "excerpt": text[:1800]}
         except (ValueError, OSError, httpx.HTTPError, etree.ParserError):
             return None
         return None
 
     results = {}
-    urls = list(candidates.values())
-    # Avoid queuing additional billed reads after an account or credit failure.
-    for index in range(0, len(urls), 2):
-        batch = [read(url) for url in urls[index:index + 2]]
-        for row in await asyncio.gather(*batch, return_exceptions=True):
-            if isinstance(row, BaseException):
-                raise row
-            if row:
-                results.setdefault(_domain(row["url"]), row)
+    attempted = set()
+
+    def candidates(hits):
+        for hit in hits:
+            url = hit.get("url") if isinstance(hit, dict) else None
+            domain = _domain(url)
+            if (domain and domain not in attempted and domain not in results and domain not in _AGGREGATORS
+                    and classify(url, str(hit.get("title") or "")) == "company"):
+                attempted.add(domain)
+                yield url
+
+    for index, search in enumerate(queries):
+        if len(results) >= limit or len(attempted) >= attempts or deadline <= asyncio.get_running_loop().time():
+            break
+        if index and (local_providers._values().get("provider") or "builtin") != "builtin":
+            break
+        with local_providers.collect_search_diagnostics() as diagnostics:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    hits = await local_providers.local_search(search, limit=pool)
+            except (ValueError, TimeoutError, httpx.HTTPError):
+                if index:
+                    break  # Optional built-in expansion must not discard earlier reads.
+                raise
+        urls = candidates(hits)
+        while batch := list(islice(urls, min(2, limit - len(results), attempts - len(attempted)))):
+            for row in await asyncio.gather(*(read(site) for site in batch), return_exceptions=True):
+                if isinstance(row, BaseException):
+                    raise row
+                if row:
+                    results.setdefault(_domain(row["url"]), row)
+        if any(item.get("reason") in {"search_engine_limited", "search_budget_exhausted"} for item in diagnostics.values()):
+            break
     return list(results.values())

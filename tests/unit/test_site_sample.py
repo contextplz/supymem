@@ -13,10 +13,14 @@ def sample(monkeypatch):
     from app.research import local_providers, site_sample
     from app.signals.research import ScrapedText
 
-    def run(pages, limit=20):
+    def run(pages, limit=20, *, query="local businesses", provider="openai", searches=None, reader=""):
+        monkeypatch.setattr(local_providers, "_values", lambda: {"provider": provider, "firecrawl_url": reader})
         run.calls = []
         hits = [{"url": url, "title": "Invented title", "snippet": "Invented result"} for url in pages]
-        search = AsyncMock(return_value=hits)
+        async def discover(query, *, limit):
+            return (searches.pop(0) if searches is not None else hits)[:limit]
+
+        run.search = AsyncMock(side_effect=discover)
 
         async def fetch(url, *, main_only, timeout_s):
             run.calls.append(url)
@@ -27,9 +31,9 @@ def sample(monkeypatch):
             text, metadata = result
             return ScrapedText(text, metadata=metadata, usage={})
 
-        monkeypatch.setattr(local_providers, "local_search", search)
+        monkeypatch.setattr(local_providers, "local_search", run.search)
         monkeypatch.setattr(local_providers, "fetch_page", fetch)
-        rows = asyncio.run(site_sample.read_sites("local businesses", limit))
+        rows = asyncio.run(site_sample.read_sites(query, limit))
         return rows, run.calls
 
     return run
@@ -127,3 +131,68 @@ def test_credit_error_stops_later_batches(sample):
         sample({"https://orchid.co.in": CreditsUnavailable(), "https://blossom.co.in": TimeoutError(),
                 "https://wrong.co.in": AssertionError("another paid read")})
     assert "https://wrong.co.in" not in sample.calls
+
+
+def test_one_search_replaces_unreadable_duplicates_and_directories_without_selecting_on_outcome(sample):
+    query = "public Bengaluru café websites for difficult PDF menus"
+    pages = {
+        "https://www.yelp.com/biz/one": ("directory", {}),
+        "https://www.instagram.com/two/": ("social page", {}),
+        "https://broken.in": TimeoutError(),
+        "https://redirect.in": ("Actual home", {"url": "https://coffee.in/main"}),
+        "https://coffee.in": ("redundant read", {}),
+        "https://other.in": ("Duplicate", {"url": "https://coffee.in/menu"}),
+        **{f"https://cafe{n}.in": ("Readable", {}) for n in range(30)},
+    }
+    rows, calls = sample(pages, query=query)
+    sample.search.assert_awaited_once()
+    search = sample.search.await_args
+    assert 20 < search.kwargs["limit"] <= 60
+    assert "Bengaluru café" in search.args[0] and "PDF" not in search.args[0]
+    assert len(rows) == len({row["url"] for row in rows}) == 20
+    assert rows[0]["url"] == "https://coffee.in/main"
+    assert "https://coffee.in" not in calls and len(calls) == 22
+
+
+@pytest.mark.parametrize("provider,reader", [("tavily", ""), ("firecrawl", "https://reader.example"),
+                                              ("openai", "https://reader.example")])
+def test_paid_reader_backfill_keeps_the_original_read_budget(sample, provider, reader):
+    pages = {f"https://site{n}.com": TimeoutError() for n in range(12)}
+    rows, calls = sample(pages, 4, query="public payroll software sites for prices", provider=provider, reader=reader)
+    assert not rows and len(calls) == 4
+    sample.search.assert_awaited_once()
+    if provider == "firecrawl":
+        assert sample.search.await_args.kwargs["limit"] == 4
+
+
+def test_builtin_can_expand_a_short_sample_without_revisiting_sites(sample):
+    pages = {f"https://local{n}.com": ("Our supplier", {}) for n in range(3)}
+    hits = [{"url": url} for url in pages]
+    rows, calls = sample(pages, 3, query="industrial supplier websites in Oregon for pricing",
+                         provider="builtin", searches=[hits[:1], hits])
+    assert len(rows) == len(calls) == 3
+    searches = [call.args[0] for call in sample.search.await_args_list]
+    assert len(set(searches)) == 2 and all("Oregon" in q and "pricing" not in q for q in searches)
+
+
+def test_phrase_check_preserves_the_whole_segment_but_not_the_answer(sample):
+    query = "public websites of advisers for freelancers in Chicago for the phrase “fixed price”"
+    sample({}, 6, query=query)
+    sample.search.assert_awaited_once()
+    search = sample.search.await_args.args[0]
+    assert "advisers for freelancers in Chicago" in search and "fixed price" not in search
+
+
+def test_built_in_rate_limit_suppresses_the_extra_query(sample, monkeypatch):
+    from app.research import local_providers
+
+    async def limited(query, *, limit):
+        local_providers.search_diagnostics.get()["fixture"] = {"reason": "search_engine_limited"}
+        return []
+
+    monkeypatch.setattr(local_providers, "_values", lambda: {"provider": "builtin"})
+    search = AsyncMock(side_effect=limited)
+    monkeypatch.setattr(local_providers, "local_search", search)
+    from app.research.site_sample import read_sites
+    assert asyncio.run(read_sites("payroll sites for pricing", 3)) == []
+    search.assert_awaited_once()
