@@ -28,7 +28,7 @@ In [Settings > Capabilities](docs/self-hosting/configuration.md#your-capabilitie
 
 Start a venture with a goal and a limit. For example,
 
-> I have five hours a week and no audience. Pick a B2B service I could sell on my own. Choose a customer and a price. Run a private test before building anything. Don’t contact anyone, publish or create accounts.
+> I have five hours a week and no audience. Pick a B2B service I could sell on my own. Choose a customer and a price. Run the first test. Don’t build anything, contact anyone, publish or create accounts.
 
 Review the proposed test and its stop rule. After it runs, ask **“What’s our plan and why?”** Check the sources in chat. If Charlie read six sites but only one fit the customer description, you have one observation. You still need evidence that someone will pay.
 
