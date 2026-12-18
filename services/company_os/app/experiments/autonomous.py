@@ -763,6 +763,9 @@ def select_runnable(snapshot, provider):
             if cached and cached.get("icp") != scan_icp:
                 cached = None
             if cached:
+                # Reusing the demand scan changes cost, not the market question or search terms.
+                from app.experiments import engine
+                original_inputs = engine.input_fingerprint({**base, "icp": scan_icp, "runner": "scan", "queries": queries})
                 queries, pages, page_price = [], 0, 0
                 variants[0]["params"]["queries"] = []
             llm_ceiling = 0
@@ -796,7 +799,7 @@ def select_runnable(snapshot, provider):
                     **({"approach": recipe["approach"]} if recipe.get("approach") else {}),
                     **({"competitor_topic": topic} if topic else {}),
                     **({"broader_queries": broader} if broader else {}),
-                    **({"reused_demand": cached} if cached else {}), "method": recipe["method"].format(pages=pages)})
+                    **({"reused_demand": cached, "input_fingerprint": original_inputs} if cached else {}), "method": recipe["method"].format(pages=pages)})
     from app.connections import feedback_mining
     if not is_local() or _local_enabled("connected_apps"):
         specs.extend(feedback_mining.specs(snapshot, base))
