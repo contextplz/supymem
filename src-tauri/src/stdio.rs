@@ -298,11 +298,19 @@ pub(crate) fn coding_process_finished(pid: u32) -> Result<bool, String> {
 pub(crate) fn stop_coding_tree(pid: u32) -> Result<(), String> {
     let retry = "Your coding tool has not stopped yet. Select Stop again in Builds. If it still runs, quit your coding tool before reopening your app.";
     #[cfg(unix)] {
-        if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0
-            && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
-            return Err(retry.into());
-        }
+        // A fork already in progress can finish after the first signal. The
+        // caller keeps the group leader unreaped until we verify the whole group.
         for _attempt in 0..100 {
+            if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0 {
+                match std::io::Error::last_os_error().raw_os_error() {
+                    Some(libc::ESRCH) => {}
+                    // macOS can deny a signal to an already exited, unreaped child.
+                    // Still require ps to confirm there are no live group members.
+                    #[cfg(target_os = "macos")]
+                    Some(libc::EPERM) if coding_process_finished(pid)? => {}
+                    _ => return Err(retry.into()),
+                }
+            }
             let output = Command::new("/bin/ps").args(["-axo", "pgid=,stat="])
                 .output().map_err(|_| retry.to_string())?;
             if !output.status.success() { return Err(retry.into()); }
