@@ -26,28 +26,27 @@ Choose **Connect a model** and enter your provider’s model name and API key, o
 
 In [Settings > Capabilities](docs/self-hosting/configuration.md#your-capabilities), enable **Research** and **Run your experiments**.
 
-1. Start a venture. “I want to help freight brokers spot duplicate charges on carrier invoices.”
-2. Ask “Run a competitor scan. Find tools that already check freight invoices.” Open the sources and check what each product does.
-3. Ask “Design a test I can run with three brokers before I build anything.” Record what happened in **Experiments**.
-4. For a private review, enable **Routines**, **Background work** and **Draft content** in Capabilities. Choose **New chat** and ask “Run a founder review now.” This runs once. Use **Add pilot result** in that chat to compare your outcome with the target. Label simulations clearly.
+Start a venture with a goal and a limit. For example,
 
-To schedule daily reviews, choose a time and time zone in **Company controls > Your routines**. Pause them there anytime. Keep the app open and the computer awake. Reviews use your model budget and prepare private drafts without sending or publishing.
+> I have five hours a week and no audience. Pick a B2B service I could sell on my own. Choose a customer and a price. Run a private test before building anything. Don’t contact anyone, publish or create accounts.
+
+Review the proposed test and its stop rule. After it runs, ask **“What’s our plan and why?”** Check the sources in chat. If Charlie read six sites but only one fit the customer description, you have one observation. You still need evidence that someone will pay.
+
+[Run a private review or schedule the next one](docs/self-hosting/first-venture.md#review-the-results). Scheduled work uses your model budget and needs the app open and the computer awake.
 
 ## Build and draft
 
-- **Builds > Build with my model** creates a small browser app without a coding subscription. Try “Flag duplicate invoice numbers in a pasted list.” The desktop app saves the ZIP in **Supymem Exports** in your home folder. Extract the ZIP, review the code and open **index.html**. Data resets on reload. The deployment guide uses your own Cloudflare Pages account.
-- **Fill a form** drafts answers in a private Chrome window. Your vision model receives the facts, questions and a screenshot of the blank draft. In private chat, try “Fill the practice YC application. Facts: ParcelLens checks freight bills for duplicate charges.” Review the filled copy and the fields left blank. Supymem cannot submit forms.
-- **Use on Mac** turns a saved reply into a new Numbers, Pages or TextEdit file. **Revise a copy** starts from Charlie’s last draft and leaves manual edits alone.
+| Task | What you get |
+| --- | --- |
+| **Builds > Build with my model** | A small browser app without a coding subscription. Try “Flag duplicate invoice numbers in a pasted list.” Extract the ZIP from **Supymem Exports** in your home folder, review the code and open **index.html**. Reloading clears the data. |
+| **Fill a form** | A private Chrome draft. Your vision model receives your facts, the questions and a screenshot of the blank draft. Review missing answers yourself. Supymem cannot submit forms. |
+| **Use on Mac** | A saved reply in a new Numbers, Pages or TextEdit file. **Revise a copy** starts from Charlie’s last draft and preserves your original file. |
 
 ## Build with your own coding tool
 
 Codex, Claude Code, Cursor and OpenCode support builds. Sign in and approve the tool in **Settings > Keys and connections > Coding tools**. Cursor requires a CLI that supports its sandbox. [Check tool requirements and permissions](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools).
 
 Choose **Builds > Build with your coding tool**. If a named tool is unavailable, Supymem does not fall back to its own builder. General app requests can use your model.
-
-## How it runs
-
-The desktop app starts and stops the local API and worker. See [desktop architecture](docs/self-hosting/DESKTOP.md) and [release checks](docs/self-hosting/ACCEPTANCE.md).
 
 ## Your data
 
@@ -60,4 +59,4 @@ Open **Settings > Keys and connections > Your data and recovery** to export your
 
 ## Contribute
 
-[Contributing](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [Apache-2.0 license](LICENSE) · [Notices](NOTICE) · [Third-party licenses](docs/self-hosting/THIRD_PARTY.md)
+[Contributing](CONTRIBUTING.md) · [Architecture](docs/self-hosting/architecture.md) · [Release checks](docs/self-hosting/ACCEPTANCE.md) · [Report a security issue](SECURITY.md) · [Apache-2.0 license](LICENSE) · [Notices](NOTICE) · [Third-party licenses](docs/self-hosting/THIRD_PARTY.md)

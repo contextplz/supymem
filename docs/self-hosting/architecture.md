@@ -1,6 +1,19 @@
 # Local architecture
 
-Your Tauri desktop owns the Python API, worker, and Next.js standalone server. The source browser launcher starts the same API and worker with a Next.js development server. Both use SQLite, local files, and saved connections. See [the architecture diagram](../../README.md#how-it-runs).
+Your Tauri desktop owns the Python API, worker, and Next.js standalone server. The source browser launcher starts the same API and worker with a Next.js development server. Both use SQLite, local files, and saved connections.
+
+```mermaid
+flowchart LR
+  subgraph Local["Your computer"]
+    UI["Desktop window"] --> API["Local API"]
+    API <--> Data[("SQLite and files")]
+    Worker["Background worker"] <--> Data
+  end
+  API & Worker --> Model["Your local or cloud model"]
+  API & Worker --> Tools["Search and connected services"]
+```
+
+[Desktop setup](DESKTOP.md) covers the installer and local services.
 
 ## Startup and shutdown
 
