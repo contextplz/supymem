@@ -9,7 +9,6 @@ import ipaddress
 import json
 import logging
 import os
-import tempfile
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -733,25 +732,17 @@ def _sample_selected() -> bool:
 @router.post("/local/providers/sample")
 async def sample_provider(request: Request):
     await _settings_body(request)
-    temporary = None
+    from app.core.local_secrets import _atomic_write
+
     try:
         root = _root()
         with _locked(root):
-            with tempfile.NamedTemporaryFile(dir=root, delete=False) as stream:
-                temporary = Path(stream.name)
-                stream.write(b"1")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, root / "sample")
-            temporary = None
+            _atomic_write(root / "sample", b"1")
         return JSONResponse(_provider_view(), headers={"Cache-Control": "no-store"})
     except LocalProviderError as exc:
         raise HTTPException(422, str(exc)) from None
     except (OSError, ValueError):
         raise HTTPException(422, "Your sample settings could not be saved. Check your data folder permissions, then retry.") from None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
 
 
 @router.post("/local/providers/test")

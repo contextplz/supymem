@@ -30,17 +30,7 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP 'Supymem Local'
           $result = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
           if ($result.ExitCode) { throw "Install failed ($($result.ExitCode))" }
-          $launcher = Join-Path $dest 'local/launcher.py'
-          $body = @'
-              try:
-                  run_runtime()
-              except BaseException as exc:
-                  import traceback
-                  for frame in traceback.extract_tb(exc.__traceback__):
-                      print(f'RuntimeError: {type(exc).__name__} {Path(frame.filename).name} {frame.name} {frame.lineno} winerror={getattr(exc, "winerror", None)}', file=sys.stderr, flush=True)
-                  raise
-          '@
-          Set-Content -LiteralPath $launcher -Value ((Get-Content $launcher -Raw).Replace('    run_runtime()', $body)) -Encoding utf8NoBOM
+          Copy-Item services/company_os/app/core/providers_local.py -Destination (Join-Path $dest 'local/services/company_os/app/core/providers_local.py') -Force
       - name: Create a sample venture through the installed Windows app
         if: runner.os == 'Windows'
         timeout-minutes: 8
