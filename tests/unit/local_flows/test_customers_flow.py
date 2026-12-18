@@ -36,6 +36,8 @@ def product_checkout(monkeypatch):
         "problem": "Marina operators lose repair requests across paper maintenance logs",
         "basis": "legitimate_interest",
         "mode": "company",
+        "source": "Portside Marina",
+        "quote": "Portside Marina is an independent marina where we manage boat maintenance and track repair requests on paper.",
     }, id="b2b"),
     pytest.param({
         "idea": "A knitting project planner for hobby knitters",
@@ -43,6 +45,8 @@ def product_checkout(monkeypatch):
         "problem": "Hobby knitters forget stitch counts between unfinished projects",
         "basis": "consent",
         "mode": "consumer",
+        "source": "Knitting Circle Forum",
+        "quote": "Knitting Circle Forum is a community for hobby knitters sharing how they track stitch counts in unfinished projects.",
     }, id="consumer"),
 ])
 def customer_case(request):
@@ -197,7 +201,9 @@ def flow(local_owner_app, monkeypatch, customer_case, model_configured, smtp_pas
     monkeypatch.delenv("EMAIL_PROVIDER", raising=False)
     external = SimpleNamespace(requests=[], sent=[], published=[], mx=True)
     source_url = "https://" + customer_case["host"] + ("/forum" if customer_case["mode"] == "consumer" else "/contact")
-    page = (f"<html><title>{customer_case['name']}</title><body><h1>{customer_case['audience']}</h1>"
+    customer_case["source_url"] = source_url
+    page = (f"<html><title>{customer_case['source']}</title><body><h1>{customer_case['audience']}</h1>"
+        f"<p>{customer_case['quote']}</p>"
         f"<p>{customer_case['problem']}. Contact {customer_case['name']} for a research interview.</p>"
         "<p>Community rules: Ask moderators for permission before recruiting research participants. "
         "No unsolicited advertisements or messages.</p>"
@@ -242,12 +248,13 @@ def flow(local_owner_app, monkeypatch, customer_case, model_configured, smtp_pas
 
     def search_transport(client, method, url, **options):
         record(method, urlsplit(url).hostname, urlsplit(url).path)
-        markup = (f"<html><body><div class='body'><h2>{customer_case['name']}</h2>"
-            f"<a href='{source_url}'>{customer_case['problem']}</a></div>"
-            f"<ol id='b_results'><li class='b_algo'><h2><a href='{source_url}'>{customer_case['name']}</a></h2>"
-            f"<div class='b_caption'><p>{customer_case['problem']}</p></div></li></ol></body></html>")
+        snippet = f"{customer_case['quote']} {customer_case['problem']}."
+        markup = (f"<html><body><div class='body'><h2>{customer_case['source']}</h2>"
+            f"<a href='{source_url}'>{snippet}</a></div>"
+            f"<ol id='b_results'><li class='b_algo'><h2><a href='{source_url}'>{customer_case['source']}</a></h2>"
+            f"<div class='b_caption'><p>{snippet}</p></div></li></ol></body></html>")
         return Response(SimpleNamespace(status_code=200, content=markup.encode(), text=markup,
-            text_plain=customer_case["problem"], text_markdown=customer_case["problem"]))
+            text_plain=snippet, text_markdown=snippet))
 
     monkeypatch.setattr(HttpClient, "request", search_transport)
 
@@ -352,7 +359,47 @@ def test_opening_your_lead_list_never_starts_unrequested_work(flow):
     flow.assert_unsent()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="CUSTOMERS-001")
+@pytest.fixture
+def discovery_replay(flow, monkeypatch):
+    from llm_gateway import sole
+
+    case = flow.case
+    business = case["mode"] == "company"
+    transmit = sole.transmit
+
+    async def replay(messages, **options):
+        response = await transmit(messages, **options)
+        if not options["purpose"].startswith("gtm.discovery."):
+            return response
+        schema = options["response_schema"]["title"]
+        candidates = json.loads(messages[-1]["content"]).get("candidates", [])
+        if schema == "Plan":
+            result = {"audience": case["audience"], "queries": [
+                {"query": case["audience"] + (" contact" if business else " forum"),
+                 "intent": "business" if business else "community"},
+                {"query": case["problem"], "intent": "customer_voice"}]}
+        elif schema == "MarketRole":
+            result = {"role_in_market": "buyer" if business else "unknown", "anti_icp": False,
+                "icp_fit": 0.9 if business else 0, "homepage_quote": case["quote"]}
+        elif schema == "PassageScores":
+            result = {"items": [{"id": row["id"], "relevance": 0.95 if case["quote"] in row["text"] else 0.1}
+                for row in candidates]}
+        elif schema == "Judgements":
+            result = {"items": [{"id": row["id"], "kind": "business" if business else "channel",
+                "quote": case["quote"], "name": case["source"], "affiliation": "", "url": case["source_url"],
+                "fit": 95, "why": case["quote"]} if case["quote"] in row["text"] else
+                {"id": row["id"], "reject_reason": "low_fit"} for row in candidates]}
+        elif schema in {"Drafts", "ReachDrafts"}:
+            result = {"items": []}
+        else:
+            raise AssertionError(schema)
+        response.choices[0].message.content = json.dumps(result)
+        return response
+
+    monkeypatch.setattr(sole, "transmit", replay)
+
+
+@pytest.mark.usefixtures("discovery_replay")
 def test_requested_public_search_keeps_real_source_evidence_on_your_lead_list(flow, caplog, record_testsuite_property):
     """Built-in keyless search and reader work for businesses and consumers."""
     flow.request("PATCH", flow.journey + "/icp", {"who": flow.case["audience"],
