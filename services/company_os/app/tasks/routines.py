@@ -501,21 +501,6 @@ def _parent(session, payload):
     return task
 
 
-def _review_covered(session, task, conversation, digest):
-    """Two timers can wake together. Share work only within the same private chat."""
-    from app.tasks.founder_review import review_key
-    manual = review_key(task.workspace_id, task.venture_id, task.owner_person_id, conversation, digest)
-    candidates = session.scalars(select(Task.scope_json).where(
-        Task.workspace_id == task.workspace_id, Task.venture_id == task.venture_id,
-        Task.owner_person_id == task.owner_person_id, Task.state.in_(("submitted", "working", "completed")),
-        (Task.create_key == manual) | (Task.create_key.startswith("routine-run:") & Task.scope_json.contains(digest))))
-    for raw in candidates:
-        scope = json.loads(raw)
-        if scope.get("routine_conversation_id") == conversation and scope.get("review_digest") == digest:
-            return True
-    return False
-
-
 async def fire(payload):
     with db()() as session:
         task = _parent(session, payload)
@@ -565,7 +550,7 @@ async def fire(payload):
             facts = founder_review.evidence(session, task)
             review_digest = reports.payload_digest(facts)
             if (not facts or review_digest == trigger.get("review_digest")
-                    or _review_covered(session, task, conversation, review_digest)):
+                    or founder_review.matching_review(session, wid, vid, actor, conversation, review_digest)):
                 session.commit()
                 return
         try:

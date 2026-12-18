@@ -194,8 +194,13 @@ async def requested_run(venture_id: str, text: str, trial: str) -> dict:
 
     if not is_website_test(trial):
         return await run(venture_id, trial, allow_build=False)
-    return await _selected(venture_id, manual=trial) or {
-        "body_md": "The saved test changed or is no longer available. Ask for the current plan."}
+    reply = await _selected(venture_id, manual=trial)
+    if not reply:
+        return {"body_md": "The saved test changed or is no longer available. Ask for the current plan."}
+    # A cited result is already in the experiment ledger. Reopening it is not a new private draft.
+    if reply.get("citations"):
+        reply["kind"] = "experiment_result"
+    return reply
 
 
 # The public read itself is bounded to one minute. Leave time for the provider assessment.

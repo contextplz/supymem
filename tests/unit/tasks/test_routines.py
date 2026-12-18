@@ -1506,8 +1506,15 @@ def test_overdue_founder_reviews_share_one_private_result_after_restart(local_ro
     with env["factory"]() as session:
         child = session.scalars(select(Task).where(Task.create_key.startswith("routine-run:"))).one()
         assert json.loads(child.scope_json)["routine_conversation_id"] == case["conversation"]
+    from app.tasks.founder_review import run_now
     if not calls:
+        with founder(case):
+            waiting = asyncio.run(run_now(case["venture"]))
+        assert "in progress" in waiting["body_md"] and not calls
         local_worker_job(env, "tasks.execute")
+    with founder(case):
+        saved = asyncio.run(run_now(case["venture"]))
+    assert saved["kind"] == "founder_review" and "What did you try last time?" in saved["body_md"]
     env["clock"][0] += timedelta(seconds=30)
     local_worker_job(env, "routines.report")
     assert len(calls) == 1

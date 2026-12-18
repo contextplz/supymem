@@ -187,11 +187,13 @@ def test_print_sample_shows_every_verdict_and_excludes_unverified_firms(monkeypa
     assert review.await_count == 1
 
 
-@pytest.mark.parametrize("interrupted", [False, "cancel", "crash", "pivot"])
-def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_app, monkeypatch, interrupted):  # noqa: F811
+@pytest.mark.parametrize("interrupted,matches", [(False, 6), (False, 0), ("cancel", 6), ("crash", 6), ("pivot", 6)])
+def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_app, monkeypatch, interrupted, matches):  # noqa: F811
     from app.chat import site_trial, execute
-    from app.db.models import Venture
+    from app.chat.conversations import ConversationScope
+    from app.db.models import ChatConversation, Venture
     from app.db.supymem_models import IdeaRevision, IdeaSession, Experiment
+    from app.tasks.founder_review import evidence
     from app.state import db
     from app.ventures.market_plan import current
     from tests.company_os_harness import company_os_test_client
@@ -212,7 +214,8 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             session.add(IdeaRevision(id="a", session_id="first", rev=1, source="agent", summary="Offer",
                 structured=json.dumps(fields), **common))
             session.commit()
-        pages = [dict(url=f"https://co{i}.example", title=f"Co{i}", excerpt="Request a callback today.") for i in range(6)]
+        excerpt = "Request a callback today." if matches else "We repair leaking taps."
+        pages = [dict(url=f"https://co{i}.example", title=f"Co{i}", excerpt=excerpt) for i in range(6)]
         read = AsyncMock(return_value=pages)
         monkeypatch.setattr(site_trial, "read_sites", read)
         monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": [
@@ -255,20 +258,37 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
                     session.query(Experiment).filter_by(venture_id=vid).one().started_at = now - timedelta(hours=1)
                     session.commit()
         else:
-            assert "6 matching" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
+            assert f"{matches} matching" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
             detail, = client.get(f"/ventures/{vid}/experiments").json()["items"]
             assert detail["sources"] == [
                 {"href": page["url"], "label": f"co{i}.example"} for i, page in enumerate(pages)]
-            assert "6 matching" in detail["learning"]
+            assert f"{matches} matching" in detail["learning"]
         assert asyncio.run(site_trial.delegated(vid, "a")) is None
         again = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
-        assert ("interrupted" if interrupted else "6 matching") in again["body_md"]
+        assert ("interrupted" if interrupted else f"{matches} matching") in again["body_md"]
+        path = f"/ventures/{vid}/chat"
+        thread = client.post(path + "/conversations", json={"idempotency_key": "private-site-sample"}).json()
+        with db()() as session:
+            chat = session.get(ChatConversation, thread["id"])
+            task = ConversationScope(chat.id, vid, chat.workspace_id, chat.creator_person_id, chat.visibility)
+            review = evidence(session, task)
+        monkeypatch.setattr("app.chat.router.local_capability_reply", lambda name: None)
+        replay = client.post(path, json={"message": "Run the first test.", "conversation_id": thread["id"],
+            "idempotency_key": "replay-site-test"})
+        assert replay.status_code == 200 and ("interrupted" if interrupted else f"{matches} matching") in replay.json()["body_md"]
         assert read.await_count == 1
         with db()() as session:
+            assert evidence(session, task) == review
             assert session.query(Experiment).filter_by(venture_id=vid, state="concluded").count() == 1
             plan = current(session, session.get(Venture, vid))
             assert plan["state"] == "explore"
-            assert ("no verified sample" if interrupted else "6 of 6") in plan["why"] and plan["next"] != selected
+            assert ("no verified sample" if interrupted else f"{matches} of 6") in plan["why"] and plan["next"] != selected
+
+            assert review["market_plan"] == plan
+            assert review["experiment"]["outcome"] == "inconclusive"
+            if not interrupted:
+                assert "cannot establish demand" in plan["why"]
+                assert ("interview" if matches else "different observable sign") in plan["next"]
 
             def revise(rev, **changes):
                 idea = session.get(IdeaSession, "first")
@@ -279,8 +299,12 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
                 return current(session, session.get(Venture, vid))
 
             assert revise(2, workflow="Updated notes") == plan
+            revised = evidence(session, task)
+            assert "Updated notes" in revised["idea"]
+            assert revised == {**review, "idea": revised["idea"]}
             assert not revise(3, customer="dentists")["evidence"]
+            assert not {"market_plan", "experiment"}.intersection(evidence(session, task))
             assert not revise(4)["evidence"]  # Returning to the original words after a pivot is a new choice.
         assert asyncio.run(site_trial.delegated(vid, "revision4")) is None
         stale = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
-        assert "6 matching" not in stale["body_md"] and read.await_count == 1
+        assert f"{matches} matching" not in stale["body_md"] and read.await_count == 1

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.core.local_mode import is_local, is_sample_workspace
 from app.db.models import MoneyLedgerEntry, Venture, VentureDocument
-from app.db.task_models import Task
+from app.db.task_models import Task, TaskRun
 from app.db.supymem_models import Experiment, IdeaRevision, ResearchDossier
 from app.tasks import reports, service, usage
 from app.tasks.contracts import Contract
@@ -39,6 +39,7 @@ def _quoted(value, limit=600):
 
 def _latest_test(session, wid, vid, direction):
     from app.experiments import ledger
+    from app.ventures.market_plan import same_website_check, website_check_id
 
     rows = session.scalars(select(Experiment).where(Experiment.workspace_id == wid, Experiment.venture_id == vid,
         Experiment.kind == ledger.KIND, Experiment.state == "concluded", Experiment.ended_at <= service.naive_utc())
@@ -56,6 +57,10 @@ def _latest_test(session, wid, vid, direction):
             continue
         reported = context.get("evidence_type") == "founder_reported" and context.get("ran") is True
         origin = spec.get("direction", context.get("direction")) or ""
+        if (direction and origin != direction and spec.get("metric") == "phrase_matches"
+                and row.id == website_check_id(vid, row.hypothesis)
+                and same_website_check(session, session.get(IdeaRevision, direction), row)):
+            origin = direction
         if origin != direction:
             if not reported or previous or not origin or not direction:
                 continue
@@ -162,6 +167,7 @@ def evidence(session, task):
     if not venture or venture.workspace_id != wid or venture.archived_at or is_paused(vid) or is_sample_workspace(wid):
         return {}
     from app.ventures.current_idea import current_idea, current_revision
+    from app.ventures.market_plan import current
 
     revision = current_revision(venture, session)
     research = session.scalar(select(ResearchDossier.summary).where(
@@ -177,10 +183,9 @@ def evidence(session, task):
     facts.update(_private_work(session, task, compare_dates=bool(latest)))
     if latest:
         facts["experiment"] = latest
-        from app.ventures.market_plan import current
-        plan = current(session, venture)
-        if plan["state"] != "explore":
-            facts["market_plan"] = {**plan, "evidence": plan["evidence"][:6]}
+    plan = current(session, venture)
+    if plan["evidence"]:
+        facts["market_plan"] = {**plan, "evidence": plan["evidence"][:6]}
     verified = Counter()
     for entry in session.scalars(select(MoneyLedgerEntry).where(MoneyLedgerEntry.venture_id == vid,
             MoneyLedgerEntry.source == "stripe", MoneyLedgerEntry.created_at <= service.naive_utc())):
@@ -257,7 +262,8 @@ async def prepare(factory, step_id):
                 "or 'Private draft' label. Build on the last concluded experiment instead of repeating it. "
                 "Apply the saved decision rule explicitly. Compare the pilot, experiment and prior_test by date and scope. "
                 "If a stop condition was met, hold that route and address the failure before retrying. "
-                "An inconclusive scan cannot reverse a failed test or establish lack of demand. "
+                "An inconclusive scan cannot reverse a failed test. Website phrase counts test wording, never demand. "
+                "Use the website stop rule only on a complete sample. Draft the next private work in market_plan. "
                 "An earlier_revision report concerns an earlier version of "
                 "this idea. Use it as history only and flag any mismatch with the current idea. "
                 "Distinguish revenue from headcount. Label founder reports as reported. "
@@ -323,17 +329,43 @@ def review_key(workspace, venture, owner, conversation, digest):
     return "review-now:v2:" + reports.payload_digest([workspace, venture, owner, conversation, digest])
 
 
+def matching_review(session, workspace, venture, owner, conversation, digest):
+    """Share manual and scheduled reviews only within the same private chat."""
+    manual = review_key(workspace, venture, owner, conversation, digest)
+    candidates = session.scalars(select(Task).where(
+        Task.workspace_id == workspace, Task.venture_id == venture,
+        Task.owner_person_id == owner, Task.state.in_(("submitted", "working", "completed")),
+        (Task.create_key == manual) | (Task.create_key.startswith("routine-run:") & Task.scope_json.contains(digest))))
+    for task in candidates:
+        scope = json.loads(task.scope_json)
+        if scope.get("routine_conversation_id") == conversation and scope.get("review_digest") == digest:
+            return task
+    return None
+
+
 async def run_now(venture_id):
     """Return a one-time review in the originating private chat without scheduling a fire."""
     from app.api.handoffs_api import _owner
     from app.chat.conversations import resolve
+    from app.db.session import serialize_writes
     from app.tasks import execution, routines
 
     def reply(body):
         return {"kind": "text", "body_md": body, "actions": []}
 
+    def saved_review(session, task):
+        run_id = session.scalar(select(TaskRun.id).where(TaskRun.task_id == task.id, TaskRun.run_key == "initial"))
+        if run_id:
+            verified = reports.verify_report(session, task_id=task.id, run_id=run_id,
+                workspace_id=task.workspace_id, venture_id=venture_id)
+            if verified["verified"]:
+                return {**reply(session.get(VentureDocument, verified["artifact_id"]).body_md), "kind": "founder_review"}
+        return reply("I could not verify the saved review. Check the result in Tasks.")
+
     factory = routines.db()
     with factory() as session:
+        # The local scheduler holds the SQLite writer lock while checking and creating its task.
+        serialize_writes(session, key="founder-review:" + venture_id)
         workspace, person = _owner(session, venture_id)
         chat = resolve(venture_id, session=session)
         if chat.visibility != "private" or chat.actor_id != person.id:
@@ -343,6 +375,16 @@ async def run_now(venture_id):
             return reply("Review unavailable. Open an active venture with a saved idea and try again.")
         digest = reports.payload_digest(facts)
         key = review_key(workspace.id, venture_id, person.id, chat.id, digest)
+        existing = matching_review(session, workspace.id, venture_id, person.id, chat.id, digest)
+        # The inline path below can resume a manual task interrupted before execution.
+        if existing and existing.create_key != key:
+            if not routines.enabled() or not service.active_scope(session, existing):
+                return reply("The review stopped because your venture or saved evidence changed.")
+            if reason := routines.local_blocker(existing):
+                return reply(reason)
+            if existing.state == "completed":
+                return saved_review(session, existing)
+            return reply("Your review is in progress. Check Tasks for the result.")
         task = service.create(session, workspace_id=workspace.id, venture_id=venture_id, owner_person_id=person.id,
             contract=contract("run a founder review"), start=False, create_key=key)
         if reason := routines.local_blocker(task):
@@ -354,7 +396,7 @@ async def run_now(venture_id):
         if not run:
             return reply("This review is paused or stopped. Check its saved status in Tasks.")
         payload = {"task_run_id": run.id, "workspace_id": workspace.id, "venture_id": venture_id}
-        task_id, run_id = task.id, run.id
+        task_id = task.id
         session.commit()
 
     await execution.execute(payload)
@@ -366,11 +408,7 @@ async def run_now(venture_id):
                 or not routines.enabled() or evidence(session, task) != facts):
             return reply("The review stopped because your venture or saved evidence changed.")
         if task.state == "completed":
-            verified = reports.verify_report(session, task_id=task.id, run_id=run_id,
-                workspace_id=task.workspace_id, venture_id=venture_id)
-            if verified["verified"]:
-                return {**reply(session.get(VentureDocument, verified["artifact_id"]).body_md), "kind": "founder_review"}
-            return reply("I could not verify the saved review. Check the result in Tasks.")
+            return saved_review(session, task)
         reason = json.loads(task.blocker_json or "{}")
         return reply(" ".join(filter(None, (reason.get("reason"), reason.get("unblock_action"))))
                      or "Your review is in progress. Check Tasks for the result.")
