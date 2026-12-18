@@ -1,17 +1,18 @@
 const assert = require('node:assert/strict'), test = require('node:test'), vm = require('node:vm');
 const { readFileSync } = require('node:fs'), ts = require('typescript');
-function page(ventureId, api) {
+function page(ventureId, api, search = new URLSearchParams()) {
     const state = [], effects = [], refs = [], prompts = []; let cursor = 0, ref = 0;
     const jsx = (type, props) => ({ type, props }), exports = {};
     vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/page.tsx`, 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
-    }).outputText, { exports, require(id) {
+    }).outputText, { exports, URL, require(id) {
       if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (id === 'react') return { useState(initial) { const index = cursor++; if (!(index in state)) state[index] = initial;
         return [state[index], next => {state[index] = typeof next === 'function' ? next(state[index]) : next;}]; },
         useEffect(effect) { effects.push(effect); }, useRef(initial) {return refs[ref++] ||= {current: initial};} };
-      if (id === 'next/navigation') return { useParams: () => ({ ventureId }) };
-      return { ChatAnchor: 'a', AppShell: 'shell', ErrorNotice: 'error', ensureSession: async () => {}, api,
+      if (id === 'next/navigation') return { useParams: () => ({ ventureId }), useSearchParams: () => search };
+      if (id === '@/lib/gtmJourneyApi') return require('../../../../lib/gtmJourneyApi.ts');
+      return { ChatMessageText: 'markdown', ChatAnchor: 'a', AppShell: 'shell', ErrorNotice: 'error', ensureSession: async () => {}, api,
         apiFailure: () => 'Choose Try again.', shortTitle: name => name, prefillChat: text => prompts.push(text) };
     }});
     const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
@@ -83,4 +84,35 @@ test('a stopped public scan is distinct from ongoing and finished tests', async 
   await new Promise(setImmediate);
   assert.ok(view.render().some(node => node.props.children === 'Scan stopped'));
   assert.ok(!view.render().some(node => ['Running', 'Record result', 'Start it'].includes(node.props.children)));
+});
+
+test('an Idea source opens the exact saved experiment without sending a chat command', async () => {
+  const items = [
+    { id: 'exp_before', hypothesis: 'Earlier offer', state: 'running', how_to_run: [] },
+    { id: 'exp_selected', runner: 'system', hypothesis: 'Print pricing', state: 'concluded', learning: '**4 matched**\n\nRead six sites.',
+      sources: [{label: 'Price list', href: 'https://printer.example/pricing'}, {label: 'Unsafe link', href: 'javascript:demo'}] },
+  ];
+  const search = new URLSearchParams('experiment_id=exp_selected');
+  const requests = [];
+  const view = page('ven_print', async (path, init) => {
+    requests.push([path,init]);
+    return {ok: true, data: {items, review_ready: true, suggested: [{hypothesis: 'Unrelated suggestion'}]}};
+  }, search);
+  await new Promise(setImmediate);
+  const selected = view.render();
+  assert.ok(selected.some(n => n.props.href === '/v/ven_print/experiments'));
+  assert.match(JSON.stringify(selected), /Print pricing.*4 matched/);
+  assert.ok(selected.some(n => n.props.href === 'https://printer.example/pricing' && n.props.children === 'Price list'));
+  assert.doesNotMatch(JSON.stringify(selected), /Unsafe link|javascript:/);
+  assert.doesNotMatch(JSON.stringify(selected), /Earlier offer|Unrelated suggestion|Record result|Review what we learned/);
+  search.set('experiment_id', 'exp_missing');
+  const missing = JSON.stringify(view.render());
+  assert.match(missing, /could not find this experiment/i);
+  assert.doesNotMatch(missing, /Earlier offer|Print pricing|Unrelated suggestion/);
+  search.delete('experiment_id');
+  assert.match(JSON.stringify(view.render()), /Earlier offer/);
+  assert.equal(view.render().filter(n => n.props.href === 'https://printer.example/pricing').length, 1);
+  assert.deepEqual(view.prompts, []);
+  assert.equal(requests.filter(([path]) => path.endsWith('/experiments')).length, 1);
+  assert.ok(requests.every(([,init]) => !init?.method || init.method === 'GET'));
 });

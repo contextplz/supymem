@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
+import { ChatAnchor } from "@/components/chat/ChatLink";
+import { ChatMessageText } from "@/components/chat/ChatPanel";
+import { safeEvidenceUrl } from "@/lib/gtmJourneyApi";
 import { AppShell } from "@/components/layout/AppShell";
 import { api, ensureSession } from "@/lib/client";
 import { apiFailure } from "@/lib/apiFailure";
@@ -12,6 +15,7 @@ import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 type Experiment = {
   id: string; hypothesis: string; state: "proposed" | "running" | "concluded" | "blocked";
   outcome: string | null; result_text: string; learning: string; measure: string; how_to_run: string[];
+  sources?: { label: string; href: string }[];
   runner?: string | null; sample?: boolean; needs_evidence?: boolean;
 };
 
@@ -19,12 +23,20 @@ type Suggested = { hypothesis: string; action: string; success_measure: string; 
 
 const STATUS: Record<string, string> = { proposed: "Not run yet", running: "Running", blocked: "Scan stopped" };
 
+function sourcesFor(experiment: Experiment) {
+  return (experiment.sources || []).flatMap(source => {
+    const href = safeEvidenceUrl(source.href);
+    return href ? [{ href, label: source.label || new URL(href).hostname }] : [];
+  });
+}
+
 function prefill(text: string) {
   prefillChat(text);
 }
 
 export default function ExperimentsPage() {
   const ventureId = String(useParams().ventureId || "");
+  const selectedId = useSearchParams().get("experiment_id");
   const active = useRef(ventureId), starting = useRef(false);
   active.current = ventureId;
   const [title, setTitle] = useState("Experiments");
@@ -97,26 +109,30 @@ export default function ExperimentsPage() {
     return () => { active.current = ""; };
   }, [ventureId]);
 
+  const visible = selectedId ? items.filter(item => item.id === selectedId) : items;
+
   return (
     <AppShell title={title} ventureId={ventureId}>
       <div className="chat-scroll">
         <div className="chat-inner">
-          <div className="panel-card">
+          {selectedId ? <ChatAnchor href={`/v/${encodeURIComponent(ventureId)}/experiments`}>All experiments</ChatAnchor> : <div className="panel-card">
             <h3>Experiments</h3>
             <p className="muted">Most ventures change direction. Each test below has a hypothesis, a result and what it taught you.
               A failed test is a useful answer.</p>
             {reviewReady && (
               <button className="primary" type="button" data-usage-control="experiment_review" onClick={() => prefill("What have we learned?")}>Review what we learned</button>
             )}
-          </div>
+          </div>}
           {loading && <div className="panel-card muted" role="status">Loading experiments…</div>}
           <ErrorNotice error={error} source="experiments.error" as="div" className="panel-card">
             {error} <button type="button" disabled={loading || busy} onClick={() => void reload()}>Try again</button>
           </ErrorNotice>
-          {!loading && !error && items.length === 0 && suggested.length === 0 && (
+          {!loading && !error && selectedId && !visible.length &&
+            <p role="status">I could not find this experiment in this venture. Open All experiments to check the saved tests.</p>}
+          {!selectedId && !loading && !error && items.length === 0 && suggested.length === 0 && (
             <div className="panel-card muted"><p>No experiments yet. Experiments are small tests that help you learn whether people need your idea.</p><button className="primary sm" type="button" onClick={() => prefill("Design an experiment to test my idea with the people I want to reach.")}>Design your first experiment</button></div>
           )}
-          {!loading && !error && suggested.length > 0 && (
+          {!selectedId && !loading && !error && suggested.length > 0 && (
             <div className="panel-card">
               <h3>Suggested tests</h3>
               <p className="muted">Proposed by your {suggested.some((t) => t.source === "research") ? "validation and research reviews" : "validation review"}. Start one when you are ready to run it.</p>
@@ -131,13 +147,20 @@ export default function ExperimentsPage() {
               ))}
             </div>
           )}
-          {items.map((e) => (
-            <div className="panel-card" key={e.id}>
+          {visible.map((e) => {
+            const sources = sourcesFor(e);
+            return <div className="panel-card" key={e.id} style={{ overflowWrap: "anywhere" }}>
               <div className="kv-label">{e.needs_evidence ? "Needs evidence" : e.state === "concluded" ? (e.outcome || "Done") : STATUS[e.state]}</div>
-              <div>{e.hypothesis}</div>
+              {selectedId ? <h3>{e.hypothesis}</h3> : <div>{e.hypothesis}</div>}
               {e.measure && <p className="muted">Measure: {e.measure}</p>}
               {e.result_text && <p>Result: {e.result_text}</p>}
-              {e.learning && <p>Learned: {e.learning}</p>}
+              {e.learning && (e.runner === "system" ? <ChatMessageText style={{ whiteSpace: "pre-wrap" }} text={e.learning} />
+                : <p>Learned: {e.learning}</p>)}
+              {sources.length > 0 && <details>
+                <summary>Sources ({sources.length})</summary>
+                <ul>{sources.map(({ href, label }, index) =>
+                  <li key={index}><a href={href} target="_blank" rel="noopener noreferrer">{label}</a></li>)}</ul>
+              </details>}
               {e.runner !== "system" && !e.sample && e.state === "proposed" && e.how_to_run.length > 0 && (
                 <button type="button" data-usage-control="experiment_start" onClick={() => prefill(`Start the experiment: ${e.hypothesis.slice(0, 120)}`)}>Start it</button>
               )}
@@ -146,8 +169,8 @@ export default function ExperimentsPage() {
                 <button type="button" data-usage-control="experiment_record" onClick={() => prefill(`Test results: ${e.id}\nWhat happened: `)}
                   style={{ marginLeft: 8 }}>{e.needs_evidence ? "Add evidence" : "Record result"}</button>
               )}
-            </div>
-          ))}
+            </div>;
+          })}
         </div>
       </div>
     </AppShell>
