@@ -1357,3 +1357,23 @@ def test_people_portfolios_attach_only_verified_published_contacts_with_six_pers
     if identity == "owner":
         assert sum(any(route["kind"] == "contact_form" for route in lead["routes"]) for lead in leads) == 6
     assert journey._journal(payload).document(payload["journey_id"])["_runtime"]["calls_used"]["person_site_search"] == 6
+
+
+def test_only_complete_numbers_survive_extraction_and_saved_route_display(journey_db):
+    from app.gtm import enrich, reachable
+
+    url = "https://contractor.example/contact"
+    def extract(raw):
+        return enrich.extract("contractor.example", [(url, raw)])["phone"]
+
+    for raw in ("Phone: 1-877-747-4CEI", "Phone: 1-877-747-4", "Call +1 800 555 12",
+                "Phone: 800-555-12GO", "Phone: 1-800-FLOWERS", '<a href="tel:1-877-747-4">Call us</a>',
+                '<script type="application/ld+json">{"telephone":"+18777474"}</script>'):
+        assert not extract(raw), raw
+    for number in ("+1-718-786-9400", "1 (415) 555-0100", "(202) 555-0146", "+44 20 7946 0958", "+45 32 12 34 56", "6212 3456"):
+        assert extract(f"Phone: {number}")["value"] == number
+    assert extract('Phone: 1-877-747-4CEI\nPhone: +1 212 555 0147')["value"] == "+1 212 555 0147"
+    saved = [{"kind": "phone", "value": "1-877-747-4"}, {"kind": "website", "url": url},
+             {"kind": "phone", "value": "+44 20 7946 0958"}]
+    visible = reachable.visible([{"name": "Contractor", "routes": deepcopy(saved)}], journey_db["wid"])
+    assert [route.get("value") for route in visible[0]["routes"]] == [None, "+44 20 7946 0958"]

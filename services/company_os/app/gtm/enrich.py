@@ -383,6 +383,17 @@ def _contact_form(url: str, visible: str) -> str | None:
     return None
 
 
+def published_phone(value: object) -> str | None:
+    """Keep published digits exactly. Never turn a vanity prefix into a dial link."""
+    if not isinstance(value, str) or not re.fullmatch(r"\+?[0-9 ().-]+", value):
+        return None
+    digits = re.sub(r"\D", "", value)
+    # Explicit North American country codes require a full ten-digit number.
+    if re.match(r"\+1|1[ ().-]", value) and len(digits) != 11:
+        return None
+    return value if 8 <= len(digits) <= 15 else None
+
+
 def extract(host: str, pages: list[tuple[str, str]], *, published_mailboxes: bool = False) -> dict:
     """Facts a company publishes across its pages [(url, html-or-markdown)]. No inference, no network."""
     result: dict = {"name": None, "email": None, "email_page": None, "email_quote": None, "country": None, "country_source": None, "country_page": None, "people": [], "contacts": [], "contact_form": None, "phone": None, "booking": None}
@@ -404,18 +415,18 @@ def extract(host: str, pages: list[tuple[str, str]], *, published_mailboxes: boo
             result["contact_form"] = {"url": url, "source_url": url, "quote": _evidence(raw, form[:100])}
         if not result["phone"]:
             for phone, proof in ld_phones:
-                if 8 <= len(re.sub(r"\D", "", phone)) <= 15:
+                if published_phone(phone):
                     result["phone"] = {"value": phone, "source_url": url, "quote": _evidence(proof, phone)}
                     break
         for match in re.finditer(r'tel:([^"\'<>\s]+(?:[ ()\d.-]*\d)?)', visible, re.I):
             phone = unquote(html.unescape(match[1])).strip()
-            if not result["phone"] and re.fullmatch(r"\+?[\d ().-]+", phone) and 8 <= len(re.sub(r"\D", "", phone)) <= 15:
+            if not result["phone"] and published_phone(phone):
                 result["phone"] = {"value": phone, "source_url": url, "quote": match[0]}
         for line in text.splitlines():
             if result["phone"] or not re.search(r"\b(?:phone|telephone|call|tel)\b", line, re.I):
                 continue
-            match = re.search(r"\b(?:phone|telephone|call|tel)\b\s*[:.]?\s*(\+?\d[\d ()\-.]{6,}\d)", line, re.I)
-            if match and match[1] in raw and 8 <= len(re.sub(r"\D", "", match[1])) <= 15:
+            match = re.search(r"\b(?:phone|telephone|call|tel)\b\s*[:.]?\s*(\+?[\d(][\d ()\-.]{6,}\d)(?!\w|[-.]\w)", line, re.I)
+            if match and match[1] in raw and published_phone(match[1]):
                 result["phone"] = {"value": match[1].strip(), "source_url": url, "quote": match[0]}
         if result["name"] is None:
             name = _COPYRIGHT.search(text)

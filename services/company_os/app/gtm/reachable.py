@@ -763,6 +763,8 @@ def visible(leads: list[dict], wid: str, *, b2b: bool = True, venture_id: str | 
         suppressed.update(str(route.get("email") or "").lower() for route in data.get("contacts") or [] if route.get("email"))
     profiles.discard(None)
     for lead in leads:
+        lead["routes"] = [route for route in lead["routes"]
+                          if route.get("kind") != "phone" or enrich.published_phone(route.get("value"))]
         lead["display_quote"] = enrich.fit_excerpt(lead.get("quote", ""))
         for route in lead.get("routes", []):
             route["display_quote"] = enrich.contact_excerpt(route.get("display_quote") or route.get("quote", ""), route.get("email") or route.get("value") or "")

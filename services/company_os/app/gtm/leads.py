@@ -9,7 +9,7 @@ from app.db.models import GtmCompany, GtmContact, GtmSuppression, GtmTouch, Job,
 from app.gtm.relationships.email_compliance import legacy_cleanup
 from app.gtm.journey import _json
 from app.gtm.contact_work import _notes
-from app.gtm import journey
+from app.gtm import enrich, journey
 from app.state import db
 
 
@@ -107,7 +107,7 @@ def saved_leads(workspace_id: str, venture_id: str) -> dict:
                 "email": contact.email, "can_draft": bool(email and contact.email_confidence in {"safe", "risky"}
                     and outreach._EMAIL.fullmatch(email) and not outreach._JUNK_EMAIL.search(email)),
                 "company_inbox": route.get("kind") == "company_inbox" or evidence.get("email_evidence") == "company_inbox" or (evidence.get("lead_library") or {}).get("email_tier") == "company_inbox",
-                "linkedin_url": contact.linkedin_url, "x_handle": contact.x_handle, "phone": evidence.get("phone"),
+                "linkedin_url": contact.linkedin_url, "x_handle": contact.x_handle, "phone": enrich.published_phone(evidence.get("phone")),
                 "status": status, "truth_basis": "Recorded in your saved history" if reported and status == "sent" and contact.last_emailed_at
                     and imported.get("status") != "contacted" and not any(item.get("sent_at") for item in manual) else "Recorded by you" if reported else None,
                 "interest_note": "You recorded interest. This is not a received reply or a booked meeting." if imported.get("status") == "interested" and "reply received" not in flags and status != "meeting booked" else None,
