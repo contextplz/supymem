@@ -1,4 +1,5 @@
 """Offline coaching uses current journey state and verbatim cited evidence."""
+import gzip
 import hashlib
 import json
 import shutil
@@ -14,6 +15,49 @@ def knowledge():
     load_company_os_app()
     from app.knowledge import pmf, yc_video_advice
     return pmf, yc_video_advice
+
+
+@pytest.fixture
+def coaching_examples(knowledge, monkeypatch, tmp_path):
+    """Rank fictional cases and talks through the real indexes without private packs."""
+    from app.knowledge import local_data
+
+    pmf, yc = knowledge
+    records, talks = [], []
+    for name, problem, action in (
+        ("Trace", "API platform teams need customer feedback on developer tools", "Watched teams debug a failed request"),
+        ("Draft", "Developer tools need a manual beta workflow", "Reviewed beta logs with developers"),
+        ("Ledger", "Enterprise sales teams test SaaS pricing and willingness to pay with a paid pilot", "Compared two pilot quotes"),
+        ("Frame", "Poor photos reduce consumer marketplace listings conversion", "Retook listing photos"),
+        ("Seats", "Consumer pricing depends on willingness to pay", "Offered a single paid class"),
+    ):
+        fields = {"Company": name, "Problem": problem, "What the company did": action,
+                  "Why it worked": f"{name} could observe the bottleneck",
+                  "Reusable playbook": "Check the bottleneck with a customer",
+                  "Source URL": f"https://example.org/cases/{name}"}
+        records.append({"id": name, "kind": "historical_claim", "sheet": "Case Library",
+                        "fields": [{"label": key, "value": value} for key, value in fields.items()]})
+        talks.append({"id": f"talk-{name}", "video_id": name, "venture_stage": "idea",
+                      "source_video": {"title": name, "url": f"https://www.youtube.com/watch?v=fixture-{name}"},
+                      "evidence": {"excerpts": [f"{problem}."]},
+                      "situation": {"text": problem}, "action_discussed": {"text": action}})
+    directory = tmp_path / "fixture-packs"
+    directory.mkdir()
+    for module, data in ((pmf, {"records": records}), (yc, {"cards": talks})):
+        raw = gzip.compress(json.dumps({"dataset_id": "fixture", **data}).encode())
+        path = directory / module.CORPUS.name
+        path.write_bytes(raw)
+        monkeypatch.setattr(module, "CORPUS", path)
+        monkeypatch.setitem(local_data.BUNDLED_FILES, f"services/company_os/app/knowledge/{path.name}",
+                            (len(raw), hashlib.sha256(raw).hexdigest()))
+        module.corpus.cache_clear()
+        module.index.cache_clear()
+    try:
+        yield knowledge
+    finally:
+        for module in knowledge:
+            module.corpus.cache_clear()
+            module.index.cache_clear()
 
 
 @pytest.mark.parametrize("step,expected", [
@@ -50,8 +94,8 @@ def test_recommend_boosts_stage_without_rejecting_other_relevant_cases(knowledge
         pmf.index.cache_clear()
 
 
-def test_real_cards_have_why_do_avoid_metric_sources_and_refresh(knowledge):
-    pmf, _ = knowledge
+def test_cards_have_why_do_avoid_metric_sources_and_refresh(coaching_examples):
+    pmf, _ = coaching_examples
     query = pmf.reference_context("B2B SaaS developer tools customer feedback manual beta workflow", {"customer": "API platform teams"})
     earlier = pmf.coaching(query, next_step={"key": "idea.clarify", "title": "Clarify the painful job"})
     later = pmf.coaching(query, next_step={"key": "site.publish", "title": "Review the private page"})
@@ -64,9 +108,9 @@ def test_real_cards_have_why_do_avoid_metric_sources_and_refresh(knowledge):
             assert all(source["title"] and source["url"].startswith("https://") for source in card["sources"])
     assert "Clarify the painful job" in earlier["items"][0]["do"]
     assert "Review the private page" in later["items"][0]["do"]
-    airbnb = pmf.search("poor photos listings conversion", kind="historical_claim", limit=1)[0]
-    card = pmf.coaching_card(airbnb, "marketplace hosts", {"title": "Test listing quality"}, "Segment validation")
-    assert card["why_it_worked"] == pmf.fields(airbnb)["Why it worked"]
+    listing = pmf.search("poor photos listings conversion", kind="historical_claim", limit=1)[0]
+    card = pmf.coaching_card(listing, "marketplace hosts", {"title": "Test listing quality"}, "Segment validation")
+    assert card["why_it_worked"] == pmf.fields(listing)["Why it worked"]
 
 
 def test_coaching_uses_specific_fields_omits_shared_rows_and_drops_step_prefix(knowledge, monkeypatch):
@@ -117,8 +161,8 @@ def test_existing_customers_only_receive_growth_stage_coaching(knowledge, monkey
     "willingness to pay pricing paid pilot enterprise sales",
     "consumer pricing willingness to pay",
 ])
-def test_yc_mode_switch_and_real_excerpt(knowledge, monkeypatch, mode, query):
-    _, yc = knowledge
+def test_yc_mode_switch_and_verbatim_excerpt(coaching_examples, monkeypatch, mode, query):
+    _, yc = coaching_examples
     monkeypatch.setenv("SUPYMEM_MODE", mode)
     monkeypatch.delenv("YC_VIDEO_ADVICE_ENABLED", raising=False)
     monkeypatch.delenv("YC_VIDEO_ADVICE_RIGHTS_APPROVED", raising=False)
@@ -179,8 +223,8 @@ def test_u12_coaching_quote_uses_venture_and_current_topic(knowledge, monkeypatc
 
 
 @pytest.mark.parametrize("mode", ["local", "hosted"])
-def test_idea_references_mode_switch_personal_and_incidental_requirements(knowledge, monkeypatch, mode):
-    pmf, _ = knowledge
+def test_idea_references_mode_switch_personal_and_incidental_requirements(coaching_examples, monkeypatch, mode):
+    pmf, _ = coaching_examples
     monkeypatch.setenv("SUPYMEM_MODE", mode)
     idea = {"summary": "B2B SaaS developer tools customer feedback manual beta workflow", "customer": "API platform teams"}
     monkeypatch.setenv("YC_VIDEO_ADVICE_ENABLED", "0")
@@ -209,8 +253,8 @@ def test_idea_references_mode_switch_personal_and_incidental_requirements(knowle
       "customer": "Weekend nature enthusiasts", "offer": "An easy product to track their observations before they buy"}, False),
     ({"summary": "B2B SaaS developer tools customer feedback manual beta workflow", "customer": "API platform teams"}, True),
 ])
-def test_references_require_customer_industry_or_decision_overlap(knowledge, monkeypatch, idea, relevant):
-    pmf, yc = knowledge
+def test_references_require_customer_industry_or_decision_overlap(coaching_examples, monkeypatch, idea, relevant):
+    pmf, yc = coaching_examples
     monkeypatch.setenv("YC_VIDEO_ADVICE_ENABLED", "1")
     query = pmf._context_text(pmf.reference_context("", idea))
     cases = pmf.recommend(query, kind="historical_claim", exact_kind=True)
@@ -221,7 +265,9 @@ def test_references_require_customer_industry_or_decision_overlap(knowledge, mon
         assert advice == []
         assert references == []
         return
-    assert len(cases) >= 2 and advice and references
+    assert {case["id"] for case in cases} == {"Trace", "Draft"}
+    assert advice and references
+    assert {case["id"] for case in references[0]["founder_references"]["startups"]} == {"Trace", "Draft"}
     for row in cases + advice:
         assert "Your context overlaps with this source:" in row["relevance_reason"]
         evidence = row["relevance_reason"].split('"')[1]
@@ -231,8 +277,8 @@ def test_references_require_customer_industry_or_decision_overlap(knowledge, mon
             assert any(evidence in str(value) for value in pmf.fields(row).values())
 
 
-def test_idea_references_abstain_on_failure_and_never_pad_a_single_case(knowledge, monkeypatch):
-    pmf, yc = knowledge
+def test_idea_references_abstain_on_failure_and_never_pad_a_single_case(coaching_examples, monkeypatch):
+    pmf, yc = coaching_examples
     idea = {"summary": "B2B SaaS developer tools customer feedback manual beta workflow", "customer": "API platform teams"}
     row = pmf.recommend(pmf.reference_context("", idea), limit=1, exact_kind=True)[0]
     monkeypatch.setattr(pmf, "recommend", lambda *args, **kwargs: [row])
@@ -252,14 +298,15 @@ def test_idea_references_abstain_on_failure_and_never_pad_a_single_case(knowledg
     "consumer marketplace photos listings conversion",
 ])
 @pytest.mark.parametrize("source", [0, 1], ids=["workbook", "talks"])
-def test_local_data_directory_preserves_retrieval_and_hosted_loading(knowledge, monkeypatch, tmp_path, query, source):
-    module = knowledge[source]
+def test_local_data_directory_preserves_retrieval_and_hosted_loading(coaching_examples, monkeypatch, tmp_path, query, source):
+    module = coaching_examples[source]
     original = module.CORPUS
     raw = original.read_bytes()
     module.corpus.cache_clear()
     module.index.cache_clear()
     expected = module.corpus()
     expected_search = module.search(query)
+    assert expected_search
     directory = tmp_path / "knowledge"
     directory.mkdir()
     target = directory / original.name
@@ -317,7 +364,7 @@ def test_local_missing_reference_data_gives_a_restore_step(knowledge, monkeypatc
     ("enterprise sales procurement pricing paid pilot", 0),
     ("consumer marketplace photos listings conversion", 1),
 ])
-def test_local_integrity_lists_pinned_files_and_detects_damage(knowledge, monkeypatch, tmp_path, query, source):
+def test_local_integrity_matches_bundled_inventory(knowledge, monkeypatch, tmp_path, query, source):
     from app.knowledge import local_data
 
     monkeypatch.setenv("SUPYMEM_MODE", "local")
@@ -333,14 +380,23 @@ def test_local_integrity_lists_pinned_files_and_detects_damage(knowledge, monkey
     assert entry["size_bytes"] == len(raw)
     assert entry["sha256"] == hashlib.sha256(raw).hexdigest()
     assert isinstance(module.search(query), list)
-    directory = tmp_path / "owner/knowledge"
-    directory.mkdir(parents=True)
-    target = directory / module.CORPUS.name
-    target.write_bytes(raw)
-    monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(directory.parent))
+
+
+@pytest.mark.parametrize("source", [0, 1], ids=["workbook", "talks"])
+def test_owner_runtime_packs_without_optional_source_files(coaching_examples, monkeypatch, tmp_path, source):
+    from app.knowledge import local_data
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    module = coaching_examples[source]
+    monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
+    shutil.copytree(module.CORPUS.parent, tmp_path / "knowledge")
+    target = tmp_path / "knowledge" / module.CORPUS.name
+    raw = target.read_bytes()
     report = local_data.verify_data()
     missing = [item for item in report["files"] if item["status"] == "missing"]
     assert report["ok"] and missing
+    assert {Path(item["path"]).name for item in report["files"] if item["status"] == "verified"} == {
+        pack.CORPUS.name for pack in coaching_examples}
     assert all(item["optional"] and "You can" in item["message"] for item in missing)
     target.write_bytes(raw[:-1])
     report = local_data.verify_data()
@@ -379,8 +435,8 @@ def test_integrity_restore_step_names_the_original_subdirectory(knowledge, monke
      {"key": "idea.clarify", "title": "Validate the manual beta workflow"}),
 ])
 @pytest.mark.parametrize("location", ["source", "payload", "user_data"])
-def test_local_founder_questions_return_cited_coaching(knowledge, monkeypatch, tmp_path, question, step, location):
-    pmf, yc = knowledge
+def test_local_founder_questions_return_cited_coaching(coaching_examples, monkeypatch, tmp_path, question, step, location):
+    pmf, yc = coaching_examples
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("YC_VIDEO_ADVICE_ENABLED", "0")
@@ -388,34 +444,25 @@ def test_local_founder_questions_return_cited_coaching(knowledge, monkeypatch, t
         directory = (tmp_path / "payload/services/company_os/app/knowledge" if location == "payload"
                      else tmp_path / "data/knowledge")
         directory.mkdir(parents=True)
-        for module in knowledge:
+        for module in coaching_examples:
             shutil.copy2(module.CORPUS, directory / module.CORPUS.name)
             monkeypatch.setattr(module, "CORPUS", (directory if location == "payload" else tmp_path) / module.CORPUS.name)
-    for module in knowledge:
-        module.corpus.cache_clear()
-        module.index.cache_clear()
-    try:
-        assert yc.enabled()
-        result = pmf.coaching(question, next_step=step)
-        assert "message" not in result
-        assert all(card["what_they_did"] and card["do"] and card["sources"] for card in result["items"])
-        assert all(source["url"].startswith(("https://", "http://"))
-                   for card in result["items"] for source in card["sources"])
-        advice = yc.recommend(question)
-        assert result["items"] and not result["abstained"]
-        assert all(card["source_video"]["url"] and card["suggested_next_action"] for card in advice)
-        quote = yc.quote(question)
-        if quote:
-            assert len(quote["text"].split()) <= 25
-            original = next(card for card in yc.corpus()["cards"] if card["id"] == quote["id"])
-            assert any(quote["text"] in excerpt for excerpt in original["evidence"]["excerpts"])
-        for module in knowledge:
-            assert module.corpus()["corpus_sha256"] == hashlib.sha256(module.CORPUS.read_bytes() if location != "user_data"
-                                                                      else (directory / module.CORPUS.name).read_bytes()).hexdigest()
-    finally:
-        for module in knowledge:
-            module.corpus.cache_clear()
-            module.index.cache_clear()
+    assert yc.enabled()
+    result = pmf.coaching(question, next_step=step)
+    assert "message" not in result
+    assert all(card["what_they_did"] and card["do"] and card["sources"] for card in result["items"])
+    assert all(source["url"].startswith(("https://", "http://"))
+               for card in result["items"] for source in card["sources"])
+    advice = yc.recommend(question)
+    assert result["items"] and not result["abstained"]
+    assert advice and all(card["source_video"]["url"] and card["suggested_next_action"] for card in advice)
+    quote = yc.quote(question)
+    assert quote and len(quote["text"].split()) <= 25
+    original = next(card for card in yc.corpus()["cards"] if card["id"] == quote["id"])
+    assert any(quote["text"] in excerpt for excerpt in original["evidence"]["excerpts"])
+    for module in coaching_examples:
+        assert module.corpus()["corpus_sha256"] == hashlib.sha256(module.CORPUS.read_bytes() if location != "user_data"
+                                                                  else (directory / module.CORPUS.name).read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("question", ["enterprise SaaS pricing paid pilot", "consumer marketplace photos listings conversion"])
@@ -478,11 +525,11 @@ def test_quote_does_not_attach_an_incidental_excerpt_from_unrelated_advice(knowl
     "enterprise sales SaaS pricing willingness to pay paid pilot",
     "consumer marketplace photos listings conversion",
 ])
-def test_local_relevance_review_uses_cited_ranking_without_a_provider(knowledge, monkeypatch, question):
+def test_local_relevance_review_uses_cited_ranking_without_a_provider(coaching_examples, monkeypatch, question):
     from app.api import knowledge_api
     from app.knowledge import jev
 
-    pmf, _ = knowledge
+    pmf, _ = coaching_examples
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("JEV_REFERENCE_REVIEW_ENABLED", "0")
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
