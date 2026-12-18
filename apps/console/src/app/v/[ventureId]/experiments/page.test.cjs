@@ -76,3 +76,11 @@ test('failed experiment reads can be retried, without losing or repeating a save
     assert.equal(reads, 4);
   }
 });
+
+test('a stopped public scan is distinct from ongoing and finished tests', async () => {
+  const items = [{id: 'scan', hypothesis: 'Compare tools', runner: 'system', state: 'blocked', how_to_run: []}];
+  const view = page('ven_freight', async () => ({ok: true, data: {items}}));
+  await new Promise(setImmediate);
+  assert.ok(view.render().some(node => node.props.children === 'Scan stopped'));
+  assert.ok(!view.render().some(node => ['Running', 'Record result', 'Start it'].includes(node.props.children)));
+});

@@ -148,10 +148,31 @@ def _needs_evidence(context: dict, outcome: str | None) -> bool:
                  or any(not details.get(key) for key in ("source", "method", "observed_at"))))
 
 
+def display_state(row: Experiment, context: dict) -> str:
+    """A failed scan keeps its worker state for retry, but no longer occupies an active slot."""
+    spec = context.get("spec")
+    if (row.state in {"proposed", "running"} and context.get("runner") == "system"
+            and isinstance(spec, dict) and spec.get("runner") == "scan"
+            and context.get("error") and context.get("retryable") is True and "pending_result" not in context):
+        return "blocked"
+    return row.state
+
+
+def planning_state(row: Experiment, context: dict) -> str:
+    state = display_state(row, context)
+    return "running" if state == "proposed" and context.get("claimed") else state
+
+
+def planning_entry(row: Experiment) -> dict:
+    context = json.loads(row.context or "{}")
+    return {"venture_id": row.venture_id, "state": planning_state(row, context),
+            "ended_at": row.ended_at, "spec": context.get("spec", {})}
+
+
 def _view(row: Experiment) -> dict[str, Any]:
     c = _ctx(row)
     view = {"id": row.id, "hypothesis": founder_copy(row.hypothesis), "action": founder_copy(row.action), "measure": founder_copy(row.metric),
-            "state": row.state, "outcome": row.outcome, "result_text": no_dashes(c.get("result_text", "")),
+            "state": display_state(row, c), "outcome": row.outcome, "result_text": no_dashes(c.get("result_text", "")),
             "learning": no_dashes(row.learnings), "source": c.get("source", ""), "direction": c.get("direction", ""),
             "how_to_run": [founder_copy(step) for step in c.get("how_to_run", [])], "ran": c.get("ran"),
             "runner": c.get("runner"), "needs_evidence": _needs_evidence(c, row.outcome)}
@@ -178,7 +199,7 @@ def current_direction(session, venture_id: str) -> str:
     """The idea revision the venture is currently pursuing; a pivot starts a new one."""
     idea = session.scalar(select(IdeaSession).where(
         IdeaSession.venture_id == venture_id, IdeaSession.state != "abandoned",
-    ).order_by(IdeaSession.created_at.desc()).limit(1))
+    ).order_by(IdeaSession.updated_at.desc(), IdeaSession.created_at.desc(), IdeaSession.id.desc()).limit(1))
     return (idea.current_revision_id or "") if idea else ""
 
 
@@ -295,8 +316,7 @@ def evidence_for_venture(venture_id: str) -> list[dict[str, Any]]:
             view = _view(row)
             evidence.append({**view, "venture_id": venture_id, "spec": spec,
                 "hypothesis": founder_copy(row.hypothesis or spec.get("hypothesis") or spec.get("assumption", "")),
-                "state": "concluded" if row.state == "concluded" else context.get("outreach_state") or
-                    ("running" if row.state == "proposed" and context.get("claimed") else row.state),
+                "state": "concluded" if row.state == "concluded" else context.get("outreach_state") or planning_state(row, context),
                 "direction": spec.get("direction", context.get("direction")) or "",
                 "outcome": row.outcome or result.get("outcome"),
                 "learning": view["learning"] or no_dashes(result.get("insight", "")),
@@ -530,7 +550,7 @@ def loop_state(venture_id: str) -> dict[str, Any]:
             if r["direction"] == direction and (enabled or r["runner"] != "system" or r["state"] == "concluded")]
     done = [r for r in rows if r["state"] == "concluded" and not (local and r["needs_evidence"])]
     failed = [r for r in done if r["outcome"] in (("refuted",) if enabled else FAILED)]
-    open_ = [r for r in rows if r["state"] != "concluded" or (local and r["needs_evidence"])]
+    open_ = [r for r in rows if r["state"] not in {"concluded", "blocked"} or (local and r["needs_evidence"])]
     supported = [r for r in done if r["outcome"] == "supported"]
     ready = bool(failed) and not supported and (not open_ or len(failed) >= FAIL_THRESHOLD)
     revenue = None
@@ -614,8 +634,7 @@ def _experiment(row, direction):
         return None
     if saved.get("id", row.id) != row.id:
         return None
-    state = "concluded" if row.state == "concluded" else context.get("outreach_state") or (
-        "running" if row.state == "proposed" and context.get("claimed") else row.state)
+    state = "concluded" if row.state == "concluded" else context.get("outreach_state") or planning_state(row, context)
     if state == "proposed" and (saved.get("direction", context.get("direction")) or "") != direction:
         return None
     spec = {key: saved[key] for key in SPEC_FIELDS if key in saved}

@@ -487,14 +487,12 @@ def configure(venture_id, payload):
                     continue
                 return _reply("Your test is already prepared. Use its saved preview and readout.")
             # Unstarted list suggestions don't block a test the founder asked for.
-            if (row.state in {"running", "waiting_data"} or row.state == "proposed" and context.get("page_test")) and (
+            if (ledger.display_state(row, context) in {"running", "waiting_data"} or row.state == "proposed" and context.get("page_test")) and (
                     prior.get("variable"), prior.get("direction")) == (spec["variable"], spec["direction"]):
                 raise ValueError("experiment_variable_overlap")
         from app.experiments.engine import blocked_reason
-        reason = blocked_reason(spec, [{"venture_id": row.venture_id, "state": "running" if row.state == "proposed" and
-            json.loads(row.context or "{}").get("claimed") else row.state,
-            "ended_at": row.ended_at, "spec": json.loads(row.context or "{}").get("spec", {})}
-            for row in rows if not (is_local() and row.id == spec["id"])], utcnow())
+        reason = blocked_reason(spec, [ledger.planning_entry(row) for row in rows
+                                      if not (is_local() and row.id == spec["id"])], utcnow())
         if reason:
             raise ValueError(reason)
         if is_local() and any(row.id == spec["id"] for row in rows):

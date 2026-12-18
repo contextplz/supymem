@@ -10,14 +10,14 @@ import { prefillChat } from "@/lib/chatPrefill";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 
 type Experiment = {
-  id: string; hypothesis: string; state: "proposed" | "running" | "concluded";
+  id: string; hypothesis: string; state: "proposed" | "running" | "concluded" | "blocked";
   outcome: string | null; result_text: string; learning: string; measure: string; how_to_run: string[];
   runner?: string | null; sample?: boolean; needs_evidence?: boolean;
 };
 
 type Suggested = { hypothesis: string; action: string; success_measure: string; source: string; direction: string };
 
-const STATUS: Record<string, string> = { proposed: "Not run yet", running: "Running" };
+const STATUS: Record<string, string> = { proposed: "Not run yet", running: "Running", blocked: "Scan stopped" };
 
 function prefill(text: string) {
   prefillChat(text);

@@ -48,7 +48,8 @@ function thresholdLine(label: string, threshold: Threshold | undefined, spec: Sp
 function Scoreboard({ experiment }: { experiment: Experiment }) {
   const spec = experiment.spec, collected = experiment.result?.measured?.events;
   const outcome = experiment.outcome || experiment.result?.outcome || "";
-  const supportedOutcome = Object.hasOwn(outcomes, outcome);
+  const stopped = experiment.state === "blocked";
+  const supportedOutcome = !stopped && Object.hasOwn(outcomes, outcome);
   const started = typeof experiment.started_at === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(experiment.started_at)
     ? Date.parse(experiment.started_at) : NaN;
   const deadline = Number.isFinite(started) && amount(spec.max_duration_days)
@@ -57,12 +58,12 @@ function Scoreboard({ experiment }: { experiment: Experiment }) {
   return <li className={styles.card}>
     <h3>{plain(experiment.hypothesis || spec.hypothesis || spec.title)}</h3>
     <span className="tag" data-outcome={supportedOutcome ? outcome : undefined}>
-      {supportedOutcome ? outcomes[outcome] : experiment.state === "running" ? "Testing" : "Too early to tell"}</span>
+      {stopped ? "Scan stopped" : supportedOutcome ? outcomes[outcome] : experiment.state === "running" ? "Testing" : "Too early to tell"}</span>
     {Number.isSafeInteger(collected) && amount(collected) && Number.isSafeInteger(spec.min_sample) && amount(spec.min_sample) && spec.min_sample > 0
       && <p>{collected} of {spec.min_sample} collected</p>}
     {thresholdLine("Works if", spec.success_threshold, spec)}
     {thresholdLine("Doesn't work if", spec.failure_threshold, spec)}
-    {reviewDate && <p>Review by: <time dateTime={reviewDate}>{new Date(reviewDate).toLocaleString()}</time></p>}
+    {!stopped && reviewDate && <p>Review by: <time dateTime={reviewDate}>{new Date(reviewDate).toLocaleString()}</time></p>}
   </li>;
 }
 
