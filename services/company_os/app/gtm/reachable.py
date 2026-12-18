@@ -1450,6 +1450,14 @@ async def discover(provider, hits: list[dict], signals: list[dict], context: dic
             page = next((page for page in candidate["pages"] if reach_url(page["url"]) == reach_url(item.url)
                 and quality.homepage_quote(item.quote, page["text"])), None)
             quote = quality.homepage_quote(item.quote, page["text"]) if page else None
+            if (not page and is_local() and candidate["kind"] == item.kind == "business"
+                    and reach_url(item.url) == reach_url(candidate["url"])):
+                # A judge may cite the search hit (e.g. /contact) for a quote from the site's homepage.
+                page = next((source for source in candidate["pages"]
+                    if enrich._host(source["url"]) == enrich._host(candidate["url"])
+                    and quality.grounded_quote(item.quote, source["text"])), None)
+                if page:
+                    quote = quality.grounded_quote(item.quote, page["text"])
             named_expert = is_local() and candidate.get("expert_role") and candidate["kind"] == "business" and item.kind == "person"
             company_fallback = item.kind == "business" and bool(company_routes.get(candidate["url"]))
             wrong_kind = item.kind != candidate["kind"] and not named_expert and not company_fallback
@@ -1486,8 +1494,10 @@ async def discover(provider, hits: list[dict], signals: list[dict], context: dic
                 # A business can be returned in the company field alone. Keep the
                 # site's spelling and never substitute an unverified search title.
                 name = item.name.strip() or item.company.strip()
-                match = re.search(r"(?<!\w)" + r"\s+".join(re.escape(word) for word in name.split()) + r"(?!\w)",
-                    candidate["text"], re.I) if name else None
+                pattern = r"\s+".join(re.escape(word) for word in name.split())
+                if is_local():
+                    pattern = re.sub("['’]", "['’]", pattern)
+                match = re.search(r"(?<!\w)" + pattern + r"(?!\w)", candidate["text"], re.I) if name else None
                 if not match:
                     trace(payload, candidate["url"], "dropped", "unpublished_profile_fact", fields=["name"])
                     continue

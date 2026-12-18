@@ -274,7 +274,7 @@ def test_windows_restore_protects_every_file_before_publication_and_keeps_rollba
         path.chmod(0o700 if directory else 0o600)
 
     monkeypatch.setattr(cli_local, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
-    monkeypatch.setattr(local_windows, "private_directory", lambda path: path.mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(local_windows, "private_directory", lambda path, *, exist_ok=True: path.mkdir(parents=True, exist_ok=exist_ok))
     monkeypatch.setattr(local_windows, "protect_private", protect, raising=False)
     if acl_fails:
         with pytest.raises(cli_local.LocalMaintenanceError, match="Keys and connections"):

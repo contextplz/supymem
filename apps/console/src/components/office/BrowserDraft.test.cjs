@@ -50,10 +50,11 @@ function setup(platform = "MacIntel", venture = {}, clipboard) {
   return { calls, find, open, render, offline() { available = false; } };
 }
 
-test("only Mac ventures offer the draft and failed reads cannot start another window", async () => {
+test("desktop ventures offer the draft and failed reads cannot start another window", async () => {
   const office = readFileSync(join(__dirname, "CompanyOffice.tsx"), "utf8");
   assert.match(office, /local && ventureId && <BrowserDraft ventureId=\{ventureId\}/);
-  assert.equal(setup("Win32").find("Fill a form"), undefined);
+  assert.ok(setup("Win32").find("Fill a form"));
+  assert.equal(setup("iPhone").find("Fill a form"), undefined);
   const view = setup();
   assert.equal(view.calls.length, 0);
   view.offline();
@@ -139,7 +140,7 @@ test("copy writes only the answer, shows success or a fallback, and keeps eviden
   find("Copy answer for Market").onClick();
   await new Promise(setImmediate);
   assert.equal(find("Copied"), undefined);
-  assert.equal(find("Select the answer and press ⌘C to copy.").source, "browser.copy");
+  assert.equal(find("Select the answer and use the copy shortcut.").source, "browser.copy");
   assert.deepEqual(copied, ["Garden tools"]);
 });
 
@@ -159,4 +160,15 @@ test("dismiss on backdrop click, leave dialog padding and answer clicks alone", 
   assert.equal(closed, 0);
   click(50);
   assert.equal(closed, 1);
+});
+
+test("paste questions from a private application without sending a link", async () => {
+  const view = setup("Win32", { name: "RoomTempo" });
+  await view.open();
+  view.find("Paste questions").onClick();
+  view.find("Application questions").onChange({ target: { value: "What do you make?\n\nWho uses it? " } });
+  assert.equal(view.find("Draft answers").disabled, false);
+  view.find("form").onSubmit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.deepEqual(view.calls.at(-1)[2], { facts: "Company: RoomTempo", questions: ["What do you make?", "Who uses it?"] });
 });

@@ -236,6 +236,13 @@ class Plan(BaseModel):
                 variants = contact_queries(row["expert_role"], location=context.get("location") or context.get("geography") or "")
                 query = variants[contact_index % len(variants)]
                 contact_index += 1
+            elif (is_local() and context.get("mode") == "B2B" and value.get("target_type") == "business"
+                    and row.get("intent") == "business" and not context.get("founder_query_hints")
+                    and not person_target(context) and target_fit(query, query_context)):
+                # Keep distinct product and service terms ahead of generic contact-page fallbacks.
+                location = str(context.get("location") or "")
+                if "," in location:
+                    query = re.sub(r"\b" + re.escape(location.replace(",", "")) + r"\b", lambda _: location, query, flags=re.I)
             elif (is_local() and str(row.get("intent") or "").lower() in {"business", "person"}
                     and not context.get("founder_query_hints")
                     and (context.get("mode") != "B2C" or query_context.get("requested_role") or query_context.get("organisation_audience"))):

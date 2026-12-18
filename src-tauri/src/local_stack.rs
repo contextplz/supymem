@@ -723,7 +723,13 @@ impl LocalStack {
     }
 
     fn command(&self, role: &str, port: u16) -> Command {
-        let runtime = self.resource_dir.join("local/runtime").join(LocalStack::runtime_target());
+        // Tauri canonicalizes its install directory. Node treats a verbatim drive path
+        // differently from the normal drive path used by the installer check.
+        #[cfg(windows)]
+        let resources = dunce::simplified(&self.resource_dir);
+        #[cfg(not(windows))]
+        let resources = &self.resource_dir;
+        let runtime = resources.join("local/runtime").join(LocalStack::runtime_target());
         let mut command = Command::new(runtime.join(if role == "console" {
             if cfg!(windows) { "node.exe" } else { "bin/node" }
         } else if cfg!(windows) { "python.exe" } else { "bin/python3" }));
@@ -734,12 +740,13 @@ impl LocalStack {
         set_openssl_conf(&mut command, &self.resource_dir);
         if role == "console" {
             command.stdin(Stdio::null());
-            command.arg(self.resource_dir.join("local/console.cjs"))
-                .arg(self.resource_dir.join("console/apps/console/server.js"))
+            command.arg(resources.join("local/console.cjs"))
+                .arg(resources.join("console/apps/console/server.js"))
                 .env("PORT", port.to_string()).env("HOSTNAME", HOST);
         } else {
             command.stdin(Stdio::piped()).env("SUPYMEM_LOCAL_KEY_PIPE", "1");
             command.args(["-I", "-c", r#"import sys
+sys.dont_write_bytecode = True
 from pathlib import Path
 root = Path(sys.argv.pop(1))
 runtime = Path(sys.executable).parent
@@ -1135,6 +1142,15 @@ mod tests {
             for saved in [&backup, &database, &unrelated] { assert_eq!(std::fs::read_to_string(saved).unwrap(), domain); }
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_uses_drive_paths_for_canonical_install_directories() {
+        let stack = LocalStack::new(PathBuf::from(r"\\?\D:\Supymem Local"), std::env::temp_dir());
+        let command = stack.command("console", 3100);
+        assert!(PathBuf::from(command.get_program()).starts_with(r"D:\Supymem Local"));
+        assert!(command.get_args().all(|arg| PathBuf::from(arg).starts_with(r"D:\Supymem Local")));
     }
 
     #[test]
