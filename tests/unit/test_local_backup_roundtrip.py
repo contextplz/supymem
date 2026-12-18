@@ -682,7 +682,8 @@ def test_all_archives_keep_saved_keys_encrypted_and_modes_private(local_cli):
         connection.execute("INSERT INTO venture_resources VALUES (?)", (secret,))
         connection.commit()
     destination = root.parent / "backups"
-    destination.mkdir(mode=0o755)
+    destination.mkdir()
+    destination.chmod(0o755)
     backup = cli.backup(destination)
     exported = local_data.export_data()
     if os.name != "nt":
@@ -934,9 +935,18 @@ def test_data_zip_preserves_ai_key_source(local_cli, monkeypatch):
 @pytest.mark.parametrize("transfer", ["import", "restore"])
 def test_browser_restart_applies_pending_recovery_before_starting_services(local_cli, monkeypatch, transfer):
     _, root, database, domain = local_cli
-    from app.core import local_data
+    from app.core import local_data, local_secrets
     from tests.unit.test_local_startup import load_launcher
 
+    if sys.platform == "darwin":
+        # The launcher's subprocess cannot share the fixture's in-memory Keychain.
+        # Use the same temporary file store in both processes.
+        monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
+        (root.parent / "sitecustomize.py").write_text(
+            "from app.core import local_secrets\n"
+            "local_secrets._native_material = lambda **kwargs: None\n"
+        )
+        monkeypatch.setenv("PYTHONPATH", str(root.parent) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     seed(database, domain)
     if transfer == "import":
         local_data.queue_import(local_data.export_data())
