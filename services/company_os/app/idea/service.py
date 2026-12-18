@@ -513,6 +513,9 @@ def open_session(
                     structured["_onboarding_completed"] = onboarding.get("completed", [])
                     if onboarding.get("selected_test"):
                         structured["_selected_test"] = onboarding["selected_test"]
+                        structured.pop("_test_requested", None)
+                        if onboarding.get("test_requested") is True:
+                            structured["_test_requested"] = True
                 if prefill_facts or structured.get("_prefill_facts"):
                     structured["_prefill_facts"] = {key: fact for key, fact in
                         {**structured.get("_prefill_facts", {}), **(prefill_facts or {})}.items()
@@ -822,6 +825,7 @@ def _append_revision(
     if structured.get("_selected_test") and (structured.get("_corrects_revision_id") or
             prev and any(old.get(k) != structured.get(k) for k in ("offer", "customer", "problem", "pricing_hypothesis"))):
         structured.pop("_selected_test")
+        structured.pop("_test_requested", None)
     # Answer bookkeeping is internal; it never makes a no-op edit look like a change.
     diff = {k: {"from": old.get(k), "to": structured.get(k)} for k in set(old) | set(structured)
             if old.get(k) != structured.get(k) and k not in {"_answered_fields", "_prefill_facts"}}
