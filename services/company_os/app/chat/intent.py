@@ -192,8 +192,8 @@ VENTURE_RENAME_RE = re.compile(
     r"^\s*(?:(?:please|ok(?:ay)?|hey|so|can you|could you|would you)[,\s]+)*"
     r"(?:rename\s+(?P<target>(?:this|the|my|our)\s+(?:venture|company|startup|business|project))\s+to|"
     r"call\s+(?:this|the|my|our)\s+(?:venture|company|startup|business|project)|"
-    r"change\s+(?:(?:this|the|my|our)\s+)?venture\s+name\s+to)"
-    r"\b\s*(?P<name>.*?)\s*(?:!|(?<!\.)\.)?\s*$", re.I)
+    r"change\s+(?:(?:just|only)\s+)?(?:(?:this|the|my|our)\s+)?venture\s+name\s+to)"
+    r"\b\s*(?P<name>.*?)(?:[.!]\s+(?:keep\b|leave\b|do not\b|no\b|don['’]t\b).*)?\s*(?:!|(?<!\.)\.)?\s*$", re.I)
 _GTM_DIAGNOSE_RE = re.compile(
     r"^\s*(?:(?:please|can you|could you|would you|go ahead and|let'?s)\s+)*(?:"
     r"diagnose\b.{0,40}\b(?:gtm|go[\s-]?to[\s-]?market|growth|acquisition|funnel)\b|"
@@ -1175,6 +1175,8 @@ def classify_intent(text: str) -> str:
     raw = (text or "").strip()
     if not raw:
         return "status"
+    if VENTURE_RENAME_RE.fullmatch(raw):
+        return "venture.rename"
     from app.chat.product_build_request import is_product_build_request, local_build_intent
     if build_intent := local_build_intent(raw):
         return build_intent
@@ -1192,8 +1194,6 @@ def classify_intent(text: str) -> str:
     if is_local() and re.match(_LEAD + r"(?:list|compare)\s+(?:my\s+|our\s+|the\s+)?"
             r"(?:(?:main|direct|top|relevant)\s+)*competitors?\b", _command_evidence(raw), re.I):
         return "research.competitors"
-    if VENTURE_RENAME_RE.fullmatch(raw):
-        return "venture.rename"
     from app.chat.research_revision import parse as research_correction
     if research_correction(raw):
         return "research.update_and_rerun"

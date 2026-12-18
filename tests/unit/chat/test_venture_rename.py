@@ -44,6 +44,7 @@ def test_venture_rename_preserves_questions_and_manager_identity(env, monkeypatc
         f"call this venture {new_name}", f"change the venture name to {new_name}",
         f'Please rename this venture to "{new_name}".',
     ]
+    requests.append(f"Change just the venture name to {new_name}. Keep the same customer, offer, price and six-site public test. No outreach, signups or publishing.")
     for text in requests:
         assert client.patch(f"/ventures/{venture_id}", json={"name": old_name}).status_code == 200
         assert classify_intent(text) == "venture.rename"
