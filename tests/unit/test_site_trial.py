@@ -228,7 +228,8 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
         read = AsyncMock(return_value=pages)
         monkeypatch.setattr(site_trial, "read_sites", read)
         monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": [
-            dict(site=i, business=f"Co{i}", quote="Request a callback", verdict="direct") for i in range(6)]}))
+            dict(site=i, business=f"Co{i}", quote=excerpt if i != 2 else "Ask for an estimate",
+                 verdict="direct" if matches else "absent") for i in range(6)]}))
         monkeypatch.setattr(execute, "local_capability_reply", lambda name: {"body_md": "Disabled"})
         assert "Disabled" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
         assert read.await_count == 0
@@ -296,6 +297,11 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             assert review["market_plan"] == plan
             assert review["experiment"]["outcome"] == "inconclusive"
             if not interrupted:
+                if not matches:
+                    learning = review["experiment"]["untrusted"]["learning"]
+                    assert learning.count("We repair leaking taps.") == 5
+                    assert "Ask for an estimate" not in learning
+                    assert "0 matching sites" in learning
                 assert "cannot establish demand" in plan["why"]
                 assert ("interview" if matches else "different observable sign") in plan["next"]
 

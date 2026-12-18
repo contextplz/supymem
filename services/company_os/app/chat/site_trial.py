@@ -102,6 +102,8 @@ async def run(venture_id, text, *, allow_build=True):
         "cannot be verified, unknown for other uncertainty. Use empty strings for missing fields. "
         "For direct evidence give a verbatim quote of 8 to 180 characters that independently proves the criterion. "
         "Use absent only if the business qualifies and the signal was not found. "
+        "For an absent literal phrase, use quote for one short verbatim alternative describing the same "
+        "business process, if present. Otherwise leave it empty. Never include personal or contact details. "
         "A price list, link or file format cannot establish usability or difficulty. Never infer demand.",
         json.dumps({"condition": query, "sites": [dict(page, site=i) for i, page in enumerate(pages)]}, ensure_ascii=False), venture_id,
         response_schema=Findings.model_json_schema())
@@ -138,6 +140,8 @@ async def run(venture_id, text, *, allow_build=True):
             statuses.append("Duplicate business")
             continue
         quote = finding.quote.strip()
+        supported = (8 <= len(quote) <= 180 and quote in excerpt and not looks_like_secret(quote)
+                     and re.search(r"[^\W\d_]{4}", quote))
         if literal:
             # The model selects eligible businesses. Only a literal hit counts.
             hit = literal.search(excerpt)
@@ -147,10 +151,12 @@ async def run(venture_id, text, *, allow_build=True):
                 statuses.append(f"Match in {where} · “{_quoted(hit[0])}”")
                 n += 1
             else:
-                statuses.append("Phrase not found in title or excerpt")
+                status = "Phrase not found in title or excerpt"
+                if supported and finding.verdict == "absent" and not re.search(r"@|https?://|\d[\d .()-]{7,}\d", quote, re.I):
+                    status += f" · Other wording: “{_quoted(quote)}”"
+                statuses.append(status)
         elif finding.verdict == "direct":
-            if (not 8 <= len(quote) <= 180 or quote not in excerpt or looks_like_secret(quote)
-                    or not re.search(r"[^\W\d_]{4}", quote)):
+            if not supported:
                 statuses.append("Unknown · supporting quote not verified")
                 continue
             statuses.append("Match · “" + _quoted(quote) + "”")
