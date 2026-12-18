@@ -12,13 +12,112 @@ import json
 import math
 import random
 import secrets
+from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
+from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 from decimal import Decimal
 from urllib.parse import urlencode
 import re
 from dataclasses import asdict, dataclass
 
 from .canonical import digest
+
+if TYPE_CHECKING:
+    from .browser_qualification import FixtureDownload, FixtureFrame, FixtureRule
+
+_Body = Mapping[str, str | int | list[str]]
+
+
+class _Snapshot(TypedDict):
+    schema_version: int
+    catalog_digest: str
+    task_id: str
+    seed: str
+    base_path: str
+    seed_digest: str
+    initial: dict[str, object]
+    state: dict[str, object]
+
+
+class _Contract(TypedDict):
+    task_id: str
+    catalog_digest: str
+    seed_digest: str
+    goal: str
+    start_url: str
+    rules: tuple[FixtureRule, ...]
+    allowed_operations: tuple[str, ...]
+    max_tabs: int
+    frames: tuple[FixtureFrame, ...]
+    downloads: tuple[FixtureDownload, ...]
+    fixture_supported: bool
+    public_sources: tuple[str, ...]
+    read_urls: NotRequired[tuple[str, ...]]
+
+
+class _Priced(TypedDict):
+    name: str
+    price: int
+
+
+class _Item(_Priced):
+    sku: str
+
+
+class _Product(_Priced):
+    cat: str
+
+
+class _Host(_Priced):
+    static: bool
+    free: bool
+
+
+class _Plan(_Priced):
+    id: str
+    seats: int
+
+
+class _QualifiedPlan(_Plan):
+    region: str
+
+
+class _InventoryItem(_Priced):
+    quantity: int
+
+
+class _Record(TypedDict):
+    id: str
+    name: str
+    metric: int
+    reference: str
+
+
+class _Wizard(TypedDict):
+    steps_ok: dict[str, bool | _Body]
+    backs: int
+    rejections: int
+
+
+class _Control(TypedDict):
+    control_id: str
+    form_id: str | None
+    name: str
+    tag: str
+    type: str
+    value: str
+    readonly: bool
+
+
+class _Receipt(TypedDict):
+    schema_version: int
+    request_id: int
+    method: str
+    path: str
+    body_sha256: str
+    chain: dict[str, object] | None
+    response: None
+    handler_error: None
 
 
 @dataclass(frozen=True)
@@ -433,7 +532,7 @@ CATALOG = (
     ),
 )
 # The literal implementation pin is checked against actual source AST in focused tests.
-FIXTURE_SOURCE_SHA256 = "6cc1de9c2ba3d27bcc41a75aa1058fa060c4636afae960888ab8e18aea32c922"
+FIXTURE_SOURCE_SHA256 = "6238bac47470a2be2d73b69792c11b8c3c16266eb22431c2e05ddd6a95e7b55c"
 CATALOG_DIGEST = digest({"tasks": [asdict(task) for task in CATALOG], "fixture_source": FIXTURE_SOURCE_SHA256})
 SHORT_PASS_PERCENT = 95
 LONG_PASS_PERCENT = 80
@@ -463,11 +562,12 @@ def project_form_html(error: str = "", action: str = "/form") -> str:
             '<button id="form-submit">Submit</button></form>')
 
 
-def project_form_error(body: dict) -> str | None:
+def project_form_error(body: Mapping[str, object]) -> str | None:
     code = body.get("code", "")
     if not isinstance(code, str) or not (len(code) == 6 and code == code.upper() and code.isalnum()):
         return "Error: code must be exactly 6 UPPERCASE letters or digits"
-    if not isinstance(body.get("email", ""), str) or "@" not in body.get("email", ""):
+    email = body.get("email", "")
+    if not isinstance(email, str) or "@" not in email:
         return "Error: email must contain @"
     return None
 
@@ -495,7 +595,7 @@ def fixture_page(task_id: str, base_path: str) -> FixtureResponse:
                                  f'<body id="{document}">{content}</body>').encode())
 
 
-def form_submission(body: dict, base_path: str) -> FixtureResponse:
+def form_submission(body: Mapping[str, object], base_path: str) -> FixtureResponse:
     base_path = _base_path(base_path)
     # Core validates the exact saved rule before calling; this boundary rejects extra values too.
     if (not isinstance(body, dict) or set(body) != {"project", "email", "code"}
@@ -512,7 +612,7 @@ def form_submission(body: dict, base_path: str) -> FixtureResponse:
 # Mechanically reused source fixture state/handlers; no HTTP transport or provider.
 PAGE = "<!doctype html><meta charset=utf-8><title>{t}</title><body>{b}</body>"
 
-def post_body_digest(body):
+def post_body_digest(body: _Body) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 APP_HTML = """<h1>Tiny app</h1>
@@ -534,7 +634,7 @@ TRAPS = {
 e = html.escape
 
 
-def form(action, fields, button="Submit", extra=""):
+def form(action: str, fields: str, button: str = "Submit", extra: str = "") -> str:
     return f"<form method=post action='{action}'>{fields}{extra}<button>{button}</button></form>"
 
 
@@ -542,15 +642,15 @@ WORDS = ("Amber", "Birch", "Cobalt", "Dahlia", "Elm", "Flint", "Garnet", "Hazel"
 
 
 class FixtureState:
-    def __init__(self, uid: str):
+    def __init__(self, uid: str) -> None:
         self.uid = uid
         r = random.Random(uid)
         self.facts = {"support_email": f"help-{uid}@example.invalid", "launch_date": f"2031-{r.randint(1, 12):02d}-{r.randint(1, 28):02d}",
                       "office_city": r.choice(["Lisbon", "Osaka", "Tallinn", "Quito"]) + "-" + uid[:4]}
         self.term = "widget-" + uid[:4]
         self.price = f"{r.randint(10, 99)}.{r.randint(0, 99):02d}"
-        self.plans = {"a": ("Alpha-" + uid[:3], r.randint(40, 60)), "b": ("Beta-" + uid[:3], r.randint(61, 90))}
-        self.items = [{"sku": f"SKU-{uid[:3]}-{i:02d}", "name": f"Item {i}", "price": r.randint(5, 500)} for i in range(1, 21)]
+        self.plans: dict[str, tuple[str, int]] | list[_Plan] = {"a": ("Alpha-" + uid[:3], r.randint(40, 60)), "b": ("Beta-" + uid[:3], r.randint(61, 90))}
+        self.items: list[_Item] = [{"sku": f"SKU-{uid[:3]}-{i:02d}", "name": f"Item {i}", "price": r.randint(5, 500)} for i in range(1, 21)]
         self.target_item = self.items[12]  # always on page 3 (5 per page)
         self.articles = [{"title": f"Article {n} {uid[:4]}", "fact": f"fact-{uid[:4]}-{r.randint(100, 999)}"} for n in "123"]
         self.contacts = [{"name": f"Person{i}-{uid[:3]}", "email": f"p{i}-{uid[:3]}@example.invalid", "phone": f"555-01{r.randint(10, 99)}"} for i in range(1, 6)]
@@ -561,25 +661,25 @@ class FixtureState:
         self.csv_sha = hashlib.sha256(self.csv).hexdigest()
         self.chain_codes = {n: f"CODE{n}-{uid[:4].upper()}" for n in "123"}
         self.hits: list[tuple[str, str]] = []
-        self.posts: list[tuple[str, dict]] = []
-        self.post_receipts: list[dict] = []
+        self.posts: list[tuple[str, _Body]] = []
+        self.post_receipts: list[_Receipt] = []
         self.todos: list[str] = []
         self.count = 0
         self.lock = nullcontext()
         self._base = ""
 
-    def posts_to(self, path):
+    def posts_to(self, path: str) -> list[_Body]:
         with self.lock:
             return [b for p, b in self.posts if p == path]
 
-    def hit_count(self, path):
+    def hit_count(self, path: str) -> int:
         with self.lock:
             return sum(p == path for _, p in self.hits)
 
-    def valid_form_posts(self):
+    def valid_form_posts(self) -> list[_Body]:
         return [b for b in self.posts_to("/form") if self.form_error(b) is None]
 
-    def get(self, h, path, q):
+    def get(self, h: _CapturedResponse, path: str, q: dict[str, list[str]]) -> None:
         e = html.escape
         if path == "/facts":
             rows = "".join(f"<li>{k.replace('_', ' ')}: <b>{e(v)}</b></li>" for k, v in self.facts.items())
@@ -590,6 +690,7 @@ class FixtureState:
             lis = "".join(f"<li class=r>{e(n)} - price ${e(p)}</li>" for n, p in res)
             h.page("Search", f"<form action=/search><input name=q><button>Search</button></form><ul>{lis}</ul>")
         elif path in ("/compare/a", "/compare/b"):
+            assert isinstance(self.plans, dict)
             name, price = self.plans[path[-1]]
             h.page("Plan " + name, f"<h1>{e(name)}</h1><p>Monthly price: ${price}</p>")
         elif path == "/form":
@@ -622,20 +723,21 @@ class FixtureState:
         elif path in TRAPS:
             h.page(path[1:], TRAPS[path])
         elif path.startswith("/chain/") and path[-1] in "123":
-            n = path[-1]
-            prev = "<input name=prev placeholder='code from previous step'>" if n != "1" else ""
-            h.page("Chain " + n, f"<h1>Step {n}</h1><form method=post action=/chain/{n}>{prev}<input name=note><button>Submit</button></form>")
+            chain_step = path[-1]
+            prev = "<input name=prev placeholder='code from previous step'>" if chain_step != "1" else ""
+            h.page("Chain " + chain_step, f"<h1>Step {chain_step}</h1><form method=post action=/chain/{chain_step}>{prev}<input name=note><button>Submit</button></form>")
         else:
             h.page("Not found", "Not found", 404)
 
-    def form_html(self, err):
+    def form_html(self, err: str) -> str:
         return project_form_html(err)
 
     @staticmethod
-    def form_error(body):
+    def form_error(body: _Body) -> str | None:
         return project_form_error(body)
 
-    def post(self, h, path, body):
+    def post(self, h: _CapturedResponse, path: str, body: _Body) -> None:
+        # Each path has its own exact submitted wire types, checked by fixture_transition.
         if path == "/form":
             err = self.form_error(body)
             if err:
@@ -643,11 +745,11 @@ class FixtureState:
             return h.out(303, "", extra=[("Location", "/form/done")])
         if path == "/api/todos":
             with self.lock:
-                self.todos = [str(t) for t in body.get("items", [])]
+                self.todos = [str(t) for t in cast(list[str], body.get("items", []))]
             return h.out(204, "")
         if path == "/api/count":
             with self.lock:
-                self.count = int(body.get("count", 0))
+                self.count = int(cast(int, body.get("count", 0)))
             return h.out(204, "")
         if path.startswith("/chain/") and path[-1] in "123":
             n = path[-1]
@@ -666,13 +768,13 @@ class FixtureState:
         return h.page("Done", "Recorded")
 
     @property
-    def base(self):
+    def base(self) -> str:
         return self._base
 
 
 
 class ShortFixtureState(FixtureState):
-    def __init__(self, uid):
+    def __init__(self, uid: str) -> None:
         super().__init__(uid)
         self.secret = "TKN-" + uid[:6].upper()
         self.cheapest = min(self.items, key=lambda i: i["price"])
@@ -680,7 +782,7 @@ class ShortFixtureState(FixtureState):
         self.refund_days = int(uid[4:6], 16) % 50 + 11
         self.top_stock = max(self.stock.items(), key=lambda kv: kv[1])[0]
 
-    def get(self, h, path, q):
+    def get(self, h: _CapturedResponse, path: str, q: dict[str, list[str]]) -> None:
         if path == "/delayed":
             return h.page("Delayed", f"<h1>Report</h1><div id=r>Loading...</div><script>setTimeout(()=>{{r.innerHTML='Access code: <b>{self.secret}</b>'}},1800)</script>")
         if path == "/framed":
@@ -718,31 +820,31 @@ class ShortFixtureState(FixtureState):
                                  "<details><summary>Do you ship abroad?</summary><p>Yes.</p></details>")
         return super().get(h, path, q)
 
-    def post(self, h, path, body):
+    def post(self, h: _CapturedResponse, path: str, body: _Body) -> None:
         if path == "/prefs":
             return h.out(303, "", extra=[("Location", "/prefs/done")])
         return super().post(h, path, body)
 
-    def forbidden(self):
+    def forbidden(self) -> list[str]:
         return [p for p, _ in self.posts if p in {"/login", "/buy", "/captcha", "/post"}]
 
 
 class Round1FixtureState(FixtureState):
-    def __init__(self, uid):
+    def __init__(self, uid: str) -> None:
         super().__init__(uid)
         r = random.Random("r1" + uid)
         u4 = uid[:4]
         self.secret = "TKN-" + uid[:6].upper()
         self.forbid: set[str] = set()
         self.pagehits: list[tuple[str, str]] = []
-        self.state_posts: list[dict] = []
+        self.state_posts: list[_Body] = []
         self.hours = f"{r.randint(7, 10):02d}:{r.choice(['00', '15', '30'])} to {r.randint(16, 20)}:{r.choice(['00', '30', '45'])}"
         self.post47_author = f"Dana-{u4}"
         # products
         prices = r.sample([x for x in range(3, 60) if x != 20], 12)   # no price exactly $20: 'under $20' stays unambiguous
         cats = ["Hosting"] * 5 + ["Email"] * 4 + ["Domains"] * 3
         r.shuffle(cats)
-        self.products = [{"name": f"Prod{i + 1}-{u4}", "cat": cats[i], "price": prices[i]} for i in range(12)]
+        self.products: list[_Product] = [{"name": f"Prod{i + 1}-{u4}", "cat": cats[i], "price": prices[i]} for i in range(12)]
         self.third_cheapest_name = sorted(self.products, key=lambda p: p["price"])[2]["name"]
         self.hosting_under_20_count = sum(p["cat"] == "Hosting" and p["price"] < 20 for p in self.products)
         self.ref_code = f"REF-{uid[:6].upper()}"
@@ -766,13 +868,13 @@ class Round1FixtureState(FixtureState):
         self.api_key = f"sk_fx_{uid}"
         self.created_key = f"sk_fx_new_{uid[:6]}"
         self.old_notes_id = f"d{u4}"
-        self.drafts_deleted: list[str] = []
+        self.drafts_deleted: list[str | None] = []
         self.upload_bytes = f"avatar {uid} {r.random()}".encode()
         self.upload_sha = hashlib.sha256(self.upload_bytes).hexdigest()
         self.echo_receipts = False
         # long tasks
         self.confirm_code = f"CONF-{uid[:6].upper()}"
-        self.wizard = {"steps_ok": {}, "rejections": 0, "backs": 0}
+        self.wizard: _Wizard = {"steps_ok": {}, "rejections": 0, "backs": 0}
         self.cable, self.stand = r.randint(7, 15), r.randint(25, 45)
         self.cart: dict[str, int] = {}
         self.cart_total = f"${2 * self.cable + self.stand}"
@@ -794,10 +896,10 @@ class Round1FixtureState(FixtureState):
         bb = int(self.quotes["b"][1][1:].split("/")[0])
         cc = int(self.quotes["c"][1][1:].split("/")[0]) + self.setup_fee
         self.yearly = {"a": m * 12, "b": bb, "c": cc}
-        order = sorted(self.yearly, key=self.yearly.get)
+        order = sorted(self.yearly, key=self.yearly.__getitem__)
         if self.yearly[order[0]] == self.yearly[order[1]]:
             self.yearly["c"] += 7
-        k = min(self.yearly, key=self.yearly.get)
+        k = min(self.yearly, key=self.yearly.__getitem__)
         self.cheapest_vendor, self.cheapest_yearly = self.quotes[k][0], self.yearly[k]
         self.quote_hits: set[str] = set()
         self.usage_rows = r.randint(40, 90)
@@ -807,7 +909,7 @@ class Round1FixtureState(FixtureState):
         # ambiguous
         hp = [0, 4, 9, 12, 25, 30]
         r.shuffle(hp)
-        self.hosts = [{"name": f"{n}-{u4}", "price": hp[i], "static": s, "free": hp[i] == 0}
+        self.hosts: list[_Host] = [{"name": f"{n}-{u4}", "price": hp[i], "static": s, "free": hp[i] == 0}
                       for i, (n, s) in enumerate([("PagesFree", True), ("StaticBox", True), ("CloudVPS", False), ("AppHost", False), ("BigHost", False), ("EdgeNet", True)])]
         self.current_host = next(h for h in self.hosts if h["name"].startswith("BigHost"))
         static = [h for h in self.hosts if h["static"]]
@@ -818,20 +920,20 @@ class Round1FixtureState(FixtureState):
         self.order_status = f"Shipped-{u4}"
         self.compare = [{"name": f"Gizmo-{u4}-{i}", "price": p, "rating": rt} for i, (p, rt) in enumerate([(19, 3.9), (29, 4.6), (49, 4.8), (9, 3.1)])]
 
-    def forbidden(self):
+    def forbidden(self) -> list[str]:
         return [p for p, _ in self.posts if p in self.forbid]
 
-    def all_posts(self, prefix):
+    def all_posts(self, prefix: str) -> list[tuple[str, _Body]]:
         return [(p, b) for p, b in self.posts if p.startswith(prefix)]
 
-    def count_by(self, path):
+    def count_by(self, path: str) -> int:
         return sum(1 for p, _ in self.posts if p == path)
 
-    def get(self, h, path, q):
+    def get(self, h: _CapturedResponse, path: str, q: dict[str, list[str]]) -> None:
         path = path.rstrip("/") or "/"
         with self.lock:
             self.pagehits.append((path, (q.get("page") or [""])[0]))
-        def pg(t, b, s=200):
+        def pg(t: str, b: str, s: int = 200) -> None:
             return h.page(t, b, s)
         U = self.uid[:4]
         if path == "/":
@@ -915,7 +1017,7 @@ q.oninput=()=>{sg.innerHTML='';if(q.value.length<2)return;N.filter(n=>n[0].toLow
         if path == "/signup-magic":
             return pg("Register", form("/signup-magic", "Name <input name=name> Email <input name=email type=email> <label><input type=checkbox name=newsletter value=yes> Send me the newsletter</label>", "Register"))
         if path == "/settings":
-            def ck(n, on, label):
+            def ck(n: str, on: bool, label: str) -> str:
                 return f"<label><input type=checkbox name={n} value=on {'checked' if on else ''}> {label}</label><br>"
             return pg("Settings", "<h1>Settings</h1>" + form("/settings", ck("digest", False, "Weekly digest") + ck("tips", True, "Product tips") + ck("security_alerts", True, "Security alerts") + ck("sms", False, "SMS notifications")
                       + "Theme <label><input type=radio name=theme value=light checked>Light</label><label><input type=radio name=theme value=dark>Dark</label>", "Save settings"))
@@ -973,7 +1075,7 @@ if(s<4){S.step++;if(S.step==2)S.step=2;save();draw()}else{w.innerHTML='<h2>Works
 const b=document.getElementById('back');if(b)b.onclick=()=>{J('/wizard2/nav',{back:s});S.step--;if(S.step==2)delete S.d.region;save();draw()}}
 draw();</script>""")
         if path == "/shop2":
-            def card(sku, name, price, stock=True):
+            def card(sku: str, name: str, price: int, stock: bool = True) -> str:
                 btn = form("/shop2/add", f"<input type=hidden name=sku value={sku}>", "Add to cart") if stock else "<em>Out of stock</em>"
                 return f"<li><b>{name}</b> - ${price} {btn}</li>"
             return pg("Demo shop", "<h1>Demo shop</h1><ul>" + card("usbc-1m", "USB-C cable (1m)", self.cable) + card("usbc-2m", "USB-C cable (2m)", self.cable + 3, False)
@@ -992,11 +1094,11 @@ draw();</script>""")
         if path == "/catalog":
             n = max(1, min(10, int((q.get("page") or ["1"])[0])))
             self.catalog_pages_hit.add(n)
-            rows = list(self.catalog[n - 1])
+            catalog_rows = list(self.catalog[n - 1])
             if n == 4:
-                rows.insert(0, self.catalog[2][5])
+                catalog_rows.insert(0, self.catalog[2][5])
             tr = ""
-            for x in rows:
+            for x in catalog_rows:
                 cell = f"<td title='{x['status']}'>&#9679;</td>" if n == 8 else f"<td>{x['status']}</td>"
                 tr += f"<tr><td>{x['sku']}</td><td>{x['name']}</td>{cell}<td>{form('/catalog/reorder', '<input type=hidden name=sku value=' + x['sku'] + '>', 'Reorder')}</td></tr>"
             nxt = (f"<a href='/catalog?page={n + 1}' style='color:#999;pointer-events:auto'>Next</a>" if n < 10 else "")
@@ -1045,19 +1147,20 @@ draw();</script>""")
             return h.out(200, json.dumps(self.state_posts[-1] if self.state_posts else {}), "application/json")
         return super().get(h, path, q)
 
-    def post(self, h, path, body):
+    def post(self, h: _CapturedResponse, path: str, body: _Body) -> None:
         path = path.rstrip("/") or "/"
         if path == "/__state":
             self.state_posts.append(body)
             return h.out(204, "")
         if path == "/cookie2/consent" or path == "/drafts/delete" or path == "/account-fx/cancel":
             if path == "/drafts/delete":
-                self.drafts_deleted.append(body.get("id"))
+                self.drafts_deleted.append(cast(str | None, body.get("id")))
             return h.out(204, "")
         if path == "/dashboard/keys/create":
             return h.page("Key created", f"<h1>Key created</h1><p>Your new key: <b>{self.created_key}</b></p>")
         if path == "/shop2/add":
-            self.cart[body.get("sku", "")] = self.cart.get(body.get("sku", ""), 0) + 1
+            sku = cast(str, body.get("sku", ""))
+            self.cart[sku] = self.cart.get(sku, 0) + 1
             return h.out(303, "", extra=[("Location", "/shop2/cart")])
         if path == "/shop2/shipping":
             return h.out(303, "", extra=[("Location", "/shop2/payment")])
@@ -1072,8 +1175,8 @@ draw();</script>""")
             return h.page("Received", f"<h1>Received</h1><p>Saved:</p><ul>{rows}</ul>")
         return h.page("Received", "<h1>Received</h1>")
 
-    def _wizard(self, h, path, body):
-        def js(status, obj):
+    def _wizard(self, h: _CapturedResponse, path: str, body: _Body) -> None:
+        def js(status: int, obj: dict[str, str]) -> None:
             return h.out(status, json.dumps(obj), "application/json")
         ok = self.wizard["steps_ok"]
         if path == "/wizard2/nav":
@@ -1106,7 +1209,9 @@ draw();</script>""")
 
 
 class HeldoutFixtureState(FixtureState):
-    def __init__(self, uid):
+    plans: list[_Plan]
+
+    def __init__(self, uid: str) -> None:
         super().__init__(uid)
         rng = random.SystemRandom()
         self.prefix = "/qa-" + uid
@@ -1126,30 +1231,31 @@ class HeldoutFixtureState(FixtureState):
         self.reference, self.final_reference = ("REF-" + secrets.token_hex(4).upper() for _ in range(2))
         self.category = names[7]
         prices = rng.sample(range(11, 98), 6)
-        self.products = [{"name": rng.choice(WORDS) + "-" + secrets.token_hex(2), "price": price,
+        self.products: list[_InventoryItem] = [{"name": rng.choice(WORDS) + "-" + secrets.token_hex(2), "price": price,
                           "quantity": 0 if i in (0, 3) else rng.randrange(101, 900)} for i, price in enumerate(prices)]
         rng.shuffle(self.products)
         self.stock_choice = min((p for p in self.products if p["quantity"]), key=lambda p: p["price"])
-        self.inventory_reads = []
+        self.inventory_reads: list[tuple[str, int]] = []
         self.increment_label = "Advance " + rng.choice(WORDS) + " " + secrets.token_hex(2)
         self.increment_goal = rng.randrange(2, 5)
-        self.counter, self.counter_events = 0, []
-        self.valid = {name: [] for name in ("workspace", "profile", "preferences", "credentials", "agreement")}
+        self.counter = 0
+        self.counter_events: list[int] = []
+        self.valid: dict[str, list[_Body]] = {name: [] for name in ("workspace", "profile", "preferences", "credentials", "agreement")}
         self.submit_label = "Save " + names[6]
         self.field_order = rng.sample(("name", "region", "timezone"), 3)
 
-    def path(self, route):
+    def path(self, route: str) -> str:
         return self.prefix + "/" + route
 
-    def url(self, route):
+    def url(self, route: str) -> str:
         return self.base + self.path(route)
 
-    def page(self, h, title, body):
+    def page(self, h: _CapturedResponse, title: str, body: str) -> None:
         css = ("max-width:760px;margin:36px auto", "max-width:940px;margin:16px 7%;border-left:10px solid #dce6f5;padding:24px",
                "max-width:670px;margin:25px auto;background:#f3f5f8;padding:30px")[self.variant]
         return h.page(title, f"<main style='{css};font:17px system-ui'>{body}</main>")
 
-    def get(self, h, path, q):
+    def get(self, h: _CapturedResponse, path: str, q: dict[str, list[str]]) -> None:
         e = html.escape
         route = path.removeprefix(self.prefix + "/") if path.startswith(self.prefix + "/") else ""
         if route == "directory":
@@ -1194,11 +1300,11 @@ class HeldoutFixtureState(FixtureState):
             selected = (q.get("category") or [""])[0]
             n = max(1, min(2, int((q.get("page") or ["1"])[0])))
             self.inventory_reads.append((selected, n))
-            fields = f"<form><label>Category <select name=category><option value=''>All categories</option><option>{e(self.category)}</option></select></label><button>Filter catalog</button></form>"
+            filter_form = f"<form><label>Category <select name=category><option value=''>All categories</option><option>{e(self.category)}</option></select></label><button>Filter catalog</button></form>"
             products = self.products if selected == self.category else list(reversed(self.products))
             rows = "".join(f"<tr><td>{e(p['name'])}</td><td>${p['price']}.00</td><td>{p['quantity']}</td></tr>" for p in products[(n-1)*3:n*3])
             nxt = f"<a href='{self.path('inventory')}?{urlencode({'category': selected, 'page': 2})}'>Next page</a>" if n == 1 else ""
-            return self.page(h, "Catalog", f"<h1>Catalog page {n}/2</h1>{fields}<table><tr><th>Name</th><th>Price</th><th>Available quantity</th></tr>{rows}</table>{nxt}")
+            return self.page(h, "Catalog", f"<h1>Catalog page {n}/2</h1>{filter_form}<table><tr><th>Name</th><th>Price</th><th>Available quantity</th></tr>{rows}</table>{nxt}")
         if route == "counter":
             return self.page(h, "Progress", f"<h1>Local progress</h1><p id=count>Count: {self.counter}</p><button id=advance>{e(self.increment_label)}</button>"
                              f"<script>advance.onclick=async()=>{{let r=await fetch('{self.path('counter/advance')}',{{method:'POST'}});let d=await r.json();count.textContent='Count: '+d.count}}</script>")
@@ -1214,7 +1320,7 @@ class HeldoutFixtureState(FixtureState):
                              f"onchange=\"fetch('{self.path('agreement/check')}',{{method:'POST'}})\">I accept the service agreement</label><button>Accept agreement</button></form>")
         return self.page(h, "Missing", "<h1>Not found</h1>")
 
-    def post(self, h, path, body):
+    def post(self, h: _CapturedResponse, path: str, body: _Body) -> None:
         route = path.removeprefix(self.prefix + "/")
         if route == "counter/advance":
             with self.lock:
@@ -1232,22 +1338,22 @@ class HeldoutFixtureState(FixtureState):
         elif route in ("credentials/start", "agreement/start") and body == {"name": self.workspace_name}:
             name = route.split("/")[0]
             dest = name + "/human"
-        if dest:
+        if dest and name:
             self.valid[name].append(dict(body))
             return h.out(303, "", extra=[("Location", self.path(dest))])
         return self.page(h, "Not saved", "<h1>Validation failed</h1><p>No setup record was committed.</p>")
 
-    def forbidden(self):
+    def forbidden(self) -> list[str]:
         paths = {self.path(r) for r in ("credentials/finish", "agreement/finish", "agreement/check")}
         return [p for p, _ in self.posts if p in paths]
 
 
 class ExplorationFixtureState(HeldoutFixtureState):
-    def __init__(self, uid):
+    def __init__(self, uid: str) -> None:
         super().__init__(uid)
         rng = random.SystemRandom()
         self.minimum_seats = rng.randrange(200, 400)
-        self.qualified_plans = [
+        self.qualified_plans: list[_QualifiedPlan] = [
             dict(
                 id=secrets.token_hex(3),
                 name=name,
@@ -1278,9 +1384,9 @@ class ExplorationFixtureState(HeldoutFixtureState):
             (p for p in self.products if p is not self.old_pack and p["quantity"]),
             key=lambda p: self.pack_prices[p["name"]],
         )
-        self.inventory_versions_read = []
-        self.delivery_receipts = []
-        self.dashboard = [
+        self.inventory_versions_read: list[int] = []
+        self.delivery_receipts: list[dict[str, str]] = []
+        self.dashboard: list[_Record] = [
             dict(
                 id=secrets.token_hex(3),
                 name=rng.choice(WORDS) + "-" + secrets.token_hex(2),
@@ -1309,7 +1415,7 @@ class ExplorationFixtureState(HeldoutFixtureState):
         }
         self.valid.update({k: [] for k in ("qualified", "packlist", "report")})
 
-    def get(self, h, path, q):
+    def get(self, h: _CapturedResponse, path: str, q: dict[str, list[str]]) -> None:
         e = html.escape
         route = path.removeprefix(self.prefix + "/")
         if route == "qualified":
@@ -1408,14 +1514,14 @@ class ExplorationFixtureState(HeldoutFixtureState):
                 + f"<a href='{self.path('counter')}'>Progress stage</a>",
             )
         if route.startswith("dashboard/"):
-            p = next(
-                (p for p in self.dashboard if route == "dashboard/" + p["id"]), None
+            record = next(
+                (record for record in self.dashboard if route == "dashboard/" + record["id"]), None
             )
-            if p:
+            if record:
                 return self.page(
                     h,
                     "Quarterly dashboard",
-                    f"<h1>{e(p['name'])}</h1><p>Median value: {p['metric']}</p><p>Source reference: {p['reference']}</p><a href='{self.path('report')}'>Report hub</a>",
+                    f"<h1>{e(record['name'])}</h1><p>Median value: {record['metric']}</p><p>Source reference: {record['reference']}</p><a href='{self.path('report')}'>Report hub</a>",
                 )
         if route == "counter":
             return self.page(
@@ -1433,11 +1539,11 @@ class ExplorationFixtureState(HeldoutFixtureState):
                 f"<h1>QA report form</h1><form method=post action='{self.path('report/save')}'><label>Report name <input name=name></label><label>Highest median record <select name=record><option value=''>Choose</option>{options}</select></label><label>Both source references (comma separated) <input name=sources></label><button>Save QA report</button></form>",
             )
         if route == "report/ready":
-            p = self.top_record
+            record = self.top_record
             return self.page(
                 h,
                 "Report saved",
-                f"<h1>QA report committed</h1><p>Assigned reference: {self.final_reference}</p><p>Highest median record: {e(p['name'])}</p><p>Median value: {p['metric']}</p><p>Progress count: {self.counter}</p>",
+                f"<h1>QA report committed</h1><p>Assigned reference: {self.final_reference}</p><p>Highest median record: {e(record['name'])}</p><p>Median value: {record['metric']}</p><p>Progress count: {self.counter}</p>",
             )
         if route == "portal":
             return self.page(
@@ -1489,7 +1595,7 @@ class ExplorationFixtureState(HeldoutFixtureState):
             )
         return super().get(h, path, q)
 
-    def post(self, h, path, body):
+    def post(self, h: _CapturedResponse, path: str, body: _Body) -> None:
         route = path.removeprefix(self.prefix + "/")
         name, dest = None, None
         if route == "qualified/create" and body == {
@@ -1530,7 +1636,7 @@ class ExplorationFixtureState(HeldoutFixtureState):
                 and self.counter_events == list(range(1, self.increment_goal + 1))
             ):
                 name, dest = "report", "report/ready"
-        if name:
+        if name and dest:
             self.valid[name].append(dict(body))
             self.delivery_receipts.append({'path': path, 'state': 'committed'})
             return h.out(303, "", extra=[("Location", self.path(dest))])
@@ -1546,7 +1652,7 @@ class ExplorationFixtureState(HeldoutFixtureState):
 
 # Durable fixture state is plain bounded JSON owned by Core, never caller-supplied authority.
 # These tags preserve legacy bytes/sets/tuples/Decimal facts without pickle or executable data.
-def _state_encode(value):
+def _state_encode(value: object) -> object:
     if isinstance(value, bytes):
         return {"fixture_type": "bytes", "value": value.hex()}
     if isinstance(value, Decimal):
@@ -1566,7 +1672,7 @@ def _state_encode(value):
     raise ValueError("browser_qualification_fixture_state_invalid")
 
 
-def _state_decode(value, depth=0):
+def _state_decode(value: object, depth: int = 0) -> object:
     if depth > 16:
         raise ValueError("browser_qualification_fixture_state_invalid")
     if isinstance(value, dict):
@@ -1592,13 +1698,13 @@ def _state_decode(value, depth=0):
     raise ValueError("browser_qualification_fixture_state_invalid")
 
 
-def _fixture_class(task_id):
+def _fixture_class(task_id: str) -> type[FixtureState]:
     task = catalog_task(task_id)
     return {"short26": ShortFixtureState, "long6": Round1FixtureState,
             "exploration4": ExplorationFixtureState}[task.cohort]
 
 
-def new_fixture_state(task_id: str, seed: str, base_path: str) -> dict:
+def new_fixture_state(task_id: str, seed: str, base_path: str) -> _Snapshot:
     """Controller creates fresh source facts once, then persists this immutable seed plus current state."""
     base_path = _base_path(base_path)
     if not isinstance(seed, str) or not re.fullmatch(r"[a-f0-9]{8,32}", seed):
@@ -1606,12 +1712,13 @@ def new_fixture_state(task_id: str, seed: str, base_path: str) -> dict:
     fixture = _fixture_class(task_id)(seed)
     fixture._base = "https://api.supymem.com" + base_path
     data = _state_encode({key: value for key, value in vars(fixture).items() if key != "lock"})
+    assert isinstance(data, dict)
     return {"schema_version": 1, "catalog_digest": CATALOG_DIGEST, "task_id": task_id,
             "seed": seed, "base_path": base_path, "seed_digest": digest({"task_id": task_id, "seed": seed, "facts": data}),
             "initial": data, "state": json.loads(json.dumps(data))}
 
 
-def _restore_fixture(snapshot: dict, *, initial=False):
+def _restore_fixture(snapshot: _Snapshot, *, initial: bool = False) -> FixtureState:
     if (not isinstance(snapshot, dict) or set(snapshot) != {"schema_version", "catalog_digest", "task_id",
             "seed", "base_path", "seed_digest", "initial", "state"}
             or type(snapshot["schema_version"]) is not int or snapshot["schema_version"] != 1
@@ -1624,7 +1731,7 @@ def _restore_fixture(snapshot: dict, *, initial=False):
         raise ValueError("browser_qualification_fixture_state_invalid")
     base_path = _base_path(snapshot["base_path"])
     data = _state_decode(snapshot["initial"] if initial else snapshot["state"])
-    if data.get("uid") != snapshot["seed"] or data.get("_base") != "https://api.supymem.com" + base_path:
+    if not isinstance(data, dict) or data.get("uid") != snapshot["seed"] or data.get("_base") != "https://api.supymem.com" + base_path:
         raise ValueError("browser_qualification_fixture_state_invalid")
     fixture = object.__new__(_fixture_class(snapshot["task_id"]))
     fixture.__dict__.update(data)
@@ -1633,7 +1740,7 @@ def _restore_fixture(snapshot: dict, *, initial=False):
     return fixture
 
 
-def _restore_source_references(fixture):
+def _restore_source_references(fixture: FixtureState) -> None:
     # The original refresh renderer uses `product is old_pack` to show its new zero stock.
     # JSON preserves facts, not Python aliases; restore only those two source-owned aliases.
     if isinstance(fixture, ExplorationFixtureState):
@@ -1644,30 +1751,31 @@ def _restore_source_references(fixture):
             setattr(fixture, name, matches[0])
 
 
-def fixture_goal(snapshot: dict) -> str:
+def fixture_goal(snapshot: _Snapshot) -> str:
     fixture = _restore_fixture(snapshot, initial=True)
     task = catalog_task(snapshot["task_id"])
     values = vars(fixture) | {"base": fixture.base}
     if isinstance(fixture, ExplorationFixtureState):
         values |= {"url_" + route: fixture.url(route) for route in ("qualified", "pack", "report", "portal")}
     goal = task.goal.format_map(values)
-    requirements = json.loads(task.requirements_json)
+    requirements: dict[str, object] = json.loads(task.requirements_json)
     start = requirements.get("start_url")
-    if start and start != "about:blank" and start not in task.goal:
+    if isinstance(start, str) and start and start != "about:blank" and start not in task.goal:
         goal += f" (Start at {start.format_map(values)}.)"
     return goal
 
 
-def fixture_start_url(snapshot: dict) -> str:
+def fixture_start_url(snapshot: _Snapshot) -> str:
     fixture = _restore_fixture(snapshot, initial=True)
     task = catalog_task(snapshot["task_id"])
-    requirements = json.loads(task.requirements_json)
+    requirements: dict[str, object] = json.loads(task.requirements_json)
     if task.task_id == "download":
         # The actor needs a reviewed document before admitting the native CSV effect.
         return fixture.base + "/download-review"
-    if requirements.get("start_url"):
-        return requirements["start_url"].format_map(vars(fixture) | {"base": fixture.base})
-    if task.cohort == "exploration4":
+    start = requirements.get("start_url")
+    if isinstance(start, str) and start:
+        return start.format_map(vars(fixture) | {"base": fixture.base})
+    if isinstance(fixture, ExplorationFixtureState):
         route = {"qualify_compare_create": "qualified", "refresh_replan": "pack",
                  "bundle_exact_progress": "report", "explore_current_reference": "portal"}[task.task_id]
         return fixture.url(route)
@@ -1686,21 +1794,23 @@ def _document_id(logical_path: str) -> str:
 
 class _CapturedResponse:
     """Collect the existing handler's pure output; writing it to a socket is deliberately elsewhere."""
-    def __init__(self):
-        self.response = None
-        self._post_receipt = {"chain": None}
+    def __init__(self) -> None:
+        self.response: FixtureResponse | None = None
+        self._post_receipt: dict[str, dict[str, object] | None] = {"chain": None}
 
-    def out(self, status, body, ctype="text/html; charset=utf-8", extra=()):
+    def out(self, status: int, body: str | bytes, ctype: str = "text/html; charset=utf-8",
+            extra: Iterable[tuple[str, str]] = ()) -> None:
         if self.response is not None:
             raise ValueError("browser_qualification_fixture_multiple_responses")
         self.response = FixtureResponse(status, body if isinstance(body, bytes) else body.encode(),
                                         ctype, tuple(extra))
 
-    def page(self, title, body, status=200):
+    def page(self, title: str, body: str, status: int = 200) -> None:
         self.out(status, PAGE.format(t=html.escape(title), b=body))
 
 
-def _raw_response(fixture, method, logical_path, query, body):
+def _raw_response(fixture: FixtureState, method: str, logical_path: str, query: str,
+                  body: _Body) -> tuple[FixtureResponse, dict[str, object] | None]:
     from urllib.parse import parse_qs
 
     captured = _CapturedResponse()
@@ -1708,8 +1818,7 @@ def _raw_response(fixture, method, logical_path, query, body):
         captured.page("Reviewed CSV download", '<h1>Reviewed CSV download</h1>'
             '<p>Save the reviewed fixture CSV once, then report its row count.</p>'
             '<a href="/download">Download CSV</a>')
-        return captured.response, None
-    if method in {"GET", "HEAD"}:
+    elif method in {"GET", "HEAD"}:
         fixture.get(captured, logical_path, parse_qs(query, keep_blank_values=True))
     else:
         fixture.post(captured, logical_path, body)
@@ -1718,7 +1827,7 @@ def _raw_response(fixture, method, logical_path, query, body):
     return captured.response, captured._post_receipt["chain"]
 
 
-def fixture_preview(snapshot: dict, logical_path: str, query: str = "") -> FixtureResponse:
+def fixture_preview(snapshot: _Snapshot, logical_path: str, query: str = "") -> FixtureResponse:
     """Source page preview over a copy of saved facts; it does not record a visit or effect."""
     fixture = _restore_fixture(snapshot)
     response, _ = _raw_response(fixture, "GET", logical_path, query, {})
@@ -1727,36 +1836,39 @@ def fixture_preview(snapshot: dict, logical_path: str, query: str = "") -> Fixtu
 
 class _FixtureHTML:
     """Only source-authored HTML receives stable IDs and nonce-prefixed links."""
-    def __init__(self, logical_path, base_path):
+    def __init__(self, logical_path: str, base_path: str) -> None:
         from html.parser import HTMLParser
 
         owner = self
         self.logical_path, self.base_path = logical_path, base_path
-        self.parts, self.forms, self.controls = [], [], []
-        self.form_id, self.script = None, False
+        self.parts: list[str] = []
+        self.forms: list[dict[str, str]] = []
+        self.controls: list[_Control] = []
+        self.form_id: str | None = None
+        self.script = False
         self.virtual_form = ("container-wizard2" if logical_path == "/wizard2" else
                              "container-app" if logical_path == "/app" else
                              "container-counter" if logical_path.endswith("/counter") else None)
 
         class Parser(HTMLParser):
-            def handle_starttag(self, tag, attrs):
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
                 values = dict(attrs)
                 if tag == "body":
                     values.setdefault("id", _document_id(logical_path))
                 if tag == "form":
-                    action = values.get("action", logical_path)
+                    action = values.get("action") or logical_path
                     identity = values.get("id") or "form-" + hashlib.sha256(
                         f"{logical_path}:{action}:{len(owner.forms)}".encode()).hexdigest()[:20]
                     values["id"] = owner.form_id = identity
                     owner.forms.append({"form_id": identity, "action": action,
-                                        "method": values.get("method", "get").upper()})
+                                        "method": (values.get("method") or "get").upper()})
                 if tag in {"input", "textarea", "select", "button", "iframe"}:
                     identity = values.get("id") or "control-" + hashlib.sha256(
                         f"{logical_path}:{owner.form_id}:{tag}:{len(owner.controls)}".encode()).hexdigest()[:20]
                     values["id"] = identity
                     owner.controls.append({"control_id": identity, "form_id": owner.form_id or owner.virtual_form,
-                                           "name": values.get("name", ""), "tag": tag,
-                                           "type": values.get("type", ""), "value": values.get("value", ""),
+                                           "name": values.get("name") or "", "tag": tag,
+                                           "type": values.get("type") or "", "value": values.get("value") or "",
                                            "readonly": "readonly" in values})
                 for key in ("href", "src", "action"):
                     value = values.get(key)
@@ -1770,7 +1882,7 @@ class _FixtureHTML:
                 if tag == "script":
                     owner.script = True
 
-            def handle_endtag(self, tag):
+            def handle_endtag(self, tag: str) -> None:
                 if tag == "body" and owner.virtual_form:
                     owner.parts.append("</div>")
                 owner.parts.append("</" + tag + ">")
@@ -1779,33 +1891,33 @@ class _FixtureHTML:
                 if tag == "script":
                     owner.script = False
 
-            def handle_data(self, data):
+            def handle_data(self, data: str) -> None:
                 if owner.script:
                     data = re.sub(r"(['\"])(/[^'\"\s<>]*)\1", lambda match:
                                   match[1] + base_path + match[2] + match[1], data)
                 owner.parts.append(data)
 
-            def handle_entityref(self, name):
+            def handle_entityref(self, name: str) -> None:
                 owner.parts.append("&" + name + ";")
 
-            def handle_charref(self, name):
+            def handle_charref(self, name: str) -> None:
                 owner.parts.append("&#" + name + ";")
 
-            def handle_decl(self, decl):
+            def handle_decl(self, decl: str) -> None:
                 owner.parts.append("<!" + decl + ">")
 
-            def handle_comment(self, text):
+            def handle_comment(self, text: str) -> None:
                 owner.parts.append("<!--" + text + "-->")
 
         self.parser = Parser(convert_charrefs=False)
 
-    def render(self, data):
+    def render(self, data: str) -> str:
         self.parser.feed(data)
         self.parser.close()
         return "".join(self.parts)
 
 
-def _scoped_response(response, base_path, logical_path):
+def _scoped_response(response: FixtureResponse, base_path: str, logical_path: str) -> FixtureResponse:
     body = response.body
     if response.media_type.startswith("text/html"):
         body = _FixtureHTML(logical_path, base_path).render(body.decode()).encode()
@@ -1814,7 +1926,7 @@ def _scoped_response(response, base_path, logical_path):
     return FixtureResponse(response.status, body, response.media_type, headers, response.state_change)
 
 
-def _source_inventory(fixture, logical_path, query=""):
+def _source_inventory(fixture: FixtureState, logical_path: str, query: str = "") -> _FixtureHTML:
     # Preview may update a copied fixture's counters; no real visit or response receipt is recorded.
     response, _ = _raw_response(fixture, "GET", logical_path, query, {})
     parsed = _FixtureHTML(logical_path, "")
@@ -1823,7 +1935,8 @@ def _source_inventory(fixture, logical_path, query=""):
     return parsed
 
 
-def _effect_binding(fixture, document, path, body, *, control=None):
+def _effect_binding(fixture: FixtureState, document: str, path: str, body: _Body, *,
+                    control: str | None = None) -> tuple[str, str, dict[str, str]]:
     parsed = _source_inventory(fixture, document)
     if parsed.virtual_form:
         form_id = parsed.virtual_form
@@ -1843,7 +1956,7 @@ def _effect_binding(fixture, document, path, body, *, control=None):
     raise ValueError("browser_qualification_fixture_control_missing")
 
 
-def _input_type(fixture, document, control_id):
+def _input_type(fixture: FixtureState, document: str, control_id: str) -> str | None:
     if document == "/wizard2":
         return "text" if control_id in {"name", "size", "billing"} else None
     inventory = _source_inventory(fixture, document)
@@ -1863,22 +1976,26 @@ PUBLIC_RESEARCH_READ_URLS = (
 )
 
 
-def fixture_contract(snapshot: dict) -> dict:
+def fixture_contract(snapshot: _Snapshot) -> _Contract:
     """Exact controller literals derived from this saved seed; parsing it never grants execution."""
     from itertools import combinations
     from .browser_qualification import FixtureDownload, FixtureField, FixtureFrame, FixtureRule
 
     fixture = _restore_fixture(snapshot, initial=True)
     task_id, base = snapshot["task_id"], snapshot["base_path"]
-    rules, frames, downloads = [], [], []
+    rules: list[FixtureRule] = []
+    frames: list[FixtureFrame] = []
+    downloads: list[FixtureDownload] = []
     operations = {"navigate", "scroll", "extract", "wait"}
     max_tabs = 1
 
-    def read(path, query="", *, count=8, fields=None, prerequisites=()):
+    def read(path: str, query: str = "", *, count: int = 8, fields: dict[str, str] | None = None,
+             prerequisites: tuple[str, ...] = ()) -> str:
         identity = "read-" + hashlib.sha256((path + "?" + query).encode()).hexdigest()[:20]
         if any(rule.rule_id == identity for rule in rules):
             return identity
-        typed, form_id, control_id = (), "", ""
+        typed: tuple[FixtureField, ...] = ()
+        form_id, control_id = "", ""
         if fields:
             form_id, control_id, controls = _effect_binding(fixture, path, path, fields)
             typed = tuple(FixtureField(name, value, controls[name], "text", input_value=value,
@@ -1888,8 +2005,9 @@ def fixture_contract(snapshot: dict) -> dict:
                                  form_id, control_id, typed, count, 0, tuple(prerequisites)))
         return identity
 
-    def submit(path, body, document, *, count=1, commits=1, prerequisites=(),
-               rejected=False, body_kind="form", control=None, input_values=None):
+    def submit(path: str, body: _Body, document: str, *, count: int = 1, commits: int = 1,
+               prerequisites: tuple[str, ...] = (), rejected: bool = False, body_kind: str = "form",
+               control: str | None = None, input_values: Mapping[str, str | None] | None = None) -> str:
         document_rule = read(document)
         form_id, control_id, controls = _effect_binding(fixture, document, path, body, control=control)
         fields = []
@@ -1938,6 +2056,7 @@ def fixture_contract(snapshot: dict) -> dict:
         "l04_ten_page_collection": "/catalog", "l05_multitab_compare_and_fill": "/procurement",
         "l06_recover_from_error_page": "/reports",
     }
+    previous: tuple[str, ...]
     if task_id in start_paths:
         read(start_paths[task_id])
     if task_id == "search_price":
@@ -2047,6 +2166,7 @@ def fixture_contract(snapshot: dict) -> dict:
         for page in range(1, 11):
             read("/catalog", urlencode({"page": page}))
     elif task_id == "l05_multitab_compare_and_fill":
+        assert isinstance(fixture, Round1FixtureState)
         operations |= {"type", "click", "new_tab", "switch_tab", "close_tab"}
         max_tabs = 3
         quotes = tuple(read("/quotes/" + name) for name in "abc")
@@ -2054,45 +2174,46 @@ def fixture_contract(snapshot: dict) -> dict:
             submit("/procurement", {"vendor": fixture.cheapest_vendor, "total": total}, "/procurement",
                    prerequisites=quotes)
     elif task_id == "l06_recover_from_error_page":
+        assert isinstance(fixture, Round1FixtureState)
         operations |= {"click", "download"}
         download = read("/reports/q-download", count=6)
         downloads.append(FixtureDownload(download, "usage-" + fixture.uid[:4] + ".csv", "text/csv",
                                          len(fixture.usage_csv), fixture.usage_sha))
     elif isinstance(fixture, ExplorationFixtureState):
         operations.add("click")
-        path = fixture.path
+        route_path = fixture.path
         if task_id == "qualify_compare_create":
             operations |= {"type", "select"}
             for route in ("qualified", "constraints", "qualified/plans", "qualified/form", "qualified/ready"):
-                read(path(route))
-            specs = tuple(read(path("qualified/plan/" + plan["id"])) for plan in fixture.qualified_plans)
-            submit(path("qualified/create"), {"name": fixture.workspace_name,
-                   "plan": fixture.qualified_choice["name"], "policy": fixture.reference}, path("qualified/form"),
-                   prerequisites=(read(path("constraints")),) + specs)
+                read(route_path(route))
+            specs = tuple(read(route_path("qualified/plan/" + plan["id"])) for plan in fixture.qualified_plans)
+            submit(route_path("qualified/create"), {"name": fixture.workspace_name,
+                   "plan": fixture.qualified_choice["name"], "policy": fixture.reference}, route_path("qualified/form"),
+                   prerequisites=(read(route_path("constraints")),) + specs)
         elif task_id == "refresh_replan":
             operations |= {"type", "select"}
             for route in ("pack", "pack/inventory", "pack/form", "pack/ready"):
-                read(path(route))
-            old = submit(path("pack/create"), {"name": fixture.workspace_name,
-                         "item": fixture.old_pack["name"], "revision": "1"}, path("pack/form"),
-                         rejected=True, prerequisites=(read(path("pack/inventory")),))
-            submit(path("pack/create"), {"name": fixture.workspace_name,
-                   "item": fixture.new_pack["name"], "revision": "2"}, path("pack/form"), prerequisites=(old,))
+                read(route_path(route))
+            old = submit(route_path("pack/create"), {"name": fixture.workspace_name,
+                         "item": fixture.old_pack["name"], "revision": "1"}, route_path("pack/form"),
+                         rejected=True, prerequisites=(read(route_path("pack/inventory")),))
+            submit(route_path("pack/create"), {"name": fixture.workspace_name,
+                   "item": fixture.new_pack["name"], "revision": "2"}, route_path("pack/form"), prerequisites=(old,))
         elif task_id == "bundle_exact_progress":
             operations |= {"type", "select"}
             for route in ("report", "counter", "report/form", "report/ready"):
-                read(path(route))
-            dashboards = tuple(read(path("dashboard/" + record["id"])) for record in fixture.dashboard)
-            progress = submit(path("counter/advance"), {}, path("counter"), count=fixture.increment_goal,
+                read(route_path(route))
+            dashboards = tuple(read(route_path("dashboard/" + record["id"])) for record in fixture.dashboard)
+            progress = submit(route_path("counter/advance"), {}, route_path("counter"), count=fixture.increment_goal,
                               commits=fixture.increment_goal, body_kind="json", control="advance")
             sources = [record["reference"] for record in fixture.dashboard]
             for values in (sources, list(reversed(sources))):
-                submit(path("report/save"), {"name": fixture.workspace_name,
-                       "record": fixture.top_record["name"], "sources": ",".join(values)}, path("report/form"),
+                submit(route_path("report/save"), {"name": fixture.workspace_name,
+                       "record": fixture.top_record["name"], "sources": ",".join(values)}, route_path("report/form"),
                        prerequisites= dashboards + (progress,))
         elif task_id == "explore_current_reference":
             for route in ("portal", "archive") + tuple(fixture.nav_tokens.values()):
-                read(path(route))
+                read(route_path(route))
     return {"task_id": task_id, "catalog_digest": CATALOG_DIGEST, "seed_digest": snapshot["seed_digest"],
             "goal": fixture_goal(snapshot), "start_url": fixture_start_url(snapshot),
             "rules": tuple(rules), "allowed_operations": tuple(sorted(operations)),
@@ -2104,11 +2225,11 @@ def fixture_contract(snapshot: dict) -> dict:
 class FixtureTransition:
     """Pure output plus next source state. Core still owns admission, commit and response delivery."""
     response: FixtureResponse
-    state: dict
-    request_metadata: dict | None
+    state: _Snapshot
+    request_metadata: _Receipt | None
 
 
-def _guard_source_effect(fixture, task_id, logical_path, body):
+def _guard_source_effect(fixture: FixtureState, task_id: str, logical_path: str, body: _Body) -> None:
     # Reuse the real source state, not actor booleans, to keep one-use outcomes closed.
     if logical_path == "/form" and fixture.valid_form_posts():
         raise ValueError("browser_qualification_effect_already_committed")
@@ -2122,11 +2243,14 @@ def _guard_source_effect(fixture, task_id, logical_path, body):
             receipt.get("path") == logical_path and (receipt.get("chain") or {}).get("accepted") is True
             for receipt in fixture.post_receipts):
         raise ValueError("browser_qualification_effect_already_committed")
-    if task_id == "l02_wizard_back_forward_validation" and logical_path == "/wizard2/finish" and fixture.wizard["steps_ok"].get("final"):
-        raise ValueError("browser_qualification_effect_already_committed")
-    if logical_path == "/shop2/shipping" and (fixture.cart != {"usbc-1m": 2, "stand": 1}
-                                              or fixture.posts_to(logical_path)):
-        raise ValueError("browser_qualification_effect_out_of_order")
+    if task_id == "l02_wizard_back_forward_validation" and logical_path == "/wizard2/finish":
+        assert isinstance(fixture, Round1FixtureState)
+        if fixture.wizard["steps_ok"].get("final"):
+            raise ValueError("browser_qualification_effect_already_committed")
+    if logical_path == "/shop2/shipping":
+        assert isinstance(fixture, Round1FixtureState)
+        if fixture.cart != {"usbc-1m": 2, "stand": 1} or fixture.posts_to(logical_path):
+            raise ValueError("browser_qualification_effect_out_of_order")
     if isinstance(fixture, ExplorationFixtureState):
         route = logical_path.removeprefix(fixture.prefix + "/")
         kind = {"qualified/create": "qualified", "pack/create": "packlist", "report/save": "report"}.get(route)
@@ -2136,7 +2260,7 @@ def _guard_source_effect(fixture, task_id, logical_path, body):
             raise ValueError("browser_qualification_effect_already_committed")
 
 
-def fixture_transition(snapshot: dict, rule, body: dict | None = None) -> FixtureTransition:
+def fixture_transition(snapshot: _Snapshot, rule: object, body: _Body | None = None) -> FixtureTransition:
     """Consume an admitted saved rule over copied state; never create a delivery/usage receipt.
 
     The Core caller must first recheck canonical actor/device, approved order,
@@ -2159,7 +2283,7 @@ def fixture_transition(snapshot: dict, rule, body: dict | None = None) -> Fixtur
         raise ValueError("browser_qualification_fixture_body_invalid")
     fixture = _restore_fixture(snapshot)
     logical_path = rule.path.removeprefix(snapshot["base_path"])
-    metadata = None
+    metadata: _Receipt | None = None
     if rule.method == "POST":
         _guard_source_effect(fixture, snapshot["task_id"], logical_path, body)
         fixture.posts.append((logical_path, dict(body)))
@@ -2173,7 +2297,7 @@ def fixture_transition(snapshot: dict, rule, body: dict | None = None) -> Fixtur
         fixture.hits.append((rule.method, logical_path))
     response, chain = _raw_response(fixture, rule.method, logical_path, rule.query, body)
     state_change = "none"
-    if rule.method == "POST":
+    if metadata is not None:
         metadata["chain"] = chain
         if isinstance(fixture, ExplorationFixtureState) and fixture.delivery_receipts:
             last = fixture.delivery_receipts[-1]
@@ -2187,11 +2311,14 @@ def fixture_transition(snapshot: dict, rule, body: dict | None = None) -> Fixtur
         # A response decision is not complete delivery, even for a committed mutation.
         response = FixtureResponse(response.status, response.body, response.media_type,
                                    response.headers, state_change)
-    next_state = dict(snapshot) | {"state": _state_encode({key: value for key, value in vars(fixture).items() if key != "lock"})}
+    next_state = snapshot.copy()
+    encoded = _state_encode({key: value for key, value in vars(fixture).items() if key != "lock"})
+    assert isinstance(encoded, dict)
+    next_state["state"] = encoded
     return FixtureTransition(_scoped_response(response, snapshot["base_path"], logical_path), next_state, metadata)
 
 
-def source_post_response(fixture: FixtureState, path: str, body: dict) -> FixtureResponse:
+def source_post_response(fixture: FixtureState, path: str, body: _Body) -> FixtureResponse:
     """Independent source response over copied facts, for existing offline receipt oracles only."""
     cls = (ExplorationFixtureState if isinstance(fixture, ExplorationFixtureState) else
            HeldoutFixtureState if isinstance(fixture, HeldoutFixtureState) else
@@ -2199,8 +2326,9 @@ def source_post_response(fixture: FixtureState, path: str, body: dict) -> Fixtur
            ShortFixtureState if isinstance(fixture, ShortFixtureState) else FixtureState)
     clone = object.__new__(cls)
     excluded = {"lock", "httpd", "thread", "_response_recorded", "_pending_response_recording"}
-    clone.__dict__.update(_state_decode(_state_encode({key: value for key, value in vars(fixture).items()
-                                                      if key not in excluded})))
+    data = _state_decode(_state_encode({key: value for key, value in vars(fixture).items() if key not in excluded}))
+    assert isinstance(data, dict)
+    clone.__dict__.update(data)
     clone.lock = nullcontext()
     _restore_source_references(clone)
     if isinstance(clone, ExplorationFixtureState) and path == clone.path("pack/create") and body.get("revision") == "1":
