@@ -123,7 +123,7 @@ def _website_result(saved, measured):
             or target is not None and (not ledger._number(target, integer=True) or not 0 < target <= goal)):
         return ("The website check is incomplete.", "There is no verified sample.",
                 "Check the search results and the access settings before retrying.")
-    signal = "contained the phrase" if literal else "met the stated criterion"
+    signal = "showed the phrase in the title or excerpt" if literal else "met the stated criterion"
     detail = f"{matches:g} of {total:g} assessed sites {signal}."
     if target is None:
         return ("Review the observations before choosing a target.", detail,

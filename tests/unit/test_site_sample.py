@@ -216,3 +216,11 @@ def test_excerpt_boundaries_cannot_split_the_signal(position):
 
     text = " " * position + "Request a quote" + " " * (2300 - position)
     assert "Request a quote" in _passages(text, "request a quote")
+
+
+@pytest.mark.parametrize("text", [" " * 1383 + "sign upper" + " " * 1000, " " * 2000 + "design up" + " " * 393])
+def test_clipping_does_not_invent_a_phrase_match(text):
+    import re
+    from app.research.site_sample import _passages
+
+    assert not re.search(r"\bsign up\b", _passages(text, "sign up"))

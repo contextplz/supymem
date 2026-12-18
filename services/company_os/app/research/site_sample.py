@@ -77,16 +77,26 @@ def _segment(query: str) -> str:
     return " ".join(part for part in (audience, re.sub(r"^of\s+", "", location.strip(), flags=re.I)) if part) or query
 
 
+def _clip(text: str, start: int, end: int) -> str:
+    """A cropped word could turn 'design up' into a false 'sign up' match."""
+    part = text[start:end]
+    if start and re.match(r"\w\w", text[start-1:start+1]):
+        part = re.sub(r"^\w+", "", part)
+    if end < len(text) and re.match(r"\w\w", text[end-1:end+1]):
+        part = re.sub(r"\b\w+$", "", part)
+    return part
+
+
 def _passages(text: str, phrase: str) -> str:
     """Keep the business introduction, a literal match and the address within the model budget."""
     if len(text) <= 1800 or not phrase:
-        return text[:1800]
-    match = re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text, re.I)
-    if not match:
-        return text[:1390] + " … " + text[-400:]
-    if match.end() <= 1390 or match.start() >= len(text) - 400:
-        return text[:1390] + " … " + text[-400:]
-    return " … ".join((text[:1000], text[match.start() - 140:match.end() + 140], text[-400:]))
+        return _clip(text, 0, 1800)
+    match = re.search(r"(?<!\w)" + r"\s+".join(map(re.escape, phrase.split())) + r"(?!\w)", text, re.I)
+    tail = _clip(text, len(text) - 400, len(text))
+    if not match or match.end() <= 1390 or match.start() >= len(text) - 400:
+        return " … ".join((_clip(text, 0, 1390), tail))
+    middle = _clip(text, match.start() - 140, match.end() + 140)
+    return " … ".join((_clip(text, 0, 1000), middle, tail))
 
 
 async def read_sites(query: str, limit: int) -> list[dict]:
@@ -125,7 +135,7 @@ async def read_sites(query: str, limit: int) -> list[dict]:
                 return None
             title, text = _excerpt(page, final, metadata)
             if text and classify(final, title) == "company":
-                return {"url": final, "title": _plain(title)[:200], "excerpt": _passages(text, phrase)}
+                return {"url": final, "title": _clip(_plain(title), 0, 200), "excerpt": _passages(text, phrase)}
         except (ValueError, OSError, httpx.HTTPError, etree.ParserError):
             return None
         return None

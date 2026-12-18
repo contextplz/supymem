@@ -209,6 +209,7 @@ def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches
     plan = decide("v", [scan])
     assert plan["state"] == "explore" and expected in plan["plan"].lower()
     assert "demand" in plan["why"]
+    assert "title or excerpt" in plan["why"]
     assert "Request a quote" in plan["evidence"][0]["text"]
     assert "Stop if fewer" not in plan["evidence"][0]["text"]
 
