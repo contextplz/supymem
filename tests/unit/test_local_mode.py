@@ -505,7 +505,11 @@ def test_local_payment_paths_offer_spending_settings_without_payment_routes(loca
     from importlib import import_module, util
 
     import boto3
+    from app.db.models import PlanSubscription
+    from app.state import db
+    from sqlalchemy import select
 
+    monkeypatch.setenv("PAYMENTS_ACCEPTING", "1")
     for name in list(os.environ):
         if name.startswith("AWS_"):
             monkeypatch.delenv(name)
@@ -527,9 +531,15 @@ def test_local_payment_paths_offer_spending_settings_without_payment_routes(loca
             assert rejected.status_code == 404
             assert "Keys and connections > Your monthly spend cap" in rejected.json()["detail"]
         assert client.get(venture + "/connect/stripe").status_code == 404
-        assert client.get("/entitlement").json()["mode"] == "local"
+        callback = client.get("/billing/callback?status=ok")
+        assert callback.status_code == 404 and "monthly spend cap" in callback.json()["detail"]
+        assert client.get("/billing/plans").json() == {"mode": "local", "items": [], "accepting": False}
+        access = client.get("/entitlement").json()
+        assert access["mode"] == "local" and access["payments_accepting"] is False
+        with db()() as session:
+            assert session.scalar(select(PlanSubscription.id)) is None
         schema = local_owner_app.openapi()["paths"]
-        assert not any(path.startswith("/billing/checkout") or path.endswith(("/credits/topup", "/billing/stripe/connect")) for path in schema)
+        assert not any(path.startswith("/billing/") or path.endswith(("/credits/topup", "/billing/stripe/connect")) for path in schema)
     aws.assert_not_called()
     payments.assert_not_called()
 

@@ -78,7 +78,6 @@ _PRIVATE_FIXTURE_INPUTS = {
     "tests/security/test_admin_boundary.py": {"gw": _PRIVATE_GATEWAY},
     "tests/security/test_legacy_execution_quarantine.py": {"legacy_builder": ("tests/builder_harness.py", "tests/warden_harness.py")},
     "tests/security/test_warden_assertion_boundary.py": {"warden": ("tests/warden_harness.py",)},
-    "tests/unit/billing/test_subscription_lifecycle.py": {"billing_env": _PRIVATE_HOSTED_CORE},
     "tests/unit/credits/conftest.py": {"credits_env": _PRIVATE_HOSTED_CORE},
     "tests/unit/firstlook/test_copy_paid_outcome.py": {"legacy_model": _PRIVATE_HOSTED_CORE},
     "tests/unit/lead_library/test_reclassify.py": {"reclassifier": ("scripts/leads/reclassify.py",)},
@@ -244,11 +243,6 @@ _PRIVATE_INPUTS = {
     "tests/security/test_payments_boundary.py": {
         "test_complete_stub_is_refused_while_payments_are_closed": (
             "services/company_os/app/api/consumer_api.py",
-        ),
-    },
-    "tests/security/test_strix_core_api.py": {
-        "test_hosted_live_checkout_does_not_activate_until_payment": (
-            "services/company_os/app/payments/base.py",
         ),
     },
     "tests/unit/chat/test_durable_memory.py": dict.fromkeys((
