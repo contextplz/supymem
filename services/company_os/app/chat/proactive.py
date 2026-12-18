@@ -162,7 +162,7 @@ def _gtm_events(s, vid: str, now: datetime) -> list[dict]:
     found = len(data.get("reachable_leads") or [])
     if journey and data.get("state") == "ready" and found:
         out.append(_ev(f"leads:{data.get('job_id') or journey.id}", journey.updated_at, "Your leads are ready",
-            f"I found {found} people with reachable contact routes. Next, I can draft short, personal "
+            f"I found {found} {'lead' if found == 1 else 'leads'} with public contact details. Next, I can draft short, personal "
             "first messages for the best ones. Nothing is sent without you.",
             [_ask("Draft first messages", "Draft first messages for the best leads you found")]))
     elif journey and data.get("state") in {"ready", "needs_input"} and not found:

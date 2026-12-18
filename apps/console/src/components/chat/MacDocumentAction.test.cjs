@@ -55,6 +55,7 @@ test("one click sends only the saved message ID and optional instruction, and re
     submit({preventDefault() {}});
     submit({preventDefault() {}});
     assert.equal(find("Preparing document…").disabled, true);
+    assert.match(find("p").children, /macOS.*Automation/);
     assert.deepEqual(calls, [["/api/ventures/ven%2Fa/desktop-documents", "POST", {message_id: "msg_123", instruction}]]);
     const message = instruction ? "Check the document in Pages." : "Opened and checked the draft in Numbers.";
     await finish({ok: true, data: {message, verified: !instruction}});

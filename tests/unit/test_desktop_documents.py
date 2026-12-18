@@ -97,3 +97,9 @@ def test_revise_a_copy_uses_the_last_generated_sheet_and_keeps_both_files(ventur
     output["content"] = "new text"
     assert client.post(endpoint, json={**edit, "previous": second["draft"]}).status_code == 422
     assert len(opened) == 2
+    monkeypatch.setattr(desktop, "open_document", lambda app, path: False)
+    output["app"] = "TextEdit"
+    held = client.post(endpoint, json={**base, "instruction": "Open in TextEdit"}).json()
+    assert held["verified"] is False
+    assert held["filename"] in held["message"] and "TextEdit" in held["message"] and "Automation" in held["message"]
+    assert (tmp_path / "Desktop drafts" / held["filename"]).read_text() == "new text"

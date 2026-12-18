@@ -276,7 +276,7 @@ def test_customer_brief_counts_only_reachable_leads(env, monkeypatch, idea, reac
     assert len(events) == 1
     if reachable_count:
         assert len(calls) == 1 and "Your leads are ready" in body
-        assert "I found 2 people" in events[0]["body"] and "I found 5" not in events[0]["body"]
+        assert "I found 2 leads" in events[0]["body"] and "people" not in events[0]["body"]
     else:
         assert calls == []
         assert "No reachable leads found yet" in body

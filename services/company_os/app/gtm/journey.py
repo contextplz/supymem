@@ -1716,7 +1716,10 @@ def _post_results(wid: str, vid: str, run_id: str) -> bool:
 
             found = len(view["reachable_leads"]) + len(view.get("industry_experts") or [])
             drafts = sum(draft.get("state") == "draft" and draft.get("channel") == "email" for draft in view["drafts"])
-            if customer_search_notice(found, view.get("search_target", {}).get("requested_count") or 3):
+            if any(lead.get("evidence_label") == "fit_only" for lead in view["reachable_leads"]):
+                next_step = "These are potential matches. Their interest is unconfirmed. Review the evidence before outreach."
+                action = {"label": "Review leads", "action": "gtm.status", "style": "primary"}
+            elif customer_search_notice(found, view.get("search_target", {}).get("requested_count") or 3):
                 next_step = "For more results, choose Tavily or Exa and save its API key in Settings > Keys and connections > Search."
                 action = {"label": "Open Search settings", "href": "/settings/local#search-title", "style": "primary"}
             else:

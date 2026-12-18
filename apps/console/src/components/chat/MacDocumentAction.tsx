@@ -63,7 +63,7 @@ export function MacDocumentAction({ ventureId, messageId, text, disabled }: {
       <textarea rows={2} maxLength={1500} value={instruction} disabled={busy || disabled}
         onChange={event => setInstruction(event.target.value)} placeholder={previous ? "Keep only the unresolved items" : "Prepare a follow-up tracker in Numbers"} />
     </label>
-    {previous ? <>
+    {busy ? <p role="status">macOS may ask for Automation permission to check the new document. The file is saved first.</p> : previous ? <>
       <span>Charlie will create a new {previous.app} copy from the last generated draft. Edits in {previous.app} stay private.</span>
       <details><summary>View source draft</summary>
         <textarea readOnly aria-label="Source draft" rows={5} value={previous.content} />

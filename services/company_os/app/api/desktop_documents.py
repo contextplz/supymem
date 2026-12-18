@@ -152,7 +152,8 @@ async def prepare(venture_id: str, body: Request):
         except OSError:
             verified = False
         note = (f"Opened and checked the draft in {draft.app}." if verified else
-                f"Saved {path.name} in Desktop drafts. I couldn’t confirm it in {draft.app}. Check there before creating another copy.")
+                f"Saved {path.name} in Desktop drafts. I couldn’t verify it in {draft.app}. Check there before making another copy. "
+                "For permissions, see System Settings → Privacy & Security → Automation.")
         return {"app": draft.app, "verified": verified, "filename": path.name, "message": note,
                 "draft": {"app": draft.app, "content": text}}
     finally:
