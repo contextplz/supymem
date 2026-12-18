@@ -13,7 +13,7 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +57,7 @@ jobs:
         run: |
           .venv/bin/python scripts/ci_pytest_shard.py \
             --splits 16 --group "$SHARD" --pytest-bin ".venv/bin/python -m pytest" \
+            --run-args="-p scripts.ci_pytest_shard --tb=short --show-capture=no --durations=20 --durations-min=1" \
             -- -p no:cacheprovider -m "not hosted" \
             -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true "$PWD/tests/unit"
 
