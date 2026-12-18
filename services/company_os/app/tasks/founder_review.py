@@ -4,7 +4,7 @@ import json
 import re
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.local_mode import is_local, is_sample_workspace
 from app.db.models import MoneyLedgerEntry, Venture, VentureDocument
@@ -15,6 +15,7 @@ from app.tasks.contracts import Contract
 from app.tasks.locks import lock_step, lock_task
 
 SKILL = "tasks.founder_review"
+REVIEW_TITLE = "Private founder review"
 
 
 def requested(work):
@@ -24,7 +25,7 @@ def requested(work):
 
 
 def contract(work):
-    return Contract(title="Private founder review", goal=work, estimate_seconds=180,
+    return Contract(title=REVIEW_TITLE, goal=work, estimate_seconds=180,
         done_test={"type": "deterministic", "spec": {"predicate": "all_steps_verified"}},
         steps=[{"title": "Prepare the next step from saved evidence", "skill": SKILL,
                 "done_test": {"type": "deterministic", "spec": {"predicate": "workflow_receipt"}}}])
@@ -101,7 +102,14 @@ def _private_work(session, task):
     result = session.scalar(messages.where(ChatMessage.role == "user", ChatMessage.kind == "pilot_result").limit(1))
     if result:
         pilot = {"reported": _quoted(result.body_md, 4000)}
-        previous = session.scalar(messages.where(ChatMessage.role == "assistant", ChatMessage.kind == "founder_review",
+        # Older chats saved reviews as plain text with an optional employee header.
+        # Require an exact saved report at the end of that private message.
+        report = VentureDocument.body_md
+        saved = select(VentureDocument.id).where(VentureDocument.venture_id == task.venture_id,
+            VentureDocument.kind == reports.KIND, VentureDocument.title == REVIEW_TITLE,
+            func.substr(ChatMessage.body_md, -func.length(report)) == report).exists()
+        previous = session.scalar(messages.where(ChatMessage.role == "assistant",
+            (ChatMessage.kind == "founder_review") | ((ChatMessage.kind == "text") & saved),
             ChatMessage.created_at < result.created_at).limit(1))
         if previous:
             pilot["previous_review"] = _quoted(previous.body_md, 7000)

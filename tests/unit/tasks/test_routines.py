@@ -1403,7 +1403,8 @@ def test_review_recovers_reported_criteria_only_from_the_same_idea(local_routine
         assert "earlier_revision" not in current and current["untrusted"]["decision_rule"] == "Current criterion."
 
 
-def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch, legacy):
     from app.credits import metered
     from app.db.models import ChatMessage, MoneyLedgerEntry
     from app.db.supymem_models import Experiment, IdeaSession, IdeaRevision
@@ -1436,6 +1437,13 @@ def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch):
         assert "payments" not in calls[0]
         assert "five invoices" in send("Simulation only. Three trial runs passed. No real buyer.")["body_md"]
         assert len(calls) == 1
+        if legacy:
+            with env["factory"]() as session:
+                reviews = session.scalars(select(ChatMessage).where(ChatMessage.kind == "founder_review")).all()
+                assert reviews
+                for row in reviews:
+                    row.kind = "text"
+                session.commit()
         assert "Hold the offer" in send("Simulation only. Two missed errors.")["body_md"]
         assert "Two missed errors" in str(calls[-1]["pilot"])
         assert "five invoices" in str(calls[-1]["pilot"])
