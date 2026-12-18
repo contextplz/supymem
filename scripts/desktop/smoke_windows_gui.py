@@ -14,12 +14,9 @@ def diagnostics(profile: Path) -> None:
     # Only this run's redacted startup errors. Never publish the workspace or full logs.
     for log in (profile / "workspace/logs").glob("desktop-local-*.log"):
         for line in log.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]:
-            if re.match(r"^(core|worker|console|bridge): [\w.]*Error:", line):
+            if re.match(r"^(core|worker|console|bridge): .*?(error:|exception:|traceback|warning|file \"|stopped)",
+                        line, re.IGNORECASE) or line.startswith("Local "):
                 print(line[:220], flush=True)
-    probe = profile / "console-path-shape.json"
-    if probe.is_file():
-        for label, row in zip(("cwd", "node", "launcher", "server"), json.loads(probe.read_text())):
-            print(f"{label}: extended={bool(row['extended'])} length={int(row['length'])}", flush=True)
 
 
 def run(app: subprocess.Popen, evidence: Path) -> None:
@@ -68,6 +65,7 @@ def run(app: subprocess.Popen, evidence: Path) -> None:
             raise RuntimeError("The installed app is not in front. Stopping before sending input.")
 
     def screenshot(name):
+        time.sleep(0.2)  # WebView2 exposes UIA value changes before the compositor paints them.
         foreground()
         image = window.capture_as_image()
         if image is None or image.convert("L").getextrema()[0] == image.convert("L").getextrema()[1]:
@@ -93,6 +91,21 @@ def run(app: subprocess.Popen, evidence: Path) -> None:
         keyboard.send_keys(value, with_spaces=True, pause=0.01)
         wait_for("typed text", lambda: True if field.get_value() == value else None, 10)
 
+    def charlie_reply():
+        chat = visible(None, "Venture conversation")
+        if chat is None:
+            return None
+        speaker = False
+        for item in chat.descendants(control_type="Text"):
+            if not item.is_visible():
+                continue
+            text = item.element_info.name.strip()
+            if text == "Charlie":
+                speaker = True
+            elif speaker and len(text) >= 12 and text not in {scenario["idea"], "Loading conversation…"}:
+                return item
+        return None
+
     window = wait_for("Supymem window", main_window)
     window.maximize()
     window.set_focus()
@@ -117,6 +130,12 @@ def run(app: subprocess.Popen, evidence: Path) -> None:
                                                          "Name and find customers", "Continue to find customers")))
         wait_for("venture conversation", lambda: visible(None, "Venture conversation"))
         wait_for("venture heading", lambda: visible("Text", scenario["name"], "Sample: " + scenario["name"]))
+        try:
+            wait_for("Charlie's first reply", charlie_reply, 40)
+        except TimeoutError:
+            if visible("Text", "Loading conversation…"):
+                raise RuntimeError("Conversation still loading after 40 seconds") from None
+            raise
         screenshot("04-venture")
         print("PASS installed Windows GUI created the sample venture", flush=True)
     except Exception:

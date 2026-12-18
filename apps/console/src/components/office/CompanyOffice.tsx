@@ -463,6 +463,7 @@ export function CompanyOffice({ ventureId, pathname, standalone = false, onSetti
             return <button key={item.id} type="button" className="cos-row" data-sidebar-slot={item.id} aria-current={pathname.replace(/\/$/, "") === href ? "page" : undefined} onClick={() => router.push(href)}>{item.label}</button>;
           })}
         </nav>
+        {local && ventureId && <Link className="cos-row" href={`${homeHref}/builds`} aria-current={pathname === `${homeHref}/builds` ? "page" : undefined}>Builds</Link>}
         {local && ventureId && <BrowserDraft ventureId={ventureId} key={ventureId} name={state.data.name} currentIdea={state.data.currentIdea} />}
         <Link className="cos-row" href={ventureId ? `${homeHref}/guide` : "/guide"} aria-label="How to use Supymem" aria-current={/\/guide\/?$/.test(pathname) ? "page" : undefined} data-usage-control="guide_nav">How to use Supymem</Link>
         <hr className="cos-rule" />

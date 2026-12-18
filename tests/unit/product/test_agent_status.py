@@ -743,7 +743,9 @@ from tests.coding_tool_fixtures import private_test_install
 private_test_install(MonkeyPatch(), Path({str(tmp_path.parent)!r}))
 if sys.platform == 'linux':
     ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
-agent_status._PROBE_TIMEOUT_SECONDS = .3
+# macOS may spend over 300 ms launching a newly created interpreter script.
+# Keep the synthetic timeout below the two-second prompt-stop assertion.
+agent_status._PROBE_TIMEOUT_SECONDS = 1.1
 errors = []
 def probe():
     try:

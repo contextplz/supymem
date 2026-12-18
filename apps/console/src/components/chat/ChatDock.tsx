@@ -314,6 +314,14 @@ export function ChatDock({
   const stopEpoch = useRef(0);
   const workKey = JSON.stringify([subject, ventureId, voiceConversationId || conversationId]);
   const activity = useActivityRefresh(ventureId);
+  const [slowHistory, setSlowHistory] = useState(false);
+  const [retryingHistory, setRetryingHistory] = useState(false);
+  useEffect(() => {
+    setSlowHistory(false);
+    if (!visible || historyReady) return;
+    const timer = window.setTimeout(() => setSlowHistory(true), 10000);
+    return () => window.clearTimeout(timer);
+  }, [visible, historyReady, ventureId, conversationId]);
   const watchWork = visible && (!local || historyReady || !!historyError);
   const stopWork = () => {
     stopEpoch.current++;
@@ -757,8 +765,13 @@ export function ChatDock({
             </button>
           </div>
         )}
-        {messages.length === 0 && !streaming && !historyReady && (
-          <div className={styles.empty} role="status"><p>Loading conversation…</p></div>
+        {messages.length === 0 && !streaming && !historyReady && !historyError && (
+          <div className={styles.empty} role="status"><p>Loading conversation…</p>
+            {slowHistory && onReloadHistory && <button type="button" className="ghost sm" disabled={retryingHistory} onClick={async () => {
+              setRetryingHistory(true);
+              try { await onReloadHistory(); } finally { setRetryingHistory(false); }
+            }}>{retryingHistory ? "Retrying…" : "Retry history"}</button>}
+          </div>
         )}
         {messages.length === 0 && !streaming && !sending && historyReady && (
           <div className={styles.empty}>

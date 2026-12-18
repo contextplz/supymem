@@ -864,7 +864,8 @@ def test_product_build_http_journey(tmp_path, monkeypatch, idea, provider, hangi
             return result
 
         monkeypatch.setattr(client, "request", request)
-        check = journey.BuildJourney(client, report, data, fake, 30)
+        # The implementation runs sandboxed tests and HTTP checks with a 120 s budget.
+        check = journey.BuildJourney(client, report, data, fake, 120)
         created = client.request("POST", "/ventures", {"raw_idea": idea, "start": False})
         check.venture, check.provider = created["id"], provider
         client.headers["X-Workspace-Id"] = created["workspace_id"]
