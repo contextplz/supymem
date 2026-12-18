@@ -1572,3 +1572,15 @@ def test_financial_worksheet_survives_reply_and_history_formatting():
     assert "3 credits" not in saved
     assert written_request("Please correct the freight worksheet. Recalculate using the same rules.")
     assert not written_request("Please correct my audience.")
+
+
+def test_example_worksheet_explains_decimal_csv_in_dollars():
+    load_company_os_app()
+    from types import SimpleNamespace
+    from app.chat.router import scrub_hallucinations
+
+    ctx = SimpleNamespace(governance={"autonomy": "L1"}, website={})
+    request = "Recompute these synthetic shipments. Base $400 plus 20% fuel. $450 fee for 50 bills."
+    body = "```csv\nshipment,overcharge_usd\nL2,16.00\n```\n$576 - $560 = $16. Fuel $96. Break-even $9 per bill."
+    result = scrub_hallucinations(body, ctx, request, request=request)
+    assert result.endswith(body) and "Illustrative" in result

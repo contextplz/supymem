@@ -246,20 +246,19 @@ def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "", *, reques
         # Only the current founder request can declare a fictional dataset.
         given = _stated_dollars(known)
         proposed = {match.start("amount") for match in _PROPOSED_PRICE_RE.finditer(body)}
-        examples = set()
-        if _EXAMPLE_DATA.search(request):
-            for table in re.findall(r"(?im)^(?:```csv\b(?s:.*?)^```|\|.+\|)", body):
-                examples.update(_stated_dollars(table))
-
-        def checked_amount(match: re.Match[str]) -> str:
-            amount = Decimal(match[0].replace(",", "")[1:])
-            if amount in examples:
-                return match[0]
-            return given.get(amount, match[0] if match.start() in proposed else "[amount unavailable]")
-
-        body = _DOLLAR_RE.sub(checked_amount, body)
-        if examples.difference(given):
+        worksheet = _EXAMPLE_DATA.search(request) and re.search(r"(?im)^(?:```csv\b|\|.+\|)", body)
+        if worksheet and _DOLLAR_RE.search(body):
+            # Computed results need not repeat a cell (e.g. break-even per bill).
+            # Scope the whole illustration, never the founder's actual account.
             body = "**Illustrative figures from example data. Verify calculations before use.**\n\n" + body
+
+        def check_line(line: str) -> str:
+            if worksheet and not re.search(r"\b(?:your|actual|verified)\s+(?:account|platform|model|usage|revenue|spend|balance|earnings)\b", line, re.I):
+                return line
+            return _DOLLAR_RE.sub(lambda match: given.get(Decimal(match[0].replace(",", "")[1:]),
+                match[0] if not worksheet and match.start() in proposed else "[amount unavailable]"), line)
+
+        body = "\n".join(map(check_line, body.split("\n"))) if worksheet else check_line(body)
         if not ctx.website.get("published"):
             identifiers = [match.span() for match in re.finditer(r"https?://[^\s<>]+|[^\s<>@]+@[^\s<>@]+\.[A-Za-z]{2,}", body)]
             def publication_claim(match):

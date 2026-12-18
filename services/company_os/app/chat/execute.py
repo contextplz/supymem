@@ -569,9 +569,14 @@ async def _execute_action(
                             or (await asyncio.to_thread(capability, "build_with_my_tool"))["state"] != "needs_setup"):
                         return setup
                     from app.api.model_apps import Brief, build
+                    from app.credits.errors import CreditsUnavailable
                     from fastapi import HTTPException
                     try:
                         await build(venture_id, Brief(prompt=text))
+                    except CreditsUnavailable:
+                        return {"kind": "text", "body_md": "I couldn’t start the build. Open Settings > Keys and connections to check your model and spending limit, or connect a coding tool.",
+                                "actions": [{"label": "Keys and connections", "href": "/settings/local", "style": "primary"}],
+                                "action_started": False, "citations": []}
                     except HTTPException as exc:
                         return {"kind": "text", "body_md": str(exc.detail), "action_started": False,
                                 "actions": setup["actions"], "citations": []}

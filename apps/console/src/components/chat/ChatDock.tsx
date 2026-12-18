@@ -318,10 +318,12 @@ export function ChatDock({
   const [retryingHistory, setRetryingHistory] = useState(false);
   useEffect(() => {
     setSlowHistory(false);
-    if (!visible || historyReady) return;
+    if (!visible || historyReady || historyError) return;
+    // A venture switch can fence out the initial read before the new route commits.
+    const retry = local && onReloadHistory ? window.setTimeout(() => void onReloadHistory(), 2500) : undefined;
     const timer = window.setTimeout(() => setSlowHistory(true), 10000);
-    return () => window.clearTimeout(timer);
-  }, [visible, historyReady, ventureId, conversationId]);
+    return () => { window.clearTimeout(retry); window.clearTimeout(timer); };
+  }, [visible, historyReady, historyError, ventureId, conversationId, local, onReloadHistory]);
   const watchWork = visible && (!local || historyReady || !!historyError);
   const stopWork = () => {
     stopEpoch.current++;
