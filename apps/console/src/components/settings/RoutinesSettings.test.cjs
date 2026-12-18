@@ -158,9 +158,10 @@ test('a private daily review requires a deliberate schedule, shows costs and ope
   assert.equal(find(h, 'Schedule daily founder review'), undefined);
   const open = find(h, 'Open private chat').props.onClick;
   open();
-  assert.equal(h.events[0].type, 'supymem:chat-jump');
-  assert.equal(h.events[0].detail.id, 'chat1');
-  assert.equal(h.events[0].detail.ventureId, h.props.ventureId);
+  assert.equal(h.events[0].type, 'supymem:routines-changed');
+  assert.equal(h.events[1].type, 'supymem:chat-jump');
+  assert.equal(h.events[1].detail.id, 'chat1');
+  assert.equal(h.events[1].detail.ventureId, h.props.ventureId);
   const pause = find(h, 'Pause Private founder review');
   pause.props.onClick(); await tick();
   const resume = find(h, 'Resume Private founder review');
@@ -169,7 +170,8 @@ test('a private daily review requires a deliberate schedule, shows costs and ope
   assert.equal(h.calls.filter(c => c.url.endsWith('/resume')).length, 1);
   assert.ok(find(h, 'Pause Private founder review'));
   h.switchFounder(); open(); resume.props.onClick(); await tick();
-  assert.equal(h.events.length, 1);
+  assert.equal(h.events.filter(event => event.type === 'supymem:chat-jump').length, 1);
+  assert.equal(h.events.filter(event => event.type === 'supymem:routines-changed' && event.detail.ventureId === h.props.ventureId).length, 3);
   assert.equal(h.calls.filter(c => c.url.endsWith('/resume')).length, 1);
 });
 test('disabled local routines still reveal saved work and allow pause without enabling any feature', async () => {
@@ -219,4 +221,46 @@ test('pause refreshes scheduled tasks and outranks an older schedule read', asyn
   assert.ok(find(h, 'Paused'));
   assert.ok(find(h, 'Resume Private founder review'));
   assert.equal(h.activity.changes, 1);
+});
+
+test('chat changes refresh an open sidebar before a future check and while paused, without replaying writes', async () => {
+  const h = harness('invoices', true);
+  h.clear(); h.render(); await tick();
+  assert.ok(find(h, 'Schedule daily founder review'));
+  const changed = async (ventureId = h.props.ventureId) => {
+    h.listeners.get('supymem:routines-changed')?.({detail: {ventureId}});
+    h.render(); await tick();
+  };
+  const next_fire_at = new Date(Date.now() + 86400000).toISOString();
+  h.saved({id:'review', title:'Private founder review', state:'submitted', next_fire_at, timezone:'UTC', quiet_hours:{start:'22:00',end:'08:00'}});
+  await changed('other');
+  assert.equal(h.calls.length, 2);
+  await changed();
+  assert.ok(find(h, 'Pause Private founder review'));
+  h.saved({state:'paused', next_fire_at:null});
+  await changed();
+  assert.ok(find(h, 'Paused'));
+  assert.ok(find(h, 'Resume Private founder review'));
+  h.saved({state:'submitted', next_fire_at});
+  await changed();
+  assert.ok(find(h, 'Pause Private founder review'));
+  h.clear(); await changed();
+  assert.ok(find(h, 'Schedule daily founder review'));
+  assert.ok(h.calls.every(call => !call.options));
+});
+
+test('a chat update during a sidebar write reconciles after the write without repeating it', async () => {
+  const h = harness('contracts', true);
+  h.saved({title: 'Private founder review'});
+  h.render(); await tick();
+  const pending = h.defer();
+  find(h, 'Pause Private founder review').props.onClick();
+  h.listeners.get('supymem:routines-changed')({detail: {ventureId: h.props.ventureId}});
+  assert.equal(find(h, 'Pause Private founder review').props.disabled, true);
+  h.clear();
+  pending.resolve({ok: true, data: {id: 'routine_contracts', title: 'Private founder review', state: 'paused',
+    timezone: 'UTC', quiet_hours: {start:'22:00', end:'08:00'}}});
+  await tick(); h.render(); await tick();
+  assert.ok(find(h, 'Schedule daily founder review'));
+  assert.equal(h.calls.filter(call => call.options).length, 1);
 });

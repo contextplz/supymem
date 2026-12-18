@@ -160,6 +160,7 @@ def test_local_routine_timer_dispatches_and_saves_private_result(local_routine_e
             reply = asyncio.run(env["routines"].action(case["venture"], "routines.create",
                                 {"goal": "every Friday summarise replies"}))
             assert reply["actions"] == []
+            assert reply["kind"] == "routine_changed"
             assert "standing approval" not in reply["body_md"]
             assert "credit" not in reply["body_md"].lower()
         else:
@@ -1657,10 +1658,12 @@ def test_private_chat_controls_one_review_without_pasting_an_id(local_routine_en
     routines, vid = env["routines"], case["venture"]
     item = create(env, case, "Every day at 09:00 run a founder review", timezone="UTC")
 
-    def send(text):
+    def send(text, *, changed=True):
         command = routines.command(text)
         assert command is not None
-        return asyncio.run(routines.action(vid, *command))["body_md"]
+        reply = asyncio.run(routines.action(vid, *command))
+        assert reply["kind"] == ("routine_changed" if changed else "text")
+        return reply["body_md"]
 
     with founder(case):
         assert "paused" in send("Pause my daily founder review.")
@@ -1669,7 +1672,9 @@ def test_private_chat_controls_one_review_without_pasting_an_id(local_routine_en
         assert routines.list_routines(vid)[0]["next_fire_at"] == item["next_fire_at"]
         assert routines.command("Resume my founder review and send the email.") is None
         create(env, case, "Every day at 11:00 run a founder review", timezone="UTC")
-        assert "List my routines" in send("Pause my founder review")
+        assert "List my routines" in send("Pause my founder review", changed=False)
         assert all(row["state"] == "submitted" for row in routines.list_routines(vid))
         assert "paused" in send(f"Pause routine {item['id']}")
         assert "Next run" in send(f"Resume routine {item['id']}")
+        assert "deleted" in send(f"Delete routine {item['id']}")
+        assert "Private founder review" in send("List my routines", changed=False)

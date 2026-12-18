@@ -188,6 +188,10 @@ function useChatScopeState<T>(scope: string, current: () => boolean, initial: T)
 
 export function useVentureChat(ventureId: string, { navigateOnResponse = true }: { navigateOnResponse?: boolean } = {}) {
   const activity = useActivityRefresh(ventureId);
+  const routinesChanged = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("supymem:routines-changed", {detail: {ventureId}}));
+    activity?.changed();
+  }, [activity, ventureId]);
   const conversations = useChatConversations(ventureId);
   const conversationId = conversations.conversationId;
   const conversationDraftId = conversations.conversationDraftId;
@@ -746,6 +750,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
             return wantHint ? appendMacTasksHint(next) : next;
           });
           if (grounded.kind === "idea_clarification_pending") startIdeaPoll(grounded.id, false);
+          if (grounded.kind === "routine_changed") routinesChanged();
           if (grounded.kind === "venture_renamed") {
             void api(`/api/ventures/${encodeURIComponent(ventureId)}`).then(result => {
               const venture = result.data as { id?: string; name?: string } | undefined;
@@ -795,7 +800,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
         flight.current.finish(controller);
       }
     },
-    [load, navigateOnResponse, router, ventureId, conversationId, current, setThinking, setMessages, startIdeaPoll, checkpointScope, checkpointKey, resolveCheckpoint, showCheckpoint],
+    [load, routinesChanged, navigateOnResponse, router, ventureId, conversationId, current, setThinking, setMessages, startIdeaPoll, checkpointScope, checkpointKey, resolveCheckpoint, showCheckpoint],
   );
 
   const runChatAction = useCallback(
@@ -971,6 +976,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
           if (!current() || !flight.current.owns(controller)) return false;
           setMessages((prev) => mergeChat(prev.filter(message => !message.id.startsWith("local-err-")), [{...started, role: started.role || "assistant", client_request_id: started.client_request_id || nonce,
             reply_to_message_id: data.reply_to_message_id || replyAnchor}], true));
+          if (started.kind === "routine_changed") routinesChanged();
           window.dispatchEvent(new CustomEvent("supymem-chat-action-done", { detail: { ventureId } }));
           return true;
         }
@@ -1024,7 +1030,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
         flight.current.finish(controller);
       }
     },
-    [load, sendChat, ventureId, conversationId, current, router, setThinking, setMessages, checkpointKey, conversations.newConversation, conversations.contextCurrent],
+    [load, routinesChanged, sendChat, ventureId, conversationId, current, router, setThinking, setMessages, checkpointKey, conversations.newConversation, conversations.contextCurrent],
   );
 
   /** Resolves false when the action failed (error shown in chat), so its button can be re-enabled. */

@@ -40,7 +40,7 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
   const [missing, setMissing] = useState<Feature[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const generation = useRef(0), flight = useRef<object | null>(null);
+  const generation = useRef(0), flight = useRef<{reload: boolean} | null>(null);
   const owner = `${verifiedSessionSubject()}:${verifiedSessionEpoch()}:${workspaceId}:${ventureId}`;
   const active = useRef(owner); active.current = owner;
   const [refresh, setRefresh] = useState(0);
@@ -70,9 +70,20 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
         setLoaded({owner, ok: true});
       } catch { if (current()) { setError("Your routines could not be loaded."); setLoaded({owner, ok: false}); } }
     }
+    const changed = (event: Event) => {
+      const detail = (event as CustomEvent<{ventureId: string; source?: string}>).detail;
+      if (detail?.ventureId !== ventureId || detail.source === "settings" || !sameOwner()) return;
+      if (flight.current) flight.current.reload = true;
+      else void load();
+    };
     void load(); window.addEventListener("supymem-session-changed", load);
-    return () => { ++generation.current; flight.current = null; window.removeEventListener("supymem-session-changed", load); };
-  }, [owner, local, path, refresh]);
+    if (local) window.addEventListener("supymem:routines-changed", changed);
+    return () => {
+      ++generation.current; flight.current = null;
+      window.removeEventListener("supymem-session-changed", load);
+      window.removeEventListener("supymem:routines-changed", changed);
+    };
+  }, [owner, local, path, refresh, ventureId]);
 
   useEffect(() => {
     if (!local || !loaded?.ok || loaded.owner !== owner) return;
@@ -97,7 +108,7 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
 
   async function change(operation: Change, item?: Routine, settings?: object) {
     if (!sameOwner() || flight.current || loaded?.owner !== owner || !loaded.ok) return;
-    const ticket = ++generation.current, request = {};
+    const ticket = ++generation.current, request = {reload: false};
     flight.current = request; setBusy(item?.id || "create"); setError("");
     const current = () => ticket === generation.current && flight.current === request && sameOwner();
     const url = item ? `${path}/${encodeURIComponent(item.id)}` : path;
@@ -121,9 +132,17 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
         setItems(previous => previous.some(saved => saved.id === updated.id)
           ? previous.map(saved => saved.id === updated.id ? updated : saved) : [...previous, updated]);
       }
-      if (local) activity?.changed();
+      if (local) {
+        window.dispatchEvent(new CustomEvent("supymem:routines-changed", {detail: {ventureId, source: "settings"}}));
+        activity?.changed();
+      }
     } catch { if (current()) setError("Your routine change could not be confirmed. Refresh before trying again."); }
-    finally { if (current()) { flight.current = null; setBusy(""); } }
+    finally {
+      if (current()) {
+        flight.current = null; setBusy("");
+        if (request.reload) setRefresh(value => value + 1);
+      }
+    }
   }
 
   if (!sameOwner()) return null;

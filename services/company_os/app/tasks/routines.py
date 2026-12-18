@@ -706,7 +706,7 @@ async def action(venture_id, name, payload):
         except RoutineBlocked as exc:
             return {"kind": "text", "body_md": f"No routine was saved. {exc}", "actions": []}
         if is_local():
-            return {"kind": "text", "body_md": f"Your routine is saved: {item['title']}.\nNext run: {_next_run(item)}.\nOpen Company controls to change the schedule or pause it.", "actions": []}
+            return {"kind": "routine_changed", "body_md": f"Your routine is saved: {item['title']}.\nNext run: {_next_run(item)}.\nOpen Company controls to change the schedule or pause it.", "actions": []}
         return {"kind": "text", "body_md": f"Your routine is saved: {item['title']} ({item['id']}).\nNext run: {item['next_fire_at']} ({item['timezone']}).\nYou will be asked before work without a standing approval.", "actions": [approval_card(item)]}
     if name == "routines.list":
         items = list_routines(venture_id)
@@ -722,6 +722,8 @@ async def action(venture_id, name, payload):
             else:
                 change(venture_id, payload["routine_id"], delete=name == "routines.delete")
                 body = "Your routine is deleted." if name == "routines.delete" else "Your routine is paused. No further steps will start."
+            if is_local():
+                return {"kind": "routine_changed", "body_md": body, "actions": []}
         except RoutineBlocked as exc:
             body = str(exc)
         except HTTPException as exc:

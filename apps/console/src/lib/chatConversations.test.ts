@@ -461,6 +461,7 @@ function ventureChat() {
   const active = {id: "chat_private", version: 1, actor: "usr_one", epoch: 1, route: "/v/ven_one/builds", ready: true};
   const requests: Array<{path: string; body?: Record<string, unknown>}> = [], navigations: string[] = [];
   const timers: Array<() => unknown> = [];
+  const events: CustomEvent[] = [];
   const requestStorage = new Map<string, string>();
   let response = async (_path: string, init?: {body?: string}) => ({ok: true, status: 200, data: init ?
     {id: "reply_current", role: "assistant", body_md: "Saved reply", conversation_id: active.id} :
@@ -486,12 +487,25 @@ function ventureChat() {
         setItem: (key: string, value: string) => {requestStorage.set(key, value);}, removeItem: (key: string) => {requestStorage.delete(key);}},
       location: {pathname: "/v/ven_one/builds", origin: "https://app.supymem.com"}, setInterval: (fn: () => unknown) => {timers.push(fn); return timers.length;}, clearInterval: () => undefined,
       setTimeout: (fn: () => unknown) => {timers.push(fn); return timers.length;}, clearTimeout: () => undefined,
-      addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => undefined},
+      addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: (event: CustomEvent) => events.push(event)},
     document: {hidden: false, addEventListener: () => undefined, removeEventListener: () => undefined},
-    CustomEvent: class {constructor(_type: string, _data: unknown) {}}, failedSince: () => false,
+    CustomEvent, failedSince: () => false,
   });
-  return {...hook, active, requests, timers, navigations, setApi: (next: typeof response) => {response = next;}};
+  return {...hook, active, requests, timers, navigations, events, setApi: (next: typeof response) => {response = next;}};
 }
+
+test("only a saved routine change in the active chat refreshes the venture schedule", async () => {
+  const page = ventureChat(); page.render("ven_one"); await flush();
+  const chat = page.render("ven_one");
+  for (const [index, kind] of ["text", "routine_changed"].entries()) {
+    page.setApi(async () => ({ok: true, status: 200, data: {id: "reply" + index, role: "assistant", kind,
+      body_md: "Routine status", conversation_id: page.active.id}}));
+    assert.equal(await chat.sendChat("Pause my daily founder review."), true);
+    assert.equal(page.events.length, index);
+  }
+  assert.equal(page.events[0].type, "supymem:routines-changed");
+  assert.equal(page.events[0].detail.ventureId, "ven_one");
+});
 
 test("actual chat history/send/confirm carry the selected saved ID, and New Chat renders empty until its own history", async () => {
   const page = ventureChat(); page.render("ven_one"); await flush();
