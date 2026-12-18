@@ -240,6 +240,15 @@ def loopback_only(event, arguments):
             Path(os.environ['COMPANY_OS_DATA_DIR'], 'network-denied').touch()
             raise OSError('Your mail test only permits loopback connections.')
 sys.addaudithook(loopback_only)
+# The disposable mail server must never write fixture keys to a personal Keychain.
+if sys.platform == "darwin":
+    from app.core import local_secrets
+    fixture_keys = {}
+    def test_keychain(account, value=None):
+        if value is not None:
+            fixture_keys[account] = value
+        return fixture_keys.get(account)
+    local_secrets._macos_password = test_keychain
 import httpx
 original_request = httpx.AsyncHTTPTransport.handle_async_request
 async def test_domain_dns(transport, request):

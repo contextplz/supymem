@@ -34,11 +34,17 @@ def run(app: subprocess.Popen, evidence: Path) -> None:
         while time.monotonic() < deadline:
             if app.poll() is not None:
                 raise RuntimeError(f"Installed app exited during {label} ({app.returncode})")
-            result = find()
-            if result is not None:
-                return result
-            if window is not None and visible(None, "Your app needs another try"):
-                raise RuntimeError("Startup failed before " + label)
+            try:
+                result = find()
+                if result is not None:
+                    return result
+                if window is not None and visible(None, "Your app needs another try"):
+                    raise RuntimeError("Startup failed before " + label)
+            except KeyError as exc:
+                # WebView2 can detach an element while pywinauto resolves its
+                # control type. Poll the new tree without replaying any clicks.
+                if exc.args != (None,):
+                    raise
             time.sleep(0.5)
         raise TimeoutError(f"Missing visible {label}")
 
