@@ -3,6 +3,8 @@
 import { useCallback, useContext, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "@/components/chat/ChatLink";
 import { useRouter, useSearchParams } from "next/navigation";
+import { LocalCompanyControls } from "@/components/settings/LocalCompanyControls";
+import { useLocalMode } from "@/components/layout/LocalModeBoundary";
 import { AppShell } from "@/components/layout/AppShell";
 import { api, ensureSession, verifiedSessionEpoch, verifiedSessionSubject } from "@/lib/client";
 import { checkedEntryCommit, clearUnsentEntryDraft, committedChatHref, committedEntryHref, continueSavedEntry, entryConfirmationError, entryConfirmationFailure, entryDraftKey, entryDraftResumeKey, entryError, entryOwnerKey, founderWords, readEntryDraft, resumableEntry, splitEntryHistory, writeEntryDraft, type EntryCommit, type EntryHistoryItem, type EntryPreview, type EntryProposal } from "@/lib/chatEntry";
@@ -505,7 +507,10 @@ function NewVentureConversation({ targetVentureId, freshStart = false, resume }:
   const receiveStatus = useCallback((ventureId: string, status: IdeaPageStatus | null) => {
     if (owned(renderedOwner)) setConversationStatus({ ventureId, status });
   }, [renderedOwner]);
-  return <AppShell title={activeReceipt ? "Your conversation" : "Start a conversation"} subtitle="Tell Supymem what you want to make or grow." ventureId={activeReceipt?.venture_id || targetVentureId} ideaStatus={conversationStatus?.ventureId === activeReceipt?.venture_id ? conversationStatus?.status || undefined : undefined} fill>
+  const controls = useLocalMode() && activeReceipt && activeReceipt.venture_id === targetVentureId
+    && historyLoaded && !error && !missingSelection && draftOwner.current === renderedOwner && owned(renderedOwner)
+    ? <LocalCompanyControls key={renderedOwner} ventureId={activeReceipt.venture_id} workspaceId={activeReceipt.workspace_id} /> : undefined;
+  return <AppShell bottomBar={controls} title={activeReceipt ? "Your conversation" : "Start a conversation"} subtitle="Tell Supymem what you want to make or grow." ventureId={activeReceipt?.venture_id || targetVentureId} ideaStatus={conversationStatus?.ventureId === activeReceipt?.venture_id ? conversationStatus?.status || undefined : undefined} fill>
     {missingSelection ? <section className={styles.welcome} aria-label="Choose your saved conversation">
       <h2>Choose your conversation</h2>
       <p>Your saved selection is no longer available. Your unsent text stays saved here. Choose your venture or start a new conversation.</p>

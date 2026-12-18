@@ -15,7 +15,7 @@ function loadLibrary(name) {
 }
 const betaPath = loadLibrary('betaPath'), nextStep = loadLibrary('nextStep');
 
-function harness({ cachedSnapshot = true, overviewSnapshot, nextStepReceipt, copyFails = false, local = false } = {}) {
+function harness({ cachedSnapshot = true, overviewSnapshot, nextStepReceipt, copyFails = false, local = false, api } = {}) {
   let venture = 'venture-a', owner = 'account-a', epoch = 1, context, tree, effects = [], active;
   const contexts = new Map(), listeners = new Map(), viewed = [];
   const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
@@ -54,7 +54,7 @@ function harness({ cachedSnapshot = true, overviewSnapshot, nextStepReceipt, cop
     if (id === '@/lib/client') return {
       verifiedSessionSubject: () => owner, verifiedSessionEpoch: () => epoch,
       // Hold fresh reads pending; this test exercises an owned cached snapshot with no next-step decision.
-      ensureSession: () => new Promise(() => {}), api: () => { throw new Error('unexpected fresh read'); }, prefetchApi: () => {},
+      ensureSession: () => new Promise(() => {}), api: api || (() => { throw new Error('unexpected fresh read'); }), prefetchApi: () => {},
     };
     if (id === '@/lib/apiCache') return { cacheGet: () => cachedSnapshot ? ({ data: snapshot }) : null, cachePut: () => {} };
     if (id === '@/lib/companyJourney') return { companyJourneyStep: () => null, companyWorkState: () => null };
@@ -72,6 +72,7 @@ function harness({ cachedSnapshot = true, overviewSnapshot, nextStepReceipt, cop
       OneCard: props => ({ type: 'step-card', props: { ...props, children: [props.children, props.details, props.actions] } }),
       OneCardStack: props => ({ type: 'stack', props }),
     };
+    if (id === '@/components/settings/LocalCompanyControls') return load('../settings/LocalCompanyControls.tsx');
     if (id === '@/components/settings/RoutinesSettings') return { RoutinesSettings: props => ({ type: 'routine-controls', props }) };
     if (id === '@/components/settings/GodModeRequestCard') return { GodModeRequestCard: function GodModeRequestCard({ ventureId }) {
       react.useEffect(() => { viewed.push(ventureId); }, []);
@@ -86,18 +87,22 @@ function harness({ cachedSnapshot = true, overviewSnapshot, nextStepReceipt, cop
     if (id.endsWith('.module.css')) return { default: {} };
     throw new Error(`unexpected import: ${id}`);
   };
-  const file = join(__dirname, '../../app/v/[ventureId]/page.tsx');
-  const output = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: {
-    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
-  } }).outputText;
-  const exports = {};
-  vm.runInNewContext(output, { exports, require: requireModule, URLSearchParams,
-    navigator: { clipboard: { writeText: async () => { if (copyFails) throw new Error('Copy denied'); } } },
-    window: { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
-    document: { getElementById: () => null },
-  });
+  function load(name) {
+    const file = join(__dirname, name);
+    const output = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+    } }).outputText;
+    const exports = {};
+    vm.runInNewContext(output, { exports, require: requireModule, URLSearchParams,
+      navigator: { clipboard: { writeText: async () => { if (copyFails) throw new Error('Copy denied'); } } },
+      window: { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
+      document: { getElementById: () => null },
+    });
+    return exports;
+  }
+  const page = load('../../app/v/[ventureId]/page.tsx');
   function render() {
-    active = new Set(); tree = jsx(exports.default, {});
+    active = new Set(); tree = jsx(page.default, {});
     for (const [id, value] of contexts) if (!active.has(id)) {
       value.hooks.forEach(hook => hook?.cleanup?.()); contexts.delete(id);
     }
@@ -298,6 +303,36 @@ test("desktop schedule controls open only for the current venture", () => {
   toggle(h, true);
   assert.equal(schedules().props.ventureId, 'venture-a');
   assert.equal(schedules().props.workspaceId, 'ws-fixture');
+  assert.equal(nodes(h.tree).filter(node => node.type === 'stage-card').length, 1);
+  assert.equal(card(h), undefined, 'God mode stays collapsed');
   toggle(h, false);
   assert.equal(schedules(), undefined);
+});
+
+test("desktop controls resolve just the missing workspace on demand and retire delayed reads", async () => {
+  const requests = [];
+  const h = harness({local: true, cachedSnapshot: false, api: path => new Promise(resolve => requests.push({path, resolve}))});
+  const schedule = () => nodes(h.tree).find(node => node.type === 'routine-controls');
+  h.render(); h.render();
+  assert.deepEqual(requests, []);
+  toggle(h, true);
+  assert.deepEqual(requests.map(r => r.path), ['/api/ventures/venture-a']);
+  h.venture('venture-b');
+  requests[0].resolve({ok: true, data: {workspace_id: 'stale'}});
+  await new Promise(setImmediate); h.render();
+  assert.equal(schedule(), undefined);
+  toggle(h, true);
+  assert.equal(requests[1].path, '/api/ventures/venture-b');
+  requests[1].resolve({ok: false});
+  await new Promise(setImmediate); h.render();
+  assert.equal(schedule(), undefined);
+  const refresh = nodes(h.tree).find(node => node.type === 'button' && node.props.children === 'Refresh');
+  refresh.props.onClick(); h.render();
+  requests[2].resolve({ok: true, data: {workspace_id: 'owned'}});
+  await new Promise(setImmediate); h.render();
+  assert.equal(schedule().props.workspaceId, 'owned');
+  assert.equal(schedule().props.ventureId, 'venture-b');
+  h.session('other', 2);
+  assert.equal(schedule(), undefined);
+  assert.equal(requests.length, 3);
 });
