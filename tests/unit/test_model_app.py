@@ -78,3 +78,20 @@ def test_local_export_runs_offline_in_chrome(tmp_path):
         assert event.value.suggested_filename == "result.csv"
         assert event.value.path().read_text() == "total\n100"
         browser.close()
+
+
+def test_unconfigured_model_in_chat_shows_setup_without_starting_build(venture, monkeypatch):
+    from app.credits import metered
+    from app.credits.errors import CreditsUnavailable
+    from desktop_runtime import agent_status
+
+    client, vid, _ = venture
+    monkeypatch.setattr(agent_status, "statuses", lambda **kwargs: [])
+
+    async def missing(*args, **kwargs):
+        raise CreditsUnavailable()
+
+    monkeypatch.setattr(metered, "llm", missing)
+    reply = client.post(f"/ventures/{vid}/chat", json={"message": "Build an app to check invoices for duplicate charges."})
+    assert reply.status_code == 200 and "Keys and connections" in reply.text
+    assert client.get(f"/ventures/{vid}/model-apps").json() == []
