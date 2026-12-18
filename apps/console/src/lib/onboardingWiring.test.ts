@@ -30,7 +30,8 @@ test("first run opens idea intake without the legacy step order", () => {
 
 test("first-run cards reflow without idea example chips while the composer stays pinned", () => {
   const entry = read("../app/new/page.tsx"), css = read("../app/new/page.module.css"), tokens = read("../styles/tokens.css");
-  assert.match(entry, /find customers and book a first call/);
+  assert.match(entry, /share your website or describe your first customers/);
+  assert.match(entry, /No idea yet.*Pick a service I could sell and tell me how to test it/);
   assert.ok(!entry.includes("BetaPathStrip"));
   assert.match(read("../components/guide/CapabilityGuide.tsx"), /content\.quickStart\.map/);
   assert.deepEqual(guideContent().quickStart.map(step => step.id), ["start-idea", "start-customers", "start-experiment"]);
