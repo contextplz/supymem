@@ -30,6 +30,7 @@ export function useChatConversations(ventureId: string) {
     ownerRef.current = proposed; selection.current = null; createAttempt.current = null;
   }
   const owner = ownerRef.current;
+  const routeReady = chatRouteCurrent(ventureId, owner.path, path, owner.search, proposed.search);
   const [state, setState] = useState<Model | null>(null);
   const current = useCallback(() => mounted.current && !!owner.actor && ownerRef.current === owner &&
     owner.actor === verifiedSessionSubject() && owner.epoch === verifiedSessionEpoch() && typeof window !== "undefined" &&
@@ -44,7 +45,11 @@ export function useChatConversations(ventureId: string) {
     mounted.current = true;
     const retire = () => {if (ownerRef.current?.actor) composerVersion.current++; ownerRef.current = null; selection.current = null; createAttempt.current = null; rerender(value => value + 1);};
     window.addEventListener("supymem-session-changed", retire);
-    return () => {mounted.current = false; ownerRef.current = null; selection.current = null; window.removeEventListener("supymem-session-changed", retire);};
+    // Session verification can finish between render and listener registration.
+    if (ownerRef.current?.epoch !== verifiedSessionEpoch()) retire();
+    // React can reconnect effects without rendering. Keep the owner and selection for
+    // that reconnect. The mounted flag still rejects callbacks after unmount.
+    return () => {mounted.current = false; window.removeEventListener("supymem-session-changed", retire);};
   }, []);
 
   const loadConversations = useCallback(async (archived = false, signal?: AbortSignal) => {
@@ -95,7 +100,9 @@ export function useChatConversations(ventureId: string) {
     if (!owner.actor) {void ensureSession().catch(() => undefined); return;}
     const controller = new AbortController();
     if (isLocalConsole()) {
-      const stop = watchActivity(activity, () => loadConversations(false, controller.signal));
+      // If the URL still belongs to the previous venture, the first read is fenced
+      // out. Keep a safety refresh until the committed route restarts this effect.
+      const stop = watchActivity(activity, () => loadConversations(false, controller.signal), true, {reconcile: !current()});
       return () => { controller.abort(); stop(); };
     }
     let disposed = false, inFlight = false;
@@ -117,7 +124,7 @@ export function useChatConversations(ventureId: string) {
     document.addEventListener("visibilitychange", wake);
     void read();
     return () => { disposed = true; controller.abort(); clearTimeout(timer); window.removeEventListener("online", wake); window.removeEventListener("focus", wake); document.removeEventListener("visibilitychange", wake); };
-  }, [activity, owner, loadConversations]);
+  }, [activity, owner, loadConversations, routeReady]);
 
   const selectConversation = useCallback((id: string) => {
     const loaded = catalogRef.current;
