@@ -142,3 +142,37 @@
 @media (max-width: 720px) { .guide { padding: 10px 6px 0; } .hero { grid-template-columns: 1fr; gap: 24px; padding: 20px 0 32px; } .hero h1 { font-size: 44px; } .heroLead { margin-top: 19px !important; font-size: 23px; } .heroText { max-width: 520px; } .heroArt { max-width: 460px; margin: 0 auto; width: 100%; } .quickStart { grid-template-columns: 1fr; } .lessonSection, .explore { padding-top: 36px; } .sectionHead { display: block; } .sectionHead > p { margin-top: 12px; } .desktopBreak { display: none; } .finder { grid-template-columns: 1fr; } .stageSelect { max-width: 300px; } .topics { gap: 6px; } .topics button { min-height: 40px; font-size: 11px; } .cards { gap: 12px; } .cardBody { padding: 18px 16px; } .card h3 { font-size: 17px; } .upcomingGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; } .faq { grid-template-columns: 1fr; gap: 24px; padding-top: 42px; } .footer { flex-wrap: wrap; gap: 14px; } .footer > a { margin-left: 50px; } }
 @media (max-width: 480px) { .hero h1 { font-size: 39px; } .heroActions { align-items: flex-start; flex-direction: column; gap: 15px; } .heroArt { padding: 5px 0 15px; border-radius: 20px; } .cards, .storyGrid, .tipGrid { grid-template-columns: 1fr; } .sectionNav { gap: 4px; } .sectionNav a { padding-inline: 10px; } .cardBody { padding: 22px; } .card h3 { font-size: 19px; } .upcoming > summary { gap: 10px; padding: 18px; } .upcomingGrid { grid-template-columns: 1fr; padding: 22px; } .stageHint { padding: 16px; align-items: flex-start; } .stageHint p { font-size: 11px; } }
 @media (prefers-reduced-motion: reduce) { .guide *, .guide *::before, .guide *::after { animation: none !important; transition: none !important; transform: none !important; scroll-behavior: auto !important; } .guide [data-guide-reveal] { opacity: 1 !important; } }
+
+.guide[data-desktop="true"] { container-type: inline-size; max-width: 1000px; padding-inline: clamp(16px, 3vw, 38px); }
+.start { padding-block: 12px 24px; }
+.start h1 { font: 600 clamp(27px, 4cqw, 38px)/1.18 var(--font-sans); letter-spacing: -.035em; }
+.choices { display: flex; flex-wrap: wrap; gap: 7px; margin-block: 21px 18px; }
+.choices button { font: 500 13px/1.4 var(--font-sans); padding: 9px 14px; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--bg-card); color: var(--fg-1); }
+.choices button:hover { background: var(--bg-2); }
+.choices button[aria-pressed="true"] { color: var(--bg-card); background: var(--fg-0); border-color: var(--fg-0); }
+.walkthrough { display: grid; grid-template-columns: 1.15fr 1fr; gap: 26px; align-items: stretch; border: 1px solid var(--line); border-radius: 20px; padding: 14px; background: var(--bg-card); }
+.coach { padding: 10px 0 12px 12px; display: flex; flex-direction: column; gap: 12px; }
+.speaker { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; }
+.speaker img { object-fit: contain; }
+.guide .coach h2 { font-size: clamp(21px, 3.1cqw, 28px); line-height: 1.2; }
+.coach p { margin-top: 10px; color: var(--fg-1); font-size: 14px; line-height: 1.55; min-height: 6.2em; }
+.tryIt { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: auto; }
+.tryIt small { color: var(--fg-2); font-size: 11px; }
+.tryIt button { border: 0; }
+.exampleArt { margin: 0; display: flex; flex-direction: column; justify-content: center; border-radius: 12px; padding: 18px clamp(16px, 3cqw, 30px); color: #203f37; background-color: #e7f1ea; background-image: radial-gradient(#2a594b19 .8px, transparent .9px); background-size: 14px 14px; }
+.exampleArt figcaption { font: 600 11px/1.4 var(--font-sans); letter-spacing: .07em; text-transform: uppercase; }
+.exampleArt svg { margin: 12px auto; display: block; flex: 1; width: 100%; max-width: 290px; max-height: 130px; min-height: 86px; }
+.exampleArt strong { font: 600 16px/1.35 var(--font-sans); }
+.exampleArt p { min-height: 4.5em; margin-top: 8px; font-size: 13px; line-height: 1.5; }
+.guide[data-desktop="true"] .band { display: none; }
+.guide[data-desktop="true"] .explore { padding-top: 26px; }
+.guide[data-desktop="true"] .cards { grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr)); }
+.guide[data-desktop="true"] .sectionNav { padding-block: 5px; }
+@container (max-width: 640px) {
+  .walkthrough, .guide[data-desktop="true"] .finder { grid-template-columns: 1fr; gap: 12px; }
+  .coach { padding: 5px; }
+  .coach p { min-height: 4.65em; }
+  .choices { display: grid; grid-template-columns: repeat(2, 1fr); }
+  .choices button { padding: 8px 4px; font-size: 12px; }
+  .exampleArt svg { height: 84px; }
+}

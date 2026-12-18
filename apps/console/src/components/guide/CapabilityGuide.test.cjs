@@ -483,3 +483,17 @@ test("your daily email limit can rise from 15 to 100 only with your request in e
     assert.doesNotMatch(text(domain.tree), /at most 15 emails a day|Gmail, up to 15 a day/);
   });
 });
+
+test('desktop guide teaches a decision with offline artwork and only fills a draft on request', () => {
+  const drafts = [];
+  const tree = render('ven_trial', {}, true, readyCapabilities, drafts);
+  assert.ok(!tree.some(n => n.type === 'img' && n.props.src.startsWith('/guide/')));
+  for (const label of ['I have an idea', 'I need customers', 'I have results', 'I’m stepping away']) {
+    assert.ok(tree.some(n => n.type === 'button' && text(n) === label), label);
+  }
+  assert.ok(tree.some(n => n.type === 'svg' && n.props.role === 'img'));
+  assert.deepEqual(drafts, []);
+  tree.find(n => n.props['data-usage-control'] === 'guide_example').props.onClick();
+  assert.deepEqual(drafts, ['Design an experiment to test whether my audience has this problem.']);
+  for (const id of ['model-build','application','documents','pilot','routines']) localCard(tree,id);
+});
