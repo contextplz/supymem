@@ -1946,3 +1946,56 @@ def test_keep_original_after_opening_edit_requires_current_edit_turn(client, see
         response = request(client, "POST", endpoint, json={"action": keep["action"], "payload": keep["payload"]})
         assert response.status_code == 200
         assert len(_gstack_jobs(vid)) == 1
+
+
+def test_keeping_original_after_rename_requires_an_explicit_current_review_request(client, seen):
+    vid, base = proposed(client)
+    rid = _revision(client, base)
+    endpoint = f"/ventures/{vid}/chat"
+    payload = {"session_id": base.rsplit("/", 1)[1], "revision_id": rid}
+    edit = request(client, "POST", endpoint + "/confirm", json={"action": "idea.proposal.edit", "payload": payload})
+    keep, = edit.json()["actions"]
+    renamed = request(client, "POST", endpoint, json={
+        "message": "Change the company name to PrintBrief Trial, keep everything else the same."}).json()
+    assert renamed["kind"] == "venture_renamed"
+    calls = len(seen)
+    for message in ({"message": "Keep the original."}, {"message": keep["label"], "source": "voice"}):
+        reminder = request(client, "POST", endpoint, json=message).json()
+        assert reminder["actions"] == [keep]
+        assert not _gstack_jobs(vid)
+    approved = request(client, "POST", endpoint, json={"message": keep["label"]}).json()
+    assert approved["approved_revision_id"] == rid
+    assert request(client, "GET", f"/ventures/{vid}").json()["name"] == "PrintBrief Trial"
+    assert _revision(client, base) == rid
+    repeat = request(client, "POST", endpoint, json={"message": keep["label"]}).json()
+    assert not repeat.get("approved_revision_id") and len(_gstack_jobs(vid)) == 1
+    assert len(seen) == calls
+
+
+def test_typed_keep_original_does_not_approve_stale_or_unseen_edits(client, seen):
+    vid, base = proposed(client)
+    endpoint = f"/ventures/{vid}/chat"
+    payload = {"session_id": base.rsplit("/", 1)[1], "revision_id": _revision(client, base)}
+    text = "Keep original and start review"
+    assert request(client, "POST", endpoint, json={"message": text}).json()["kind"] == "needs_you"
+    request(client, "POST", endpoint + "/confirm", json={"action": "idea.proposal.edit", "payload": payload})
+    other = request(client, "POST", endpoint + "/conversations", json={
+        "title": "Unrelated conversation", "idempotency_key": "other-edit-test"}).json()
+    elsewhere = request(client, "POST", endpoint, json={"message": text, "conversation_id": other["id"]})
+    assert elsewhere.json()["kind"] == "needs_you"
+    stale = request(client, "POST", endpoint, json={"message": text, "question_id": "older-edit"}).json()
+    assert stale["kind"] == "needs_you"
+    assert not _gstack_jobs(vid)
+    request(client, "POST", endpoint + "/confirm", json={"action": "idea.proposal.edit", "payload": payload})
+    request(client, "PATCH", base + "/revision", json={"patch": {"customer": "Independent coffee shops"}})
+    assert _revision(client, base) != payload["revision_id"]
+    assert request(client, "POST", endpoint, json={"message": text}).json()["kind"] == "needs_you"
+    assert not _gstack_jobs(vid)
+
+
+def test_keep_original_requires_the_whole_instruction():
+    from app.chat.idea_proposal import KEEP_ORIGINAL
+
+    for text in ("Don't keep original and start review", "Keep original and start review if the price changes",
+                 "Keep original and start review?", "Keep original and start review, but no research"):
+        assert not KEEP_ORIGINAL.fullmatch(text)

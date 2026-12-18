@@ -305,6 +305,29 @@ def _edit_reply(sid, rid, turn_id, body=EDIT_QUESTION):
          "payload": {"session_id": sid, "revision_id": rid, "edit_turn_id": turn_id}, "style": "secondary"}])
 
 
+KEEP_ORIGINAL = re.compile(
+    r"(?:please\s+)?keep (?:the )?original(?: proposal)?(?P<review> and start (?:the )?review)?[.!]?", re.I)
+
+
+def current_edit_action(venture_id: str, waiting: tuple[str, str] | None, question_id: str | None):
+    """Only the edit prompt shown in this chat can be accepted by typing its label."""
+    from app.chat.store import list_messages
+
+    if not waiting or (question_id and question_id != waiting[1]):
+        return None
+    latest = next((m for m in reversed(list_messages(venture_id)) if m["role"] == "assistant"
+                   and m["kind"] != "venture_renamed"), None)
+    for action in (latest or {}).get("actions") or []:
+        payload = action.get("payload") or {}
+        if (action.get("action") == "idea.proposal.approve" and payload.get("session_id") == waiting[0]
+                and payload.get("edit_turn_id") == waiting[1]):
+            with db()() as session:
+                row, rid, turn = _locked(session, venture_id, payload)
+                if _editing(row, rid, turn) and turn.id == waiting[1]:
+                    return action
+    return None
+
+
 def approve(venture_id: str, payload: dict) -> dict[str, Any]:
     from app.core.fsm import advance
     from app.core.jobs import enqueue

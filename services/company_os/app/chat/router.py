@@ -2116,8 +2116,25 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"],
                               actions=reply["actions"], citations=reply.get("citations"))
 
-    from app.chat.idea_proposal import clear_approval
+    from app.chat.idea_proposal import KEEP_ORIGINAL, clear_approval, current_edit_action
     from app.chat.store import list_messages
+
+    if is_local() and (keep := KEEP_ORIGINAL.fullmatch(text.strip())):
+        from app.intake.evidence import INPUT_KIND
+
+        INPUT.get()["questionnaire_escaped"] = False
+        action = await asyncio.to_thread(current_edit_action, venture_id, waiting, question_id)
+        append_message(venture_id, role="user", body_md=text)
+        if not action:
+            return append_message(venture_id, role="assistant", kind="needs_you", actions=[],
+                body_md="I couldn’t match that to a current edit in this chat. Use the latest proposal’s buttons. Nothing was started.")
+        if not keep.group("review") or INPUT_KIND.get() == "voice":
+            return append_message(venture_id, role="assistant", kind="idea_clarification_ready", actions=[action],
+                body_md="The proposal is unchanged. Choose the button when you’re ready to start the review.")
+        reply = await execute_action(venture_id, action["action"], payload=action["payload"], actor_subject=actor_subject)
+        return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"],
+                              actions=reply["actions"], citations=reply.get("citations"))
+
     # A card on screen or a question being replied to owns a bare "confirm"; naming the idea or summary always means the idea.
     latest = next((m for m in reversed(list_messages(venture_id, limit=5)) if m.get("role") == "assistant"), None)
     card_showing = any(isinstance(action, dict) and action.get("confirmation") for action in (latest or {}).get("actions") or [])
