@@ -30,7 +30,7 @@ _APPS = {
 
 
 def open_document(app: str, path: Path) -> bool:
-    """True only for matching app content. False means opened but unverified."""
+    """True only for matching app content. False means the request was dispatched but is unverified."""
     if app not in _APPS:
         raise OSError("Unsupported document app")
     bundle, extension, readback = _APPS[app]
@@ -56,17 +56,22 @@ def open_document(app: str, path: Path) -> bool:
 end run"""
     try:
         result = subprocess.run(["/usr/bin/osascript", "-e", script, str(path)],
-                                capture_output=True, timeout=20)
-    except subprocess.TimeoutExpired as exc:
-        raise OSError("Document open timed out") from exc
+                                capture_output=True, timeout=45)
+    except subprocess.TimeoutExpired:
+        # The app may already have imported the file. Never dispatch it twice.
+        return False
     except OSError:
         result = None
+    if result is not None and result.returncode and b"(-1712)" in result.stderr:
+        return False
     if result is None or result.returncode:
         # Launch Services can open a document without Automation permission.
         try:
             subprocess.run(["/usr/bin/open", "-b", bundle, str(path)],
                            check=True, capture_output=True, timeout=10)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired:
+            return False
+        except subprocess.CalledProcessError as exc:
             raise OSError("Could not open the venture document") from exc
         return False
     return result.stdout.removesuffix(b"\n").replace(b"\r\n", b"\n").replace(b"\r", b"\n") == (

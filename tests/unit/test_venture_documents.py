@@ -40,9 +40,10 @@ def test_automation_denied_opens_without_claiming_verification(tmp_path):
         assert path.read_text() not in run.call_args_list[0].args[0][2]
         assert run.call_args.args[0] == ["/usr/bin/open", "-b", "com.apple.TextEdit", str(path)]
         assert run.call_args.kwargs["check"]
-    for failure in (CalledProcessError(1, "open"), TimeoutExpired("open", 10)):
-        with patch("subprocess.run", side_effect=[denied, failure]), pytest.raises(OSError):
-            open_document("TextEdit", path)
+    with patch("subprocess.run", side_effect=[denied, CalledProcessError(1, "open")]), pytest.raises(OSError):
+        open_document("TextEdit", path)
+    with patch("subprocess.run", side_effect=[denied, TimeoutExpired("open", 10)]):
+        assert not open_document("TextEdit", path)
 
 
 def test_never_targets_other_apps_or_indirect_files(tmp_path):
@@ -56,3 +57,11 @@ def test_never_targets_other_apps_or_indirect_files(tmp_path):
             with pytest.raises(OSError):
                 open_document(app, file)
         run.assert_not_called()
+
+
+def test_delayed_mac_confirmation_never_reopens_or_claims_failure(tmp_path):
+    path = tmp_path / "review.csv"
+    path.write_text("item,total\nfee,450\n")
+    with patch("subprocess.run", side_effect=TimeoutExpired("osascript", 20)) as run:
+        assert open_document("Numbers", path) is False
+        run.assert_called_once()

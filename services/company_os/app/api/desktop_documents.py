@@ -128,11 +128,14 @@ async def prepare(venture_id: str, body: Request):
             with path.open("x", encoding="utf-8") as file:
                 os.fchmod(file.fileno(), 0o600)
                 file.write(text)
+        except OSError:
+            raise HTTPException(409, "Couldn’t save the document. Check the space available on your Mac.") from None
+        try:
             verified = await asyncio.to_thread(open_document, draft.app, path)
         except OSError:
-            raise HTTPException(409, f"Couldn’t open the draft in {draft.app}. Check that it’s installed.") from None
+            verified = False
         note = (f"Opened and checked the draft in {draft.app}." if verified else
-                f"Sent the draft to {draft.app}. Check the document there. I couldn’t verify its contents.")
+                f"Saved {path.name} in Desktop drafts. I couldn’t confirm it in {draft.app}. Check there before creating another copy.")
         return {"app": draft.app, "verified": verified, "filename": path.name, "message": note}
     finally:
         _active.discard(venture_id)
