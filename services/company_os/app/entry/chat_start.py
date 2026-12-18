@@ -755,7 +755,10 @@ def preview(*, text: str, actor_id: str, target_venture_id: str | None = None,
     onboarding = {}
     if intake and not target_venture_id and not protected_ambiguity and not protected_product_question:
         if selected_test and route == "startup":
+            from app.intake.smart import first_test_requested, is_website_test
             onboarding = {"completed": ["offer", "customer"], "selected_test": selected_test}
+            if is_website_test(selected_test) and first_test_requested(body.rpartition("\nContext: ")[0]):
+                onboarding["test_requested"] = True
         else:
             onboarding = _onboarding_progress(intake, body, original_source or "", accepted_answers=accepted_answers)
     if accepted_answers:
@@ -1015,6 +1018,8 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
             from app.chat.reply_safety import contains_internal_prompt
 
             title = chosen_idea.title.strip()
+            if not is_valid_name(title):
+                title = " ".join(title.split()[-2:])
             if not any(claims_action(value) or contains_internal_prompt(value) for value in chosen_idea.model_dump().values()):
                 selected_test = no_dashes(chosen_idea.first_test.strip())
             intake = IntakeResult(path="startup", confidence=1,

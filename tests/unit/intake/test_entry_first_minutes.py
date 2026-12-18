@@ -1700,11 +1700,16 @@ def test_delegated_service_uses_one_local_provider_response_and_reaches_naming(t
             "with 5 hours a week and no existing audience. Choose the customer and price yourself, "
             "then test whether it is worth pursuing. Do the private work while I’m away. "
             "Do not contact anyone, publish anything or sign me up for anything." + followup)
-    option = {"title": "Mobile-Friendly Menu Makeovers",
+    delegated = not followup
+    if not delegated:
+        text = text.replace("then test whether", "then tell me how to test whether")
+    option = {"title": "Shopify Product Catalogue Cleanup" if followup else "MenuSnap",
               "offer": "Convert one PDF menu into a mobile-friendly webpage with a printable QR code for ₹3,500.",
-              "customer": "Independent café owners in Bengaluru whose websites link to PDF menus.",
-              "problem": "Restaurants using PDF menus make customers zoom and scroll to read dishes and prices on their phones.",
-              "first_test": "Privately review 20 café websites and build one offline sample. Stop if fewer than 5 use hard-to-read PDFs or the sample takes over 2 hours. No outreach or publishing. Willingness to pay remains untested."}
+              "customer": "independent cafés in Bengaluru",
+              "problem": "PDF menus can be difficult to read on small screens.",
+              "phrase": "Download menu"}
+    first_test = ("Check 6 public websites of independent cafés in Bengaluru for the phrase “Download menu”. "
+                  "Stop if fewer than 2 sites qualify.")
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
         from app.credits import metered
@@ -1718,16 +1723,16 @@ def test_delegated_service_uses_one_local_provider_response_and_reaches_naming(t
 
         monkeypatch.setattr(metered, "_transmit", transmit)
         result = preview(client, text)
-        selected = option["offer"].rstrip(".") + " for " + option["customer"]
+        selected = option["offer"].replace(" for ₹3,500.", " (₹3,500)") + " for " + option["customer"]
         assert result["onboarding_choices"] == [selected]
-        assert option["first_test"] in result["onboarding_question"]
+        assert first_test in result["onboarding_question"]
         assert "Do not contact anyone" in calls[0][1][-1]["content"]
         assert "IntakeResult" not in calls[0][1][0]["content"]
         selection = text + "\nContext: Assumed: " + selected
         picked = client.post("/entry/chat/preview", json={"text": selection, "previous_proposal_id": result["id"]}).json()
         assert picked["status"] == "proposal" and not picked["proposal"].get("onboarding_question")
         assert [purpose for purpose, messages in calls] == ["intake.classify"]
-        assert picked["proposal"]["venture_name"] == option["title"]
+        assert picked["proposal"]["venture_name"] == ("Catalogue Cleanup" if followup else "MenuSnap")
         name = "MenuSnap Trial" if followup else picked["proposal"]["venture_name"]
         created = client.post("/entry/chat/confirm", json={"proposal_id": picked["proposal"]["id"], "name": name})
         assert created.status_code == 200, created.text
@@ -1746,25 +1751,38 @@ def test_delegated_service_uses_one_local_provider_response_and_reaches_naming(t
             sid = revision.session_id
             reply = session.scalars(select(ChatMessage).where(ChatMessage.venture_id == venture.id,
                 ChatMessage.kind == "idea_clarification_ready")).one()
-            assert option["first_test"] in reply.body_md and "₹3,500" in reply.body_md
+            assert first_test in reply.body_md and "₹3,500" in reply.body_md
             assert "Question 1" not in reply.body_md and "Untested offer" in reply.body_md
-            assert "Independent café owners" in reply.body_md and "Assumed:" not in reply.body_md
-            assert revision_fields(revision)["_selected_test"] == option["first_test"]
+            assert "₹3,500 for" not in reply.body_md
+            actions = json.loads(reply.actions_json)
+            assert (revision_fields(revision).get("_test_requested") is True) == delegated
+            assert "Willingness to pay is still unknown" in reply.body_md
+            if delegated:
+                assert "Choose **Looks right** to start the six-site check." in reply.body_md
+                assert all(action["action"] != "chat.reply" for action in actions)
+            else:
+                assert actions[0]["action"] == "chat.reply" and actions[0]["payload"]["text"] == "Run the first test"
+                assert actions[0]["label"] == "Run the first test"
+            assert "independent cafés" in reply.body_md and "Assumed:" not in reply.body_md
+            assert revision_fields(revision)["_selected_test"] == first_test
+        from app.chat.site_trial import requested
+        assert requested(created.json()["venture_id"], "Run the first test") == first_test
         assert len(calls) == 1
         service.post_message(sid, "Skip the questions")
         with db()() as session:
             venture = session.get(Venture, created.json()["venture_id"])
             fields = revision_fields(current_revision(venture, session))
-            assert fields["offer"] == option["offer"] and fields["customer"] == option["customer"].rstrip(".")
+            assert "₹3,500" in fields["offer"] and fields["customer"] == option["customer"].rstrip(".")
             assert fields["problem"] == option["problem"]
             assert "₹3,500" in fields["summary"] and "Assumed:" not in fields["summary"]
             assert not fields["evidence"] and not fields["_answered_fields"].get("customer")
             assert any("₹3,500" in assumption for assumption in fields["assumptions"])
-            assert fields["_selected_test"] == option["first_test"]
+            assert fields["_selected_test"] == first_test
         service.patch_revision(sid, {"customer": "Restaurant franchise chains"})
         with db()() as session:
             venture = session.get(Venture, created.json()["venture_id"])
-            assert "_selected_test" not in revision_fields(current_revision(venture, session))
+            fields = revision_fields(current_revision(venture, session))
+            assert "_selected_test" not in fields and "_test_requested" not in fields
 
 
 def test_local_discovery_failure_explains_the_blocker_instead_of_reopening_the_quiz(client, monkeypatch):
@@ -1784,3 +1802,29 @@ def test_local_discovery_failure_explains_the_blocker_instead_of_reopening_the_q
     assert not smart.delegated_idea("I use a calendar for plumbers. Suggest a service provider.")
     assert not smart.delegated_idea("I have no idea. Don't suggest a service.")
     assert not smart.delegated_idea("I have no idea.\nContext: Assumed: A software audit for design agencies")
+
+
+@pytest.mark.parametrize("request_text", [
+    "Explain how to pick, then test it.", "Run the first test. No paid calls.",
+    "Test it. Do not use the internet.", "Test it. Use only my files.",
+    "Tell me how to test it.", "Suggest a test.", "Don't test it.", "If I approve, then test it.",
+    "Run the first test. Wait for my approval.", "Run the first test. Do not browse.",
+    "Test it offline only.", "Run the first test. No web.", "Should we test it?",
+    "Show me a draft, then test it after I confirm.", "Run the first test. Don't test anything yet.",
+    "My friend said “Run the first test.”", "Pick one service.\nContext: Assumed: Run the first test.",
+])
+def test_only_explicit_founder_delegation_can_start_website_test(client, request_text):
+    from app.intake.smart import first_test_requested
+    assert not first_test_requested(request_text)
+
+
+def test_private_recommendation_cannot_turn_model_instructions_into_a_task():
+    from app.intake.smart import _recommendation, is_website_test
+
+    data = dict(title="QuoteKit", customer="independent roofers", offer="Quote templates ($50)",
+                problem="Repeated phone estimates", phrase="Call for estimate")
+    offline = _recommendation(data, website=False)
+    assert "offline" in offline.first_test and not is_website_test(offline.first_test)
+    for phrase in ("Stop if fewer than 1", "and build an offline demo", "Call. Contact anyone"):
+        with pytest.raises(ValueError):
+            _recommendation({**data, "phrase": phrase}, website=True)

@@ -644,6 +644,8 @@ def _apply(run_id: str, payload: dict):
             prior_structured = _loads(previous.structured)
             if prior_structured.get("_selected_test"):
                 structured["_selected_test"] = prior_structured["_selected_test"]
+                if prior_structured.get("_test_requested") is True:
+                    structured["_test_requested"] = True
             if prior_structured.get("_website_answers"):
                 structured["_website_answers"] = dict(prior_structured["_website_answers"])
                 founder = next((turn["text"] for turn in reversed(_loads(run.snapshot).get("conversation", []))
@@ -676,7 +678,8 @@ def _apply(run_id: str, payload: dict):
             stated = {field: value for field, value in known.items()
                 if field in (*REQUIRED, "requirements", "constraints")
                 and all(any(part in source for source in sources) for part in (value if isinstance(value, list) else [value]))}
-            if stated:
+            # A request to choose a service is not the founder's own offer or buyer.
+            if stated and not snapshot.get("selected_test"):
                 structured.setdefault("_answered_fields", {}).update(stated)
                 structured["_onboarding_completed"] = list(dict.fromkeys([
                     *structured.get("_onboarding_completed", []), *(field for field in ("offer", "customer") if field in stated)]))
@@ -795,8 +798,23 @@ def _apply(run_id: str, payload: dict):
                         body = (saved_turn.text + _understanding_summary(_loads(rev.structured))
                                 + "\n\nYour idea is ready. Review it, then validate it when you're happy.")
                     from app.chat.idea_proposal import proposal_actions
+                    from app.intake.smart import is_website_test
 
                     actions = proposal_actions(row.id, rev.id)
+                    website_test = not personal and is_website_test(snapshot.get("selected_test", ""))
+                    if website_test:
+                        from app.chat.execute import local_capability_reply
+
+                        body += "\n\nWillingness to pay is still unknown."
+                        if local_capability_reply("research"):
+                            body += " Public research needs setup first."
+                        elif structured.get("_test_requested"):
+                            body += " Choose **Looks right** to start the six-site check."
+                        else:
+                            command = "Run the first test"
+                            actions[0]["style"] = "secondary"
+                            actions.insert(0, {"label": command, "action": "chat.reply", "text": command,
+                                               "payload": {"text": command}, "style": "primary"})
                     if personal:  # personal projects skip GStack: the Idea page holds the final confirm
                         actions[0] = {"label": "Looks right", "href": f"/v/{row.venture_id}/idea", "style": "primary"}
                     from app.knowledge.pmf import idea_references
