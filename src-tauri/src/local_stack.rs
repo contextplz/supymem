@@ -280,7 +280,7 @@ fn migrate_windows_data_dir(legacy: &std::path::Path, target: &std::path::Path, 
         if let Some(value) = std::env::var_os(name) { command.env(name, value); }
     }
     set_openssl_conf(&mut command, resources);
-    command.args(["-I", "-c", WINDOWS_RELOCATION]).arg(resources.join("local")).arg(legacy).arg(target);
+    command.args(["-I", "-B", "-c", WINDOWS_RELOCATION]).arg(resources.join("local")).arg(legacy).arg(target);
     if target != data_dir(None) { command.arg("--init-only"); }
     let output = command.env("SUPYMEM_MODE", "local").env("APP_ENV", "local")
         .current_dir(resources).stdin(Stdio::null()).output()?;
@@ -745,8 +745,7 @@ impl LocalStack {
                 .env("PORT", port.to_string()).env("HOSTNAME", HOST);
         } else {
             command.stdin(Stdio::piped()).env("SUPYMEM_LOCAL_KEY_PIPE", "1");
-            command.args(["-I", "-c", r#"import sys
-sys.dont_write_bytecode = True
+            command.args(["-I", "-B", "-c", r#"import sys
 from pathlib import Path
 root = Path(sys.argv.pop(1))
 runtime = Path(sys.executable).parent
