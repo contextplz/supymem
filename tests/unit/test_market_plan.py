@@ -2,7 +2,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from tests.unit.test_local_mode import local_owner_app
+from tests.unit.test_local_mode import local_owner_app  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("local_owner_app")
 
@@ -66,7 +66,7 @@ def test_explicit_pivot_is_not_a_question_or_a_quote():
         assert not parse(text)
 
 
-def test_plan_in_chat_tracks_the_same_idea_and_explicit_pivot(local_owner_app, monkeypatch):
+def test_plan_in_chat_tracks_the_same_idea_and_explicit_pivot(local_owner_app, monkeypatch):  # noqa: F811
     from uuid import uuid4
     from tests.company_os_harness import company_os_test_client
     from app.db.supymem_models import IdeaRevision, IdeaSession

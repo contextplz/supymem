@@ -1942,6 +1942,20 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
                 actions=[{"label": "Idea history", "href": f"/v/{venture_id}/idea/current"}])
 
     if is_local() and not question_id and not reply_to_question:
+        from app.chat import site_trial
+
+        if trial := site_trial.requested(venture_id, text):
+            from app.chat.conversations import resolve
+            from app.core.local_mode import is_sample_workspace
+
+            chat = resolve(venture_id)
+            append_message(venture_id, role="user", body_md=text)
+            if not chat.workspace_id or is_sample_workspace(chat.workspace_id):
+                return append_message(venture_id, role="assistant", body_md="Use your own venture for live website tests.")
+            reply = (local_capability_reply("run_for_me_experiments") or local_capability_reply("research")
+                     or await site_trial.run(venture_id, trial))
+            return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply.get("kind", "text"),
+                                  actions=reply.get("actions"), citations=reply.get("citations"))
         from app.chat.form_draft import maybe_draft
         if (draft := await maybe_draft(venture_id, text)) is not None:
             return draft

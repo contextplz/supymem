@@ -459,11 +459,15 @@ def result_reply(venture_id: str, experiment_id: str) -> dict[str, Any]:
 
 
 def requested_hypothesis(text: str) -> str | None:
+    text = re.split(r"\b(?:stop|pause|abandon|quit|fail|pass)\s+if\b", text, maxsplit=1, flags=re.I)[0]
     stated = re.search(r"\b(?:whether|if)\s+(.+)|"
                        r"\b(?:test|validate|check)\s+that\s+(.+)|"
                        r"\b(?:experiment|test)s?\s+(?:about|on|with|for(?!\s+(?:me|this|the|my|our|your)\b)|to\s+(?:test|validate|check|see))\s+(?:(?:whether|if|that)\s+)?(.+)",
                        text, re.I | re.S)
-    return next((group for group in stated.groups() if group), None) if stated else None
+    if not stated:
+        return None
+    claim = next(group for group in stated.groups() if group)
+    return re.split(r"[.!?](?=\s|$)", claim, maxsplit=1)[0].strip() or None
 
 
 def start_reply(venture_id: str, text: str, payload: dict | None = None) -> dict[str, Any]:

@@ -30,6 +30,9 @@ def current(session, venture):
             plan["plan"] = f"Test whether {customer} will commit to a pilot."
             plan["next"] = (f"Prepare a pilot offer for “{offer}”. Before contacting anyone, "
                             "choose how many buyers to ask and how many bookings would justify building.")
+        if selected := _shown(fields.get("_selected_test")):
+            plan["plan"] = "Check the proposed offer before investing more."
+            plan["next"] = selected
     return plan
 
 

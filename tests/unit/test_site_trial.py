@@ -1,0 +1,116 @@
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+from tests.unit.test_local_mode import local_owner_app  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("local_owner_app")
+
+REQUEST = ("Run the private first test you proposed for MenuSnap. Check 20 public Bengaluru café websites "
+           "for difficult PDF menus and build one offline sample with fictional menu items. "
+           "Stop if fewer than 5 menus qualify or the sample takes more than 2 hours. "
+           "Do not contact anyone, publish, submit anything or sign me up. "
+           "Show actual evidence and tell me what is still unknown.")
+
+
+def test_stop_rule_is_never_a_recruitment_hypothesis():
+    from app.chat.experiments import requested_hypothesis
+    assert requested_hypothesis(REQUEST) is None
+    assert requested_hypothesis("Test whether operators will pay. Stop if fewer than 5 agree.") == "operators will pay"
+    assert requested_hypothesis("Check if people will pay $12.50") == "people will pay $12.50"
+
+
+@pytest.mark.parametrize("observed,qualified,build", [(4, 4, False), (20, 4, False), (20, 5, True)])
+def test_private_trial_counts_only_firsthand_quotes_and_honors_the_stop_rule(monkeypatch, observed, qualified, build):
+    from app.chat import site_trial
+    from app.api import model_apps
+
+    pages = [dict(url=f"https://cafe{i}.example/menu", title=f"Café {i}", excerpt="Menu PDF only. No accessible alternative.")
+             for i in range(observed)]
+    read = AsyncMock(return_value=pages)
+    monkeypatch.setattr(site_trial, "read_sites", read)
+    rows = [dict(site=i, business=f"Café {i}", quote="Menu PDF only." if i < qualified else "Invented claim.")
+            for i in range(observed)]
+    rows.extend([rows[0], dict(site=90, business="Missing", quote="Menu PDF only.")])
+    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"matches": rows}))
+    builder = AsyncMock(return_value={"id": "doc_test", "title": "Offline sample"})
+    monkeypatch.setattr(model_apps, "build", builder)
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    reply = asyncio.run(site_trial.run("v", REQUEST))
+    assert f"{qualified} matching" in reply["body_md"]
+    assert len(reply["citations"]) == observed
+    assert builder.await_count == int(build)
+    assert "Do not contact" not in read.await_args.args[0]
+    if build:
+        assert "fictional menu items" in builder.await_args.args[1].prompt
+        assert "accessible alternative" not in builder.await_args.args[1].prompt
+    elif observed < 20:
+        assert "Incomplete" in reply["body_md"]
+    else:
+        assert "Stop" in reply["body_md"]
+
+
+def test_real_chat_routes_private_test_once_without_recruitment(local_owner_app, monkeypatch):  # noqa: F811
+    from tests.company_os_harness import company_os_test_client
+    from app.chat import site_trial, execute
+    from app.experiments import recruitment
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Website tests must not prepare recruitment.")
+
+    monkeypatch.setattr(recruitment, "prepare", unexpected)
+    monkeypatch.setattr(execute, "local_capability_reply", lambda name: None)
+    monkeypatch.setattr("app.chat.router.local_capability_reply", lambda name: None)
+    read = AsyncMock(return_value=[{"url": "https://cafe.example/menu", "title": "Café", "excerpt": "A menu."}])
+    monkeypatch.setattr(site_trial, "read_sites", read)
+    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"matches": []}))
+    with company_os_test_client(local_owner_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        venture = client.post("/ventures", json={"raw_idea": "Help cafés with menus", "start": False}).json()
+        path = f"/ventures/{venture['id']}/chat"
+        thread = client.post(path + "/conversations", json={"idempotency_key": "private-site-sample"}).json()
+        assert "id" in thread, thread
+        for _ in range(2):
+            response = client.post(path, json={"message": REQUEST, "conversation_id": thread["id"],
+                "idempotency_key": "private-test"})
+            assert response.status_code == 200, response.text
+            assert "Incomplete" in response.json()["body_md"]
+        assert read.await_count == 1
+
+
+def test_stored_trial_drives_the_plan_and_can_be_requested_without_pasting(local_owner_app):  # noqa: F811
+    from app.chat import site_trial
+    from app.db.models import Venture
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+    from app.state import db
+    from app.ventures.market_plan import current
+    from tests.company_os_harness import company_os_test_client
+    from core.clock import utcnow
+    import json
+
+    selected = "Privately check 20 public café websites for menu prices. Stop if fewer than 5 qualify."
+    with company_os_test_client(local_owner_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        venture = client.post("/ventures", json={"raw_idea": "Help cafés with menus", "start": False}).json()
+        vid = venture["id"]
+        now = utcnow()
+        common = dict(workspace_id=venture["workspace_id"], venture_id=vid, created_at=now)
+        with db()() as session:
+            session.add(IdeaSession(id="first", case="know", state="reviewing", current_revision_id="a", updated_at=now, **common))
+            session.flush()
+            session.add(IdeaRevision(id="a", session_id="first", rev=1, source="agent", summary="Offer",
+                structured=json.dumps({"customer": "cafés", "offer": "publish menus", "_selected_test": selected}), **common))
+            session.commit()
+            assert current(session, session.get(Venture, vid))["next"] == selected
+        assert site_trial.requested(vid, "Run the first test.") == selected
+        assert not site_trial.requested(vid, "Do not run the first test.")
+        assert not site_trial.requested(vid, "Should we run the first test?")
+
+
+def test_unreadable_assessment_does_not_mean_zero_matches(monkeypatch):
+    from app.chat import site_trial
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=[
+        {"url": "https://cafe.example/menu", "title": "Café", "excerpt": "Brunch."}]))
+    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value=None))
+    reply = asyncio.run(site_trial.run("v", REQUEST))
+    assert "unknown" in reply["body_md"] and "0 matching" not in reply["body_md"]
+    assert reply["citations"][0]["href"] == "https://cafe.example/menu"
