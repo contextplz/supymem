@@ -58,10 +58,11 @@ def test_local_export_runs_offline_in_chrome(tmp_path):
     if not Path(CHROME_BIN).exists():
         pytest.skip("Requires Google Chrome for Mac")
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
-    app = Source(title="Hours × cost", html='<input type="number"><button>Calculate</button><output></output>',
+    app = Source(title="Hours × cost", html='<input type="number"><button>Calculate</button><output></output><a download="result.csv">Export</a>',
         css="", javascript="""document.querySelector('button').onclick = () => {
           document.querySelector('output').textContent = Number(document.querySelector('input').value)*25;
-        }""")
+        }
+        document.querySelector('a').href = URL.createObjectURL(new Blob(['total\\n100'], {type:'text/csv'}));""")
     path = tmp_path / "index.html"
     path.write_text(_document(app))
     with sync_playwright() as pw:
@@ -72,4 +73,8 @@ def test_local_export_runs_offline_in_chrome(tmp_path):
         frame.locator("input").fill("4")
         frame.get_by_role("button").click(timeout=3000)
         assert frame.locator("output").text_content() == "100"
+        with page.expect_download(timeout=3000) as event:
+            frame.get_by_text("Export").click()
+        assert event.value.suggested_filename == "result.csv"
+        assert event.value.path().read_text() == "total\n100"
         browser.close()

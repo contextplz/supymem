@@ -57,7 +57,7 @@ Optional public deployment using your own Cloudflare Pages account
 1. Remove private data and test the app. Anyone with the link can see the source.
 2. Put only index.html at the top level of a new folder.
 3. Go to https://dash.cloudflare.com/ and open Workers & Pages.
-4. Choose Create application, Pages, then Direct Upload or Drag and drop.
+4. Select Create application, Get started, then Drag and drop your files.
 5. Choose a project name, upload the folder and review the file list.
 6. When ready to make it public, choose Deploy site. Open the pages.dev URL
    in a private browser window and repeat the same example.
@@ -75,7 +75,7 @@ def _document(source: Source) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
 <title>{html.escape(source.title)}</title><style>body{{margin:0}}iframe{{display:block;width:100%;height:100vh;border:0}}</style>
-<iframe sandbox="allow-scripts" title="App" srcdoc="{html.escape(content)}"></iframe></html>"""
+<iframe sandbox="allow-scripts allow-downloads" title="App" srcdoc="{html.escape(content)}"></iframe></html>"""
 
 
 def _apps(venture_id):
