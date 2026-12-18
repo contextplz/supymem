@@ -1000,7 +1000,7 @@ def _saved_recommendation(row: ChatMessage) -> tuple[str | None, str, list] | No
 def _standalone_work(row, metadata):
     from app.org.characters import parse_speaker
 
-    if row.kind in {"reminder", "experiment_blocked", "founder_review"}:
+    if row.kind in {"reminder", "experiment_blocked", "experiment_result", "founder_review"}:
         return True
     if any(isinstance(item, dict) and (item.get("href") or item.get("url")) for item in metadata):
         return True

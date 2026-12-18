@@ -1844,6 +1844,10 @@ def test_private_work_stays_last_until_founder_requests_next_step(env, monkeypat
                  "Your routine is saved: Founder review (task_1).\nNext run: Monday.\nYou can pause it in your private chat.", {}),
                 (None, "Your routine: Private founder review\n\n**Private draft**\n\nTest the checklist.\n\nReview your saved work in Now.",
                  {"actions": [{"label": "Review saved task", "href": f"/v/{vid}/tasks"}]}),
+                ("Run a demand scan.", "No first-person complaints qualified. The result is inconclusive.",
+                 {"kind": "experiment_result"}),
+                ("Pilot result: 1 of 10 matched.", "Hold the offer and check the mismatch.",
+                 {"kind": "founder_review"}),
                 ("Run the pricing scan.", "You tested this hypothesis in the last 14 days. Wait or change the inputs before repeating it.",
                  {"kind": "experiment_blocked", "actions": [
                      {"label": "Review your tests", "action": "experiment.list", "payload": {}},
@@ -1866,3 +1870,37 @@ def test_private_work_stays_last_until_founder_requests_next_step(env, monkeypat
             explicit = save("assistant", "Research your audience.")
             assert explicit["actions"][0]["action"] == "research.prepare"
             assert calls == [vid]
+
+
+def test_scan_follow_up_uses_this_chat_result_once(env, monkeypatch):
+    from app.chat import assistant, conversations, router
+    from app.chat.store import append_message
+    from app.db.models import Venture, Workspace
+    from app.state import db
+    from app.tenancy import bind
+
+    _, vid, clock = env
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with db()() as session:
+        workspace_id = session.get(Venture, vid).workspace_id
+        actor = session.get(Workspace, workspace_id).owner_id
+
+    prompts = []
+    async def answer(messages, *_args, **_kwargs):
+        prompts.append(str(messages))
+        return "No complaints qualified. Ask five controllers to review a sample. Stop if none confirm the issue."
+
+    monkeypatch.setattr(assistant, "_answer_body", answer)
+    with bind(workspace_id=workspace_id, venture_id=vid, actor=actor):
+        conversation = conversations.create(vid, idempotency_key="result-follow-up")
+        with conversations.bind_conversation(vid, conversation["id"]):
+            append_message(vid, role="assistant", kind="experiment_result", body_md="No complaints qualified across 17 public pages.")
+            clock["now"] += timedelta(seconds=1)
+            reply = asyncio.run(router.handle_message(vid,
+                "What does this result mean? Suggest one private test with a clear pass or stop rule. Use only the saved evidence.",
+                actor_subject=actor))
+            assert len(prompts) == 1, reply
+            assert "No complaints qualified across 17 public pages" in prompts[0]
+            assert "exactly one next step" in prompts[0]
+            assert "five controllers" in reply["body_md"]
+            assert not reply["actions"]

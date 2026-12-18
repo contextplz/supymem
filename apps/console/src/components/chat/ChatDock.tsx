@@ -859,6 +859,11 @@ export function ChatDock({
           const actionPlan = planChatActions([...(m.actions || []).filter(action => action.confirmation), ...otherActions].map(action => founderAction(action, m.id, action.confirmation ? confirmationState(messages, m.id, action.confirmation.action || action.action || "", action.confirmation) : undefined, local)), questionSubmit,
             isQuestionReply(m), local);
           const confirmations = actionPlan.confirmations;
+          const followUp = m.kind === "founder_review"
+            ? { label: "Add pilot result", text: "Pilot result: " }
+            : m.kind === "experiment_result" && !otherActions.length && !confirmations.length && !m.next_moves?.body_md
+              ? { label: "Plan the next test", text: "What does this result mean? Suggest one private test with a clear pass or stop rule. Use only the saved evidence." }
+              : null;
           const questionExtras = options.length > 0 && !settled ? <>
             {recommendedChoices(options).length > 0 && <button type="button" className={cx(styles.actionLink, styles.actionGhost)} data-usage-control="chat_use_recommended" disabled={blocked}
               onClick={() => void submitChoices(m, recommendedChoices(options), composer.draft, true)}>I'm not sure, use your pick</button>}
@@ -1103,15 +1108,15 @@ export function ChatDock({
                 )}
                 {!questionExtras && actionControls}
                 {local && ventureId && !hideComposer && !activeQuestion && role === "assistant" &&
-                  m.kind === "founder_review" && m.id.startsWith("msg_") && m.id !== streaming?.messageId && (
+                  followUp && m.id.startsWith("msg_") && m.id === allMessages.at(-1)?.id && !streaming && parsed.text.trim() && (
                   <div className={styles.actions}>
                     <button type="button" className={cx(styles.actionLink, styles.actionPrimary)}
                       disabled={blocked || !!composer.draft.trim()}
-                      title={composer.draft.trim() ? "Finish your draft first" : "Send a result for a new private review"}
+                      title={composer.draft.trim() ? "Finish your draft first" : "Edit the request before sending"}
                       onClick={() => {
-                        composer.setDraft("Pilot result: ");
+                        composer.setDraft(followUp.text);
                         inputRef.current?.focus();
-                      }}>Add pilot result</button>
+                      }}>{followUp.label}</button>
                   </div>
                 )}
                 {local && ventureId && role === "assistant" && m.id !== streaming?.messageId && !isQuestionReply(m) &&

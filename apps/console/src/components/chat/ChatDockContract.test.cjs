@@ -111,10 +111,28 @@ test('a saved private review can prefill a pilot result without sending or repla
   for (const change of [{role: 'user'}, {kind: 'text'}, {id: 'local-temp'}])
     assert.doesNotMatch(chat.render([{...review, ...change}]), /Add pilot result/);
   assert.doesNotMatch(chat.render([review], {messageId: review.id, text: 'Starting'}), /Add pilot result/);
+  assert.equal(count(chat.render([review, {...review, id: 'msg_new'}]), 'Add pilot result'), 1);
   assert.match(chat.render([review]), /Add pilot result/);
   assert.equal(action.disabled, false);
   action.onClick();
   assert.match(chat.render([review]), /Pilot result: /);
+  assert.equal(action.disabled, true);
+  assert.equal(chat.request, null);
+});
+
+test('only the latest experiment without an action offers an editable next test', () => {
+  let action;
+  const chat = setup(button => { if (button.children === 'Plan the next test') action = button; });
+  chat.reset('ven_scan');
+  const scan = {id: 'msg_scan', role: 'assistant', kind: 'experiment_result', body_md: 'No qualifying complaints.'};
+  for (const change of [{role: 'user'}, {kind: 'experiment_blocked'}, {id: 'temp'},
+      {actions: [{action: 'experiment.list', label: 'Review tests'}]}])
+    assert.doesNotMatch(chat.render([{...scan, ...change}]), /Plan the next test/);
+  assert.doesNotMatch(chat.render([scan, {...scan, id: 'msg_later', kind: 'text'}]), /Plan the next test/);
+  assert.doesNotMatch(chat.render([scan], {messageId: scan.id, text: 'Checking'}), /Plan the next test/);
+  assert.match(chat.render([scan]), /Plan the next test/);
+  action.onClick();
+  assert.match(chat.render([scan]), /What does this result mean.*one private test/);
   assert.equal(action.disabled, true);
   assert.equal(chat.request, null);
 });
