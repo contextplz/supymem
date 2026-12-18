@@ -147,3 +147,28 @@ test('model builds send one direct request and preserve the prompt on failure', 
     assert.equal(context.instruction.trim(), ok ? '' : 'Build a dispatch board');
   }
 });
+
+test('downloads carry the project title and report success only for a completed save', async () => {
+  const source = ts.createSourceFile('page.tsx', readFileSync(__dirname + '/page.tsx', 'utf8'), ts.ScriptTarget.Latest, true);
+  let save;
+  function visit(n) {
+    if (ts.isFunctionDeclaration(n) && n.name?.text === 'saveApp') save = n.getText(source);
+    ts.forEachChild(n, visit);
+  }
+  visit(source);
+  assert.ok(save);
+  for (const ok of [true, false]) {
+    const calls = [], exports = {};
+    let status = '', error = '';
+    const context = {exports, modelPath: '/api/ventures/v/model-apps', currentOwner: () => true,
+      verifiedSessionEpoch: () => 1, verifiedSessionSubject: () => 'owner', saving: {current: false},
+      setSavingId() {}, setSaveNote: value => status = value, setError: value => error = value,
+      downloadFile: async (...args) => {calls.push(args); return ok;}};
+    vm.runInNewContext(ts.transpileModule(save+';exports.save=saveApp;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText, context);
+    const app = {id:'doc_a',title:'Invoice / checker'};
+    await Promise.all([exports.save(app),exports.save(app)]);
+    assert.deepEqual(calls, [['/api/ventures/v/model-apps/doc_a.zip', 'Supymem-Invoice-checker.zip']]);
+    assert.equal(Boolean(status), ok);
+    assert.equal(Boolean(error), !ok);
+  }
+});

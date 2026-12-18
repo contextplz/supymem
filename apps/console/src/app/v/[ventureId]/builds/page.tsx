@@ -1,5 +1,6 @@
 "use client";
 
+import "./builds.css";
 import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { redirect, useParams, useSearchParams } from "next/navigation";
@@ -51,6 +52,25 @@ function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
   }, [ventureId]);
   function currentOwner(scope: { epoch: number; subject: string | null }) {
     return !!scope.subject && owner.current === ventureId && scope.subject === verifiedSessionSubject() && scope.epoch === verifiedSessionEpoch();
+  }
+  const saving = useRef(false);
+  const [savingId, setSavingId] = useState("");
+  const [saveNote, setSaveNote] = useState("");
+  async function saveApp(app: {id: string; title: string}) {
+    const scope = { epoch: verifiedSessionEpoch(), subject: verifiedSessionSubject() };
+    if (saving.current || !currentOwner(scope)) return;
+    saving.current = true;
+    setSavingId(app.id); setSaveNote(""); setError("");
+    const name = app.title.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 72).replace(/^-|-$/g, "") || "app";
+    try {
+      const ok = await downloadFile(`${modelPath}/${encodeURIComponent(app.id)}.zip`, `Supymem-${name}.zip`);
+      if (!currentOwner(scope)) return;
+      if (ok) setSaveNote("Exported " + app.title + ". On desktop, look in Supymem Exports in your home folder.");
+      else setError("Couldn’t save the ZIP. Check your available disk space and try again.");
+    } finally {
+      saving.current = false;
+      if (currentOwner(scope)) setSavingId("");
+    }
   }
   async function reconcileBuild(current: () => boolean) {
     const saved = attempt.current;
@@ -162,32 +182,38 @@ function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
     };
     void load(refresh > 0);
     const timer = window.setInterval(() => void load(), 2000);
-    const changed = () => {attempt.current = null; dispatch.current = false; setHeld(false); setRetryReady(false); setRecovered(""); setError(""); setBusy(false); setInstruction(""); setApps([]); setModelBusy(false); setOrders(null); setRefresh(value => value + 1);};
+    const changed = () => {attempt.current = null; dispatch.current = false; setHeld(false); setRetryReady(false); setRecovered(""); setError(""); setBusy(false); setInstruction(""); setApps([]); setModelBusy(false); setSavingId(""); setSaveNote(""); setOrders(null); setRefresh(value => value + 1);};
     window.addEventListener("supymem-session-changed", changed);
     return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener("supymem-session-changed", changed); };
   }, [ventureId, refresh]);
   return <AppShell title="Your builds" ventureId={ventureId} subtitle="Build privately and download your work">
-    <section style={{ background: "#fff", color: "#17202a", padding: 24, overflowWrap: "anywhere" }} aria-label="Your local builds">
-      <p>Use your model for a browser prototype, or a connected coding tool for a larger project. Nothing is deployed automatically.</p>
-      <Link href="/settings/local#coding-tools">Connect your coding tool</Link>{" "}
-      <Link href={`/v/${encodeURIComponent(ventureId)}`}>Open your venture chat</Link>{" "}
-      <button type="button" disabled={busy} onClick={() => setRefresh(value => value + 1)}>Refresh builds</button>
-      <label>Your app build request<textarea maxLength={12000} value={instruction} disabled={busy || held} onChange={event => setInstruction(event.target.value)} /></label>
-      <button type="button" disabled={busy || held || !instruction.trim()} onClick={() => void buildWithModel()}>
-        {modelBusy ? "Building with your model…" : "Build with my model"}
-      </button>{" "}
-      <button type="button" disabled={busy || (held && !retryReady) || !instruction.trim()} onClick={() => void requestBuild()}>{retryReady ? "Retry your build request" : "Build with your coding tool"}</button>
-      {modelBusy && <p role="status">Writing the app and preparing your source files…</p>}
-      <p>Your model uses your saved idea and request. Browser prototypes run without a server. Reloading clears their data.</p>
+    <section className="local-builds" aria-label="Your local builds">
+      <header><Link href={`/v/${encodeURIComponent(ventureId)}`}>← Venture chat</Link>
+        <button type="button" disabled={busy} onClick={() => { setError(""); setRefresh(value => value + 1); }}>Refresh builds</button>
+      </header>
       {apps.length > 0 && <section aria-label="Browser apps">
         <h2>Browser apps</h2>
-        <ul>{apps.map(app => <li key={app.id}>{app.title}{" "}
-          <button type="button" onClick={async () => {
-            if (!await downloadFile(`${modelPath}/${encodeURIComponent(app.id)}.zip`, "app.zip")) setError("Your download failed. Refresh builds and try again.");
-          }}>Download app and source</button>
+        <ul>{apps.map(app => <li key={app.id}>
+          <strong>{app.title}</strong>
+          <button type="button" disabled={!!savingId} onClick={() => void saveApp(app)}>
+            {savingId === app.id ? "Saving…" : "Download app and source"}
+          </button>
         </li>)}</ul>
-        <p>Unzip the download and review index.html before opening it. README.txt has the steps to publish on your own account.</p>
+        {saveNote && <p role="status">{saveNote}</p>}
+        <p>Unzip and review index.html before opening it. Reloading clears the app’s data. README.txt explains how to publish on your own account.</p>
       </section>}
+      <section>
+        <h2><label htmlFor="app-brief">Your app build request</label></h2>
+        <textarea id="app-brief" rows={4} maxLength={12000} placeholder="What should the first version do?" value={instruction} disabled={busy || held} onChange={event => setInstruction(event.target.value)} />
+        <div>
+          <button type="button" className="primary" disabled={busy || held || !instruction.trim()} onClick={() => void buildWithModel()}>
+            {modelBusy ? "Building with your model…" : "Build with my model"}
+          </button>
+          <button type="button" disabled={busy || (held && !retryReady) || !instruction.trim()} onClick={() => void requestBuild()}>{retryReady ? "Retry your build request" : "Build with your coding tool"}</button>
+        </div>
+        {modelBusy && <p role="status">Writing the app and preparing your source files…</p>}
+        <p>Your model uses your saved idea and request to make an offline browser prototype. For a larger project, <Link href="/settings/local#coding-tools">Connect your coding tool</Link>. Nothing is published automatically.</p>
+      </section>
       {held && !busy && <p role="status">{retryReady ? "No saved build was found for this request. You can retry the same request without starting a duplicate." : "Choose Refresh builds to check whether your request was saved."}</p>}
       {recovered && <p role="status">Your build was saved. <Link href={`/v/${encodeURIComponent(ventureId)}/device-work-orders/${recovered}`}>Open your build</Link></p>}
       <ErrorNotice error={error} source="builds.local_request" />
