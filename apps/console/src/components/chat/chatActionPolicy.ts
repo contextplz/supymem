@@ -45,8 +45,8 @@ function supersedesProposal(later: ChatMessage, messageId: string, session: stri
   if (controls?.length) return controls.includes(session);
   const receipt = later.confirmed_action;
   if (receipt) return receipt.action === "idea.proposal.approve" && receipt.state === "started" && receipt.message_id === messageId;
-  // Standalone website checks also produce experiment results.
-  if (later.kind === "experiment_result") return later.reply_to_message_id === messageId;
+  // Legacy first tests merge Q1 and its website result under one request, anchored to the founder's pick.
+  if (later.kind === "experiment_result") return later.reply_to_message_id === messageId || Boolean(later.actions?.some(repliesToQuestion));
   if (later.kind === "question") return !later.reply_to_message_id || later.reply_to_message_id === messageId;
   return later.kind === "idea_clarification_pending" || later.kind === "idea_clarification_ready" || later.kind === "startup_review";
 }

@@ -581,6 +581,26 @@ test('market plan requests do not close a pressure-test question', async () => {
   for (const answer of ['My plan is to talk to buyers', 'Show our current market plan to buyers']) assert.ok(!isMarketPlanRequest(answer));
 });
 
+test('restoring a first website result and Q1 closes the proposal but keeps Q1 through plan lookups', async () => {
+  const {liveActions} = await import('./chatActionPolicy.ts');
+  const {mergeChat} = await import('../../lib/chatMerge.ts');
+  const founder = {id: 'pick', role: 'user', kind: 'text'};
+  const proposal = {id: 'proposal', role: 'assistant', kind: 'idea_clarification_ready',
+    actions: ['approve', 'edit'].map(name => ({action: 'idea.proposal.' + name, payload: {session_id: 'intake', revision_id: 'first'}}))};
+  const question = {id: 'question', role: 'assistant', kind: 'idea_clarification_ready', client_request_id: 'approval',
+    actions: [{action: 'chat.reply', label: 'Skip the questions', payload: {question_id: 'q1'}}]};
+  const result = {id: 'result', role: 'assistant', kind: 'experiment_result', client_request_id: 'approval', reply_to_message_id: founder.id};
+  const lookup = [{id: 'plan', role: 'user', kind: 'market_plan_request'}, {id: 'details', role: 'assistant', kind: 'text'}];
+  for (const replies of [[question, result], [result, question]]) {
+    const saved = [founder, proposal, ...replies, ...lookup].map((m, i) => ({...m, created_at: '2026-12-19T01:00:0' + i + 'Z'}));
+    const restored = mergeChat([], saved, true);
+    for (const thread of [restored, mergeChat(restored, saved, true)]) {
+      const actions = thread.flatMap((m, i) => liveActions(m, thread, i, false, m.actions || []));
+      assert.deepEqual(actions, question.actions);
+    }
+  }
+});
+
 test('only the current controls for a proposal survive an edit or revision', async () => {
   const {liveActions} = await import('./chatActionPolicy.ts');
   const payload = {session_id: 'intake', revision_id: 'first'};
