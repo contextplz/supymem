@@ -74,3 +74,31 @@ test("errors preserve the instruction and never retry automatically", async () =
   assert.equal(find("Create document").disabled, false);
   assert.equal(calls.length, 1);
 });
+
+test("revise a copy uses the latest generated text, requires instructions and survives a failed revision", async () => {
+  const { find, calls, finish } = setup();
+  const submit = () => find("form").onSubmit({preventDefault() {}});
+  const first = { app: "TextEdit", content: "First note" };
+  const next = { ...first, content: "Revised note" };
+  find("Use on Mac").onClick();
+  submit();
+  await finish({ok: true, data: {message: "Created", draft: first}});
+  find("Revise a copy").onClick();
+  assert.equal(find("Create revised copy").disabled, true);
+  submit();
+  assert.equal(calls.length, 1);
+  find("textarea").onChange({target:{value:"Shorten"}});
+  submit();
+  assert.deepEqual(calls[1][2], {message_id: "msg_123", instruction: "Shorten", previous: first});
+  await finish({ok:false, data:{detail:"Try again"}});
+  assert.equal(find("textarea").value, "Shorten");
+  submit();
+  await finish({ok:true, data:{message:"Checked", draft: next}});
+  find("Revise a copy").onClick();
+  assert.equal(find("textarea").value, "");
+  find("Cancel").onClick();
+  find("Revise a copy").onClick();
+  find("textarea").onChange({target:{value:"Translate"}});
+  submit();
+  assert.deepEqual(calls[3][2].previous, next);
+});

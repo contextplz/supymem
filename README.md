@@ -43,7 +43,7 @@ The draft uses an offline copy of blank text fields and dropdowns. It can’t ac
 
 ## Use a reply on your Mac
 
-On a saved venture reply, choose **Use on Mac**. Describe the document you need or let Charlie choose an app. For example, ask for a follow-up tracker in Numbers or a one-page brief in Pages. Your model receives the selected reply and instructions. Supymem writes a new file in `Desktop drafts` inside its local data folder. It opens only that document in Numbers, Pages or TextEdit and checks what the app read back. macOS may ask for Automation permission. Without it, check the document yourself. No existing document is edited. This feature does not provide general desktop control.
+On a saved venture reply, choose **Use on Mac**. Describe the document you need or let Charlie choose an app. For example, ask for a follow-up tracker in Numbers or a one-page brief in Pages. Your model receives the selected reply and instructions. Supymem writes a new file in `Desktop drafts` inside its local data folder. It opens only that document in Numbers, Pages or TextEdit and checks what the app read back. macOS may ask for Automation permission. Without it, check the document yourself. Choose **Revise a copy** to ask for another version while the draft is open in chat. Charlie starts from the last generated draft and leaves your manual edits in the native app private. No existing document is edited. This feature does not provide general desktop control.
 
 ## Build an app
 
@@ -71,7 +71,7 @@ Use `./start --build` on Mac or `.\start.ps1 --build` on Windows. Look in `src-t
 
 ## Known issues
 
-Customer searches can return fewer matches than requested. In a live Mac trial, one of three requested bakeries matched. Check each candidate against its source. Requested scans still need live verification. If your request stalls, open **Settings > Capabilities** and check **Research**, plus **Find customers** for a search or **Run your experiments** for a scan. Follow the setup steps shown, then retry and verify that the work finishes. Partial leads or a scan plan alone are not completed results.
+Customer searches can return fewer matches than requested. In a live Mac trial, one of three requested bakeries matched. Check each candidate against its source. For a focused search, try “Run a competitor scan. Find existing tools for warehouse inventory planning.” Check each suggested product against its original page. If built-in search is limited, you can choose OpenAI with your existing OpenAI connection, Tavily or Exa under **Settings > Keys and connections > Your search and page reader**. Provider charges may apply. If your request stalls, open **Settings > Capabilities** and check **Research**, plus **Find customers** for a search or **Run your experiments** for a scan. Follow the setup steps shown, then retry and verify that the work finishes. Partial leads or a scan plan alone are not completed results.
 
 A failed landing page build cannot be published. Connect a supported tool in **Settings > Keys and connections > Coding tools**, then request a new page. A failed check leaves your previous saved page in place.
 

@@ -126,3 +126,83 @@ def test_chrome_checks_dropdown_and_long_form_without_submitting(draft, monkeypa
             finally:
                 await browser.close()
     asyncio.run(check())
+
+
+def test_application_limits_use_browser_character_counts_and_single_line_fields(draft):
+    facts = "Pilot 💡\nTeam"
+    fields = [{"index": 0, "type": "text", "max": 7},
+              {"index": 1, "type": "text", "max": 25},
+              {"index": 2, "type": "textarea", "max": 25},
+              {"index": 3, "type": "text", "max": 25, "minLength": 6}]
+    plan = draft.Plan(answers=[draft.Choice(index=i, value=value, evidence=facts)
+                               for i, value in enumerate(["Pilot 💡", facts, facts, "Pilot"])])
+    assert draft._accepted(plan, fields, facts) == {2: (facts, facts)}
+
+
+def test_private_copy_respects_accessible_names_limits_and_field_budget(draft, monkeypatch):
+    from pathlib import Path
+    from desktop_runtime.cu_browser.chrome import CHROME_BIN
+    if not Path(CHROME_BIN).exists():
+        pytest.skip("Google Chrome is required for the Mac integration check")
+    async_playwright = pytest.importorskip("playwright.async_api").async_playwright
+    from app.gtm import scrapy_leads
+
+    html = """<form>
+    <span id="q">Company</span><span id="sub">name</span>
+    <input aria-labelledby="q sub" minlength=5 maxlength=20>
+    <label>Sector<select><option disabled selected>Choose a sector</option>
+      <option value="s">SaaS</option><optgroup disabled><option>Retail</option></optgroup></select></label>
+    <label>Batch size<input type="number" min="2" max="30" step="2"></label>
+    <label>Closed field<input maxlength=0></label>
+    <label>Pitch<textarea maxlength="90"></textarea></label>
+    <label>Website<input type=url></label>
+    <label>Current customers<input type=number max=20></label>
+    <label>Prior funding<input type=number min=1></label>
+    <label>Billing region<select><option selected>Existing</option><option>Other</option></select></label>
+    <input aria-label="Password" type=password>
+    <button>Apply</button></form>"""
+    facts = "CloudDesk\nSaaS\n3\nWe automate reviews.\nNo sign-up.\ninvalid\n40\n0"
+    values = {"Company name": "CloudDesk", "Sector": "SaaS", "Batch size": "3", "Closed field": "X",
+              "Pitch": "We automate reviews.\nNo sign-up.", "Website": "invalid",
+              "Current customers": "40", "Prior funding": "0"}
+    monkeypatch.setattr(scrapy_leads, "_fetch", lambda url: html)
+
+    async def plan(workspace, venture, supplied, fields, image):
+        assert supplied == facts and image
+        assert [item["label"] for item in fields] == list(values)
+        assert fields[1]["options"] == ["SaaS"]
+        assert fields[3]["max"] == 0
+        assert fields[2]["step"] == "2"
+        return draft.Plan(answers=[draft.Choice(index=item["index"], value=values[item["label"]], evidence=facts)
+                                   for item in fields])
+
+    async def check():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(channel="chrome", headless=True, chromium_sandbox=True)
+            try:
+                page = await browser.new_page(offline=True, java_script_enabled=False)
+                body = draft.Request(facts=facts, url="https://example.org")
+                monkeypatch.setattr(draft, "_plan", plan)
+                run = draft.Run()
+                await draft._fill(page, run, body, "w", "v")
+                assert run.status.filled == ["Company name", "Sector", "Pitch"]
+                assert run.status.skipped == ["Batch size", "Closed field", "Website", "Current customers", "Prior funding"]
+                assert await page.locator("input,select,textarea").evaluate_all("els => els.map(el => el.value)") == [
+                    "CloudDesk", "SaaS", "", "", values["Pitch"], "", "", ""]
+                assert await page.locator("button").count() == 0
+                assert "Existing" not in await page.content()
+                assert "Password" not in await page.content()
+
+                async def many(workspace, venture, supplied, fields, image):
+                    assert len(fields) == 32 and fields[0]["label"] == "Pitch 1"
+                    return draft.Plan(answers=[])
+                html_many = "<label>Consent<input></label>" + "".join(
+                    f"<label>Pitch {i}<input></label>" for i in range(1, 35))
+                monkeypatch.setattr(scrapy_leads, "_fetch", lambda url: html_many)
+                monkeypatch.setattr(draft, "_plan", many)
+                run = draft.Run()
+                await draft._fill(page, run, body, "w", "v")
+                assert "2 more" in run.status.message and "paste" in run.status.message.lower()
+            finally:
+                await browser.close()
+    asyncio.run(check())
