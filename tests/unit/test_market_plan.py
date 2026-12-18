@@ -219,7 +219,7 @@ def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches
     assert "Stop if fewer" not in plan["evidence"][0]["text"]
 
 
-def test_private_chat_schedules_pauses_and_resumes_one_founder_review(local_owner_app):
+def test_private_chat_schedules_pauses_and_resumes_one_founder_review(local_owner_app):  # noqa: F811
     from uuid import uuid4
     from tests.company_os_harness import company_os_test_client, configure_local_test_model
     from app.core.local_secrets import update_settings
