@@ -1,3 +1,4 @@
+import { saveBlob } from "./saveBlob.ts";
 /** Company operations use the authenticated Supymem gateway and a verified workspace selection. */
 import { api, authenticatedFetch } from "@/lib/client";
 
@@ -809,15 +810,7 @@ export async function downloadAiGtmExport(
     throw new Error(`Export failed: ${detail}`);
   }
   const blob = await res.blob();
-  const ext = format === "xlsx" ? "xlsx" : format === "csv" ? "csv" : "json";
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `ai_gtm_leads.${ext}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  if (!await saveBlob(blob, `ai_gtm_leads.${format}`)) throw new Error("Couldn’t save your leads. Please try again.");
 }
 
 export type AiGtmLabScenario = {
