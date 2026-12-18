@@ -39,6 +39,10 @@ Choose **Fill a form** and review the prefilled company facts. Try the practice 
 
 The draft uses an offline copy of blank text fields and dropdowns. It can’t access your signed-in browser, run website scripts or submit. Check the answers before using them. Keep private details out of the facts box.
 
+## Use a reply on your Mac
+
+On a saved venture reply, choose **Use on Mac**. Describe the document you need or let Charlie choose an app. For example, ask for a follow-up tracker in Numbers or a one-page brief in Pages. Your model receives the selected reply and instructions. Supymem writes a new file in `Desktop drafts` inside its local data folder. It opens only that document in Numbers, Pages or TextEdit and checks what the app read back. macOS may ask for Automation permission. Without it, check the document yourself. No existing document is edited. This feature does not provide general desktop control.
+
 ## Build an app
 
 Open **Builds**, describe one task and choose **Build with my model**. Your configured model receives the request and saved idea. It can make a small, self-contained browser app such as a quote calculator. Download the ZIP, review the source and open `index.html`. The included guide explains how to deploy on your own Cloudflare Pages account. No separate coding subscription is required. Reloading clears in-memory data. This option does not create a backend or shared accounts.

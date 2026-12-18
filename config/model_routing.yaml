@@ -117,6 +117,7 @@ routes:
   device.ai_step.verify: pro
   device.ai_step.step: pro
   device.vision: pro
+  desktop.document: pro
   device.browser_ai.plan: pro
   device.browser_ai.actor: pro
   device.browser_ai.verify: pro

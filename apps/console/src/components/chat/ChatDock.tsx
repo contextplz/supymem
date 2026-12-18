@@ -47,6 +47,7 @@ import {
 } from "@/lib/chatComposer";
 import { MentionField } from "./MentionField";
 import { MacTasksEntry } from "./MacTasksEntry";
+import { MacDocumentAction } from "./MacDocumentAction";
 import { DictateButton } from "./DictateButton";
 import { IntakeAttachments, useIntakeAttachments } from "./IntakeAttachments";
 import { composeIdeaAnswer, leavesIdeaQuestion, questionSelectionMode, savedIdeaChoiceAnswer, toggleIdeaChoice } from "@/lib/ideaAnswer";
@@ -1101,6 +1102,8 @@ export function ChatDock({
                   </div>
                 )}
                 {!questionExtras && actionControls}
+                {local && ventureId && role === "assistant" && m.id !== streaming?.messageId && !isQuestionReply(m) &&
+                  <MacDocumentAction key={scope.current} ventureId={ventureId} messageId={m.id} text={parsed.text} disabled={!!disabled} />}
               </div>
           );
           return (
