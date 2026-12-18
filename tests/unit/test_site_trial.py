@@ -75,6 +75,14 @@ def test_real_chat_routes_private_test_once_without_recruitment(local_owner_app,
             assert response.status_code == 200, response.text
             assert "Incomplete" in response.json()["body_md"]
         assert read.await_count == 1
+        detail, = client.get(f"/ventures/{venture['id']}/experiments").json()["items"]
+        assert "difficult PDF menus" in detail["hypothesis"]
+        assert "fictional" not in detail["hypothesis"] and "contact" not in detail["hypothesis"]
+        assert detail["outcome"] == "inconclusive"
+        assert detail["sources"] == [{"href": "https://cafe.example/menu", "label": "cafe.example"}]
+        plan = client.get(f"/ventures/{venture['id']}/idea-page").json()["market_plan"]
+        assert detail["id"] in plan["evidence"][0]["href"]
+        assert "no verified sample" in plan["why"].lower()
 
 
 def test_stored_trial_drives_the_plan_and_can_be_requested_without_pasting(local_owner_app):  # noqa: F811

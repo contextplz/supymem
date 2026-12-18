@@ -235,3 +235,16 @@ def test_private_chat_schedules_pauses_and_resumes_one_founder_review(local_owne
         assert "routine is paused" in send("Pause my daily founder review.")
         assert "Next run" in send("Resume my founder review.")
         assert send("List my routines").count("Private founder review") == 1
+
+
+def test_observations_without_a_stop_rule_cannot_validate_a_business():
+    from app.ventures.market_plan import decide
+
+    row = result("Published prices", 0)
+    ctx = json.loads(row.context)
+    ctx["spec"] = dict(runner="scan", metric="signal_matches", min_sample=6)
+    ctx["result"] = dict(outcome="inconclusive", measured={"events": 6, "signal_matches": 5})
+    row.context, row.outcome = json.dumps(ctx), "inconclusive"
+    plan = decide("v", [row])
+    assert plan["state"] == "explore" and "5 of 6" in plan["why"]
+    assert "stop rule" in plan["next"]

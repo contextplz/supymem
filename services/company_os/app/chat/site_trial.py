@@ -69,7 +69,7 @@ async def run(venture_id, text, *, allow_build=True):
     count = int(sample[1]) if sample and len(sample[1]) <= 2 else 0
     stop = _STOP.search(text)
     minimum = int(stop[1]) if stop and len(stop[1]) <= 2 else 0
-    if not 0 < count <= 20 or minimum > count:
+    if not 0 < count <= 20 or (stop and not 0 < minimum <= count):
         return {"body_md": "Choose a sample of 1 to 20 public sites and a threshold within that sample."}
     if is_paused(venture_id):
         return paused_reply(venture_id)
@@ -77,7 +77,7 @@ async def run(venture_id, text, *, allow_build=True):
     if re.search(r"\b(?:do not|don['’]t|never|without)\b[^.!?\n]*\b(?:search|browse|check|visit|read)\b", text, re.I):
         return {"body_md": "I kept the test offline. I need permission to read public sites to check this sample."}
     phrase = re.search(r'for the phrase [“"]([^”"]*)[”"]', query, re.I)
-    if phrase and (not phrase[1].strip() or looks_like_secret(phrase[1])):
+    if looks_like_secret(query) or (phrase and not phrase[1].strip()):
         return {"body_md": "Choose a public phrase to check. No websites were read."}
     pages = await read_sites(query, count)
     if not pages:
@@ -179,7 +179,7 @@ async def run(venture_id, text, *, allow_build=True):
     lines.append("Customer interest and payment remain unknown.")
     lines.append("\n".join(f"- {citation['label']} · {status}" for citation, status in zip(citations, statuses, strict=True)))
     return {"body_md": "\n\n".join(lines), "actions": actions,
-            "measured": {"events": assessed, "phrase_matches": n} if phrase else {},
+            "measured": {"events": assessed, "phrase_matches": n} if phrase else {"events": assessed, "signal_matches": n},
             "citations": citations}
 
 
@@ -188,12 +188,10 @@ async def delegated(venture_id: str, revision_id: str) -> dict | None:
 
 
 async def requested_run(venture_id: str, text: str, trial: str) -> dict:
-    if text == trial:
-        return await run(venture_id, trial)
     from app.intake.smart import is_website_test
 
-    if not is_website_test(trial):
-        return await run(venture_id, trial, allow_build=False)
+    if text == trial or not is_website_test(trial):
+        return await _custom(venture_id, trial, allow_build=text == trial)
     reply = await _selected(venture_id, manual=trial)
     if not reply:
         return {"body_md": "The saved test changed or is no longer available. Ask for the current plan."}
@@ -222,6 +220,54 @@ def _conclude(session, saved, reply):
     saved.ended_at, saved.outcome = utcnow(), "inconclusive"
     advance(session, saved, "concluded", actor="system", reason="public_site_check")
     session.commit()
+
+
+def _record(venture, direction, key, test, metric, started):
+    from app.db.supymem_models import Experiment
+    from app.experiments import ledger
+
+    spec = dict(id=key, venture_id=venture.id, direction=direction, runner="scan", metric=metric,
+                min_sample=int(_SAMPLE.search(test)[1]), hypothesis=test)
+    if stop := _STOP.search(test):
+        target = int(stop[1])
+        spec.update(success_threshold={"op": ">=", "value": target}, failure_threshold={"op": "<", "value": target})
+    context = dict(runner="system", spec=spec, direction=direction, claimed=True, source="Public website sample")
+    return Experiment(id=key, workspace_id=venture.workspace_id, venture_id=venture.id, kind=ledger.KIND,
+                      hypothesis=test, state="running", started_at=started, context=json.dumps(context))
+
+
+async def _custom(venture_id, text, *, allow_build):
+    """Attach the observed public sample to the idea that was active when the request began."""
+    from app.db.models import Venture
+    from app.experiments import ledger
+    from app.state import db
+    from app.ventures.current_idea import current_revision
+    from core.clock import utcnow
+    from core.ids import new_id
+
+    with db()() as session:
+        revision = current_revision(session.get(Venture, venture_id), session)
+        direction = revision.id if revision else ""
+    started = utcnow()
+    reply = await run(venture_id, text, allow_build=allow_build)
+    if not reply.get("measured"):
+        return reply
+    # Exclude the chat preamble, any build instructions and subsequent private notes.
+    sample = _SAMPLE.search(text)
+    test = f"Check {sample[1]} {_BUILD.split(sample[2])[0].strip()}."
+    if stop := _STOP.search(text):
+        test += f" Stop if fewer than {stop[1]} sites qualify."
+    metric = "phrase_matches" if "phrase_matches" in reply["measured"] else "signal_matches"
+    with db()() as session:
+        venture = session.get(Venture, venture_id)
+        if venture and not venture.archived_at:
+            row = _record(venture, direction, new_id("exp"), test, metric, started)
+            session.add(row)
+            session.flush()
+            _conclude(session, row, reply)
+            ledger._invalidate(venture_id)
+            reply["kind"] = "experiment_result"
+    return reply
 
 
 async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "") -> dict | None:
@@ -290,13 +336,7 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
         for capability in ("research", "run_for_me_experiments"):
             if blocked := local_capability_reply(capability):
                 return blocked
-        count, target = int(_SAMPLE.search(test)[1]), int(_STOP.search(test)[1])
-        spec = dict(id=key, venture_id=venture_id, direction=revision_id, runner="scan", metric="phrase_matches",
-                    min_sample=count, success_threshold={"op": ">=", "value": target},
-                    failure_threshold={"op": "<", "value": target}, hypothesis=test)
-        context = dict(runner="system", spec=spec, direction=revision_id, claimed=True, source="Public website sample")
-        session.add(Experiment(id=key, workspace_id=venture.workspace_id, venture_id=venture_id, kind=ledger.KIND,
-            hypothesis=test, state="running", started_at=utcnow(), context=json.dumps(context)))
+        session.add(_record(venture, revision_id, key, test, "phrase_matches", utcnow()))
         try:
             session.commit()
         except IntegrityError:

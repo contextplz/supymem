@@ -117,17 +117,23 @@ def _website_result(saved, measured):
     rule = saved["spec"]
     goal = rule.get("min_sample")
     target = (rule.get("success_threshold") or {}).get("value")
-    total, matches = saved["collected"], measured.get("phrase_matches")
-    if (not ledger._number(matches, integer=True) or not ledger._number(target, integer=True)
-            or not goal or not 0 < target <= goal or not total or not matches <= total <= goal):
+    literal = rule.get("metric") == "phrase_matches"
+    total, matches = saved["collected"], measured.get(rule["metric"])
+    if (not ledger._number(matches, integer=True) or not goal or not total or not matches <= total <= goal
+            or target is not None and (not ledger._number(target, integer=True) or not 0 < target <= goal)):
         return ("The website check is incomplete.", "There is no verified sample.",
                 "Check the search results and the access settings before retrying.")
-    detail = f"{matches:g} of {total:g} assessed sites contained the phrase. The target was {target:g} of {goal:g}."
+    signal = "contained the phrase" if literal else "met the stated criterion"
+    detail = f"{matches:g} of {total:g} assessed sites {signal}."
+    if target is None:
+        return ("Review the observations before choosing a target.", detail,
+                "Set a stop rule before a fresh sample. Keep this one exploratory.")
+    detail += f" The target was {target:g} of {goal:g}."
     if total < goal:
         return ("The sample is incomplete.", detail,
                 f"Check {goal - total:g} more distinct businesses before deciding.")
     if matches < target:
-        return ("Stop using this phrase to find buyers.", detail,
+        return ("Stop using this phrase to find buyers." if literal else "Stop this test before building.", detail,
                 "Test a different observable sign of the problem before building.")
     return ("Check whether the workflow costs customers time or money.", detail,
             "Prepare a short interview about the last time the problem occurred and what it cost.")
@@ -152,7 +158,7 @@ def decide(venture_id, rows, direction="", *, copied_check=None):
         if not saved or not saved["hypothesis"] or looks_like_secret(saved["hypothesis"]):
             continue
         title = " ".join(founder_copy(saved["hypothesis"]).split())
-        if spec.get("metric") == "phrase_matches":
+        if spec.get("metric") in ("phrase_matches", "signal_matches"):
             # The measured result already states the target. Keep the actual signal intact.
             title = title.partition(". Stop if ")[0]
         elif len(title) > 160:
@@ -166,7 +172,7 @@ def decide(venture_id, rows, direction="", *, copied_check=None):
             label = "Public research"
             measured = result.get("measured")
             if isinstance(measured, dict):
-                if saved["spec"].get("metric") == "phrase_matches" and sample is None:
+                if saved["spec"].get("metric") in ("phrase_matches", "signal_matches") and sample is None:
                     sample = _website_result(saved, measured)
                     label += " · " + sample[1]
                 complaints, retrieved = measured.get("qualifying_complaints"), measured.get("retrieved_sources")
