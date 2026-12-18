@@ -101,3 +101,20 @@ test("an unchanged poll returns the same list and bubble objects", () => {
   assert.notEqual(changed, shown);
   assert.equal(changed[0], shown[0]);
 });
+
+test("one approval keeps both the website check and review question in either arrival order", () => {
+  const result = {id: "result", role: "assistant" as const, kind: "experiment_result", client_request_id: "approve",
+    body_md: "0 matching sites · 1 of 6 assessed", citations: [{label: "Print shop", href: "https://print.example"}]};
+  const question = {id: "question", role: "assistant" as const, kind: "idea_clarification_ready", client_request_id: "approve",
+    body_md: "What evidence do you have?", actions: [{label: "None", action: "chat.reply", payload: {question_id: "q"}}]};
+  for (const [first, second] of [[result, question], [question, result]]) {
+    const merged = mergeChat([first], [second]);
+    for (const thread of [merged, mergeChat(merged, [first, second], true)]) {
+      assert.equal(thread.length, 1);
+      assert.match(thread[0].body_md || "", /1 of 6 assessed/);
+      assert.match(thread[0].body_md || "", /What evidence/);
+      assert.deepEqual(thread[0].actions, question.actions);
+      assert.deepEqual(thread[0].citations, result.citations);
+    }
+  }
+});

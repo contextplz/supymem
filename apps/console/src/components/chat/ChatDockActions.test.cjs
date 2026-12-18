@@ -570,3 +570,13 @@ test('a reply retry with a question ID stays a button, not an answer choice', as
   }
   assert.match(source, /function questionOptionsFor\(message: ChatMessage\) \{\s*if \(message.kind === "error"/);
 });
+
+test('market plan requests do not close a pressure-test question', async () => {
+  const {liveActions, isMarketPlanRequest} = await import('./chatActionPolicy.ts');
+  const actions = [{action: 'chat.reply', label: 'No evidence', payload: {question_id: 'q'}}];
+  const question = {role: 'assistant', actions};
+  const plan = {role: 'user', kind: 'market_plan_request', body_md: 'Show our current market plan'};
+  assert.deepEqual(liveActions(question, [question, plan], 0, false, actions), actions);
+  for (const query of [plan.body_md, 'What’s our plan?', 'Why did we pivot?']) assert.ok(isMarketPlanRequest(query));
+  for (const answer of ['My plan is to talk to buyers', 'Show our current market plan to buyers']) assert.ok(!isMarketPlanRequest(answer));
+});

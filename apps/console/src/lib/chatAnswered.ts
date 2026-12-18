@@ -18,14 +18,14 @@ export function confirmationStarted(messages: import("./api-types").ChatMessage[
   return confirmationState(messages, messageId, action, card) === "started";
 }
 
-type Msg = { role?: string; body_md?: string; text?: string };
+type Msg = { role?: string; kind?: string; body_md?: string; text?: string };
 const isFounder = (m: Msg) => m.role === "founder" || m.role === "user";
 
 /** null while open; otherwise the chip the founder picked (chosen) or their own words (typed). */
 export function answeredState(messages: Msg[], index: number, optionTexts: string[]): AnsweredState {
   for (let i = index + 1; i < messages.length; i++) {
     const m = messages[i];
-    if (!isFounder(m)) continue;
+    if (!isFounder(m) || m.kind === "market_plan_request") continue;
     const said = (m.body_md ?? m.text ?? "").trim();
     const chosen = optionTexts.find((o) => o.trim() === said) ?? null;
     return { chosen, typed: chosen ? null : said };

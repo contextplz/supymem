@@ -7,7 +7,7 @@ import { pageResultKind } from "./PageResultLink";
 import { BuildPageCard } from "@/components/site/BuildPageCard";
 import { LandingPreviewFrame } from "@/components/cockpit/LandingPreviewFrame";
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { FounderUIContext } from "@/lib/founderUI";
 import { ChatMessageRow, ChatMessageText, ChatPanel, ChatWorking, useChatSelection } from "./ChatPanel";
 import { readReloadScroll } from "@/components/desktop/ConsoleBuildUpdate";
@@ -77,7 +77,7 @@ import { ChatActionPendingError } from "@/lib/chatConfirmError";
 import { jobFinished, type ResearchProgress as Progress } from "@/lib/durableJobs";
 import { ResearchProgress } from "@/components/primitives/ResearchProgress";
 import { AgentsTray, browseProgressFor, collapseAgentStatuses, useAgentJobs } from "./AgentsTray";
-import { chatActionIdentity, founderAction, isQuestionReply, latestPageMessage, liveActions, planChatActions } from "./chatActionPolicy";
+import { chatActionIdentity, founderAction, isMarketPlanRequest, isQuestionReply, latestPageMessage, liveActions, planChatActions } from "./chatActionPolicy";
 
 type SearchProgress = Progress & { job_id: string };
 
@@ -132,7 +132,7 @@ function actionKey(message: ChatMessage | undefined, action: NonNullable<ChatMes
 }
 
 export function ChatDock({
-  messages,
+  messages: rawMessages,
   streaming,
   onSend,
   onVoiceSend,
@@ -205,6 +205,11 @@ export function ChatDock({
   visible?: boolean;
 }) {
   const local = useLocalMode();
+  // Local optimistic sends and older saved lookups lack the server marker.
+  const messages = useMemo(() => local ? rawMessages.map(message =>
+    (message.role === "user" || message.role === "founder") && (!message.kind || message.kind === "text")
+    && isMarketPlanRequest(message.body_md ?? message.text ?? "")
+      ? {...message, kind: "market_plan_request"} : message) : rawMessages, [local, rawMessages]);
   const featureVisible = useFeatureVisibility();
   const visibleAction = (action: NonNullable<ChatMessage["actions"]>[number]) =>
     featureVisible("actions", action.confirmation?.action || action.action || action.name || "")
@@ -609,7 +614,7 @@ export function ChatDock({
   const answerFor = (_message: ChatMessage, selected: string[], text: string, assumed = true) =>
     composeIdeaAnswer(selected, text, assumed || selected.length > 0);
   const lastQuestionIndex = messages.findLastIndex((message) => questionOptionsFor(message).length > 0);
-  const activeQuestion = lastQuestionIndex >= 0 && !messages.slice(lastQuestionIndex + 1).some((message) => ["founder", "user"].includes(message.role))
+  const activeQuestion = lastQuestionIndex >= 0 && !answeredState(messages, lastQuestionIndex, [])
     ? messages[lastQuestionIndex] : null;
   useEffect(() => {
     if (!visible || !historyReady || !takePrivatePrompt) return;
@@ -668,7 +673,7 @@ export function ChatDock({
       return true;
     }
     // A typed command ("skip these, find me people") is a new instruction, sent as normal chat.
-    if (activeQuestion && !leavesIdeaQuestion(body ?? composer.draft)) return submitChoices(activeQuestion, selectedFor(activeQuestion), body ?? composer.draft);
+    if (activeQuestion && !(local && isMarketPlanRequest(body ?? composer.draft)) && !leavesIdeaQuestion(body ?? composer.draft)) return submitChoices(activeQuestion, selectedFor(activeQuestion), body ?? composer.draft);
     const planned = planSend(composer.pending, waiting.current, body ?? composer.draft);
     if (!planned.sendNow) {
       if (planned.queue.length !== waiting.current.length) {

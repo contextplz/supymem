@@ -2,6 +2,11 @@ import type { ChatMessage } from "../../lib/api-types";
 
 type ChatAction = NonNullable<ChatMessage["actions"]>[number] & { navigation?: boolean };
 
+// Match app.ventures.market_plan._QUESTION before a typed lookup can submit selected answers.
+export function isMarketPlanRequest(text: string): boolean {
+  return /^(?:(?:show|explain|tell me) (?:me )?(?:the |our |my )?(?:current )?(?:(?:market )?plan|idea history|pivot history)|what(?:['’]s| is) (?:the |our |my )?(?:current )?(?:market )?plan|why (?:this (?:market )?plan|(?:did we|did you) (?:pivot|change course))|what (?:changed|influenced (?:this|the|our) plan|are we doing next))(?:[?,. ]+and why)?[!?. ]*$/i.test(text.trim());
+}
+
 export function isQuestionReply(message: ChatMessage) {
   return Boolean(message.citations?.some(item => item?.question === true)
     || message.kind === "question" || message.kind === "idea_clarification_ready"
@@ -36,7 +41,7 @@ export function liveActions<T extends ChatAction>(message: ChatMessage, thread: 
     actions = actions.filter(action => !pagePreview(action));
   }
   if (!isQuestionReply(message)) return actions;
-  const closed = answeredHere || thread.slice(index + 1).some(later => later.role === "founder" || later.role === "user"
+  const closed = answeredHere || thread.slice(index + 1).some(later => (later.role === "founder" || later.role === "user") && later.kind !== "market_plan_request"
     || later.actions?.some(repliesToQuestion));
   return closed ? actions.filter(action => (action.action || action.name) !== "chat.reply") : actions;
 }

@@ -1937,7 +1937,7 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
     if is_local():
         from app.ventures import market_plan
         if plan := market_plan.answer(venture_id, text):
-            append_message(venture_id, role="user", body_md=text)
+            append_message(venture_id, role="user", body_md=text, kind="market_plan_request")
             return append_message(venture_id, role="assistant", body_md=plan,
                 actions=[{"label": "Idea history", "href": f"/v/{venture_id}/idea/current"}])
 

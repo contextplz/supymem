@@ -255,9 +255,18 @@ def test_requested_review_shows_saved_summary_before_open_question(confirmation_
             options=json.dumps(options), revision_id=revision_id, created_at=utcnow())
         session.add(question)
         session.commit()
-        session_id = idea.id
+        session_id, question_id = idea.id, question.id
         before = (session.query(Job).count(), session.query(CreditLedgerEntry).count())
     summary = service.get_session(session_id)["idea_summary"]
+    from app.core.local_mode import is_local
+    if is_local() and phase == "gstack":
+        import asyncio
+        from app.chat import router, store
+
+        status = asyncio.run(router.handle_message(data["vid"], "Show our current market plan",
+            actor_subject=data["actor"], question_id=question_id))
+        assert "Current idea" in status["body_md"]
+        assert store.list_messages(data["vid"])[-2]["kind"] == "market_plan_request"
     reply = idea_proposal.review(data["vid"])
     assert reply["body_md"].startswith(summary + "\n\n")
     assert "What have you observed?" in reply["body_md"]
@@ -802,7 +811,8 @@ def test_delegated_site_check_only_on_first_approval_or_confirmation(confirmatio
 
     reply = confirm({"typed": True} if case == "typed" else card)
     if case == "proposal":
-        assert reply["kind"] == "idea_clarification_pending" and "starting the review" in reply["body_md"]
+        assert reply["kind"] == "experiment_result"
+        assert reply["body_md"].startswith("Two sites matched.")
     else:
         assert "Your idea is saved." in reply["body_md"]
     if case == "incomplete":

@@ -1319,7 +1319,9 @@ async def _first_site_test(venture_id: str, payload: dict, reply: dict) -> dict:
     if not trial:
         return reply
     if reply["kind"] == "idea_clarification_pending":
-        body = reply["body_md"] + "\n\n" + trial["body_md"]
+        # Progress notices are replaced by the review question. The completed check must survive it.
+        reply = {**reply, "kind": "experiment_result"}
+        body = trial["body_md"]
     else:
         body = "Your idea is saved.\n\n" + trial["body_md"]
         if reply["kind"] == "startup_review":
