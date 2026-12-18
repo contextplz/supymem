@@ -342,7 +342,7 @@ def _onboarding_question(intake: dict, text: str = "") -> str | None:
 def _onboarding_progress(intake: dict, text: str = "", original_source: str = "", *, accepted_answers: dict | None = None) -> dict:
     text = re.sub(r"\nOffer:", "\nClarification:", text, flags=re.IGNORECASE)
     from app.intake.smart import (DISCOVERY_EXAMPLES, DISCOVERY_PAUSED, DISCOVERY_QUESTION, Extracted, _URL, _describes_direction, _describes_offer, _discovery_progress, _exploring, _founder_data, _idea_candidate,
-                                  _prefill, audience_phrase, discovery_idea_text, has_idea_content, no_idea_intent)
+                                  _prefill, audience_phrase, delegated_idea, discovery_idea_text, has_idea_content, no_idea_intent)
     from app.gstack.office_hours import is_skip
     from app.idea.agent import ASSUMED, broad_audience, core_answer_status, core_followup, is_unsure_answer
     from core.copy import no_dashes
@@ -363,6 +363,9 @@ def _onboarding_progress(intake: dict, text: str = "", original_source: str = ""
         if choice.startswith(ASSUMED):
             return {"completed": ["offer", "customer"], "assumptions": [choice]}
     decision = intake.get("next_step")
+    if not decision and is_local() and not original_source and intake.get("path") == "clarify" and delegated_idea(text):
+        return {"completed": [], "assumptions": [], "skipped": ["context"], "choices": [],
+                "question": "I couldn’t get a usable recommendation. Check your model in Settings or type an offer to explore."}
     if (intake.get("path") == "clarify" and _URL.search(text)
             and not known.get("offer") and not decision
             and not re.search(r"\n(?:Audience|Clarification):\s*", text, re.I)):

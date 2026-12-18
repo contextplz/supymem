@@ -1683,3 +1683,71 @@ def test_delegated_discovery_shows_one_testable_hypothesis(client, monkeypatch, 
     assert calls == [opening]
     assert picked["status"] == "proposal"
     assert not picked["proposal"].get("onboarding_question")
+
+
+@pytest.mark.parametrize("followup", [
+    "",
+    "\nContext: Skip this question\nContext: Assumed: Suggest startup ideas",
+    "\nContext: Skip this question\nContext: Assumed: Suggest startup ideas"
+    "\nContext: Skip this question\nContext: Skip this question\nContext: Assumed: Suggest startup ideas"
+    "\nClarification: Suggest one startup idea based on what I shared. Pick the B2B service, customer and price yourself.",
+])
+def test_delegated_service_uses_one_local_provider_response_and_reaches_naming(tmp_path, monkeypatch, followup):
+    from types import SimpleNamespace
+    from tests.company_os_harness import configure_local_test_model
+
+    text = ("I don’t have an idea yet. Pick one practical B2B service I can sell as a solo founder "
+            "with 5 hours a week and no existing audience. Choose the customer and price yourself, "
+            "then test whether it is worth pursuing. Do the private work while I’m away. "
+            "Do not contact anyone, publish anything or sign me up for anything." + followup)
+    option = {"title": "Renewal audit", "offer": "$150 subscription renewal audit", "customer": "small design agencies",
+              "problem": "Agencies keep paying for unused software.",
+              "first_test": "Review public agency discussions and stop if fewer than two describe duplicate charges."}
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
+        from app.credits import metered
+        configure_local_test_model()
+        calls = []
+
+        async def transmit(messages, *, purpose, **kwargs):
+            calls.append((purpose, messages))
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(option)))],
+                usage={"prompt_tokens": 120, "completion_tokens": 60, "total_tokens": 180})
+
+        monkeypatch.setattr(metered, "_transmit", transmit)
+        result = preview(client, text)
+        selected = "$150 subscription renewal audit for small design agencies"
+        assert result["onboarding_choices"] == [selected]
+        assert option["first_test"] in result["onboarding_question"]
+        assert "Do not contact anyone" in calls[0][1][-1]["content"]
+        assert "IntakeResult" not in calls[0][1][0]["content"]
+        selection = text + "\nContext: Assumed: " + selected
+        picked = client.post("/entry/chat/preview", json={"text": selection, "previous_proposal_id": result["id"]}).json()
+        assert picked["status"] == "proposal" and not picked["proposal"].get("onboarding_question")
+        assert [purpose for purpose, messages in calls] == ["intake.classify"]
+        created = client.post("/entry/chat/confirm", json={"proposal_id": picked["proposal"]["id"], "name": "Renewal Trial"})
+        assert created.status_code == 200, created.text
+        from app.db.models import Venture
+        from app.state import db
+        with db()() as session:
+            venture = session.get(Venture, created.json()["venture_id"])
+            assert venture.name == "Renewal Trial" and venture.raw_idea == selection
+
+
+def test_local_discovery_failure_explains_the_blocker_instead_of_reopening_the_quiz(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.intake import application, smart
+
+    async def invalid(*args, **kwargs):
+        data = {"title": "Renewals", "customer": "small studios", "offer": "$80 audit",
+                "problem": "Duplicate subscriptions", "first_test": "I contacted ten studios. I sent them the offer."}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(data)))])
+
+    monkeypatch.setattr(application, "local_intake_completion", invalid)
+    result = preview(client, "I have no idea. Pick one service for me.")
+    assert not result["onboarding_choices"]
+    assert "recommendation" in result["onboarding_question"] and not result.get("onboarding_field")
+    assert not smart.delegated_idea("I run a scheduling platform. Pick a product name for it.")
+    assert not smart.delegated_idea("I use a calendar for plumbers. Suggest a service provider.")
+    assert not smart.delegated_idea("I have no idea. Don't suggest a service.")
+    assert not smart.delegated_idea("I have no idea.\nContext: Assumed: A software audit for design agencies")
