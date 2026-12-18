@@ -69,7 +69,7 @@ function Sources({ items, ventureId }: { items?: Evidence[]; ventureId: string }
   if (!items?.length) return null;
   const prefix = `/v/${encodeURIComponent(ventureId)}/experiments?experiment_id=`;
   return <ul className={styles.sources}>{items.map(({ text, href }, index) => (
-    <li key={index}>{href?.startsWith(prefix) && /^[\w-]+$/.test(href.slice(prefix.length))
+    <li key={index}>{href?.startsWith(prefix) && /^(?:[\w.-]|%[a-f0-9]{2})+$/i.test(href.slice(prefix.length))
       ? <ChatAnchor href={href}>{text}</ChatAnchor> : text}</li>
   ))}</ul>;
 }
@@ -130,22 +130,23 @@ export default function CurrentIdeaPage() {
         await ensureSession();
         if (!live) return;
         const path = `/api/ventures/${encodeURIComponent(ventureId)}`;
-        const [ven, r, revision] = await Promise.all([
+        const [ven, r] = await Promise.all([
           api(path).catch(() => null),
           api(`${path}/idea-page`).catch(() => null),
-          readConfirmedIdea(path, ventureId).catch(() => undefined),
         ]);
         if (!live) return;
         const v = ven?.ok ? ven.data as { name?: string; raw_idea?: string } : null;
         const d = r?.ok ? r.data as IdeaReport : null;
         if (d?.venture_id && d.venture_id !== ventureId) throw new Error();
-        const current = d?.history?.find(item => item.current);
-        if (!revision && (!d || (!d.history && !d.page && !d.market_plan && revision === undefined))) {
+        // Older APIs lack history and need a separate lookup for the confirmed revision.
+        const revision = d && !d.history && !d.market_plan ? await readConfirmedIdea(path, ventureId).catch(() => undefined) : null;
+        if (!live) return;
+        if (!d || (!d.page && revision === undefined)) {
           setError(r && !r.ok ? apiFailure(r, "loading your idea") : "Couldn’t load your idea. Try again.");
           return;
         }
-        let page = d?.page || null;
-        if (revision && (!current || current.confirmed)) {
+        let page = d.page || null;
+        if (revision) {
           const fields = revision.structured || {};
           const audience = savedText(fields.customer) || savedText(fields.audience);
           page = { ...page, confirmed: true, summary: savedText(revision.summary),
@@ -154,11 +155,12 @@ export default function CurrentIdeaPage() {
             offer: savedText(fields.offer),
             customers: { ...page?.customers, current: audience ? [audience] : [] } };
         }
+        const current = d.history?.find(item => item.current);
         if (current) page = { ...page, summary: current.summary, confirmed: current.confirmed };
         setSaved(page);
         setReport({scope, title: v ? shortTitle(v.name, v.raw_idea) : "Idea",
-          history: d?.history, market_plan: d?.market_plan,
-          updated_at: current?.created_at || revision?.created_at || d?.updated_at});
+          history: d.history, market_plan: d.market_plan,
+          updated_at: current?.created_at || revision?.created_at || d.updated_at});
       } catch {
         if (live) setError("Couldn’t load your idea. Try again.");
       } finally {
@@ -207,15 +209,15 @@ export default function CurrentIdeaPage() {
               <Section title={page.confirmed ? "Who it’s for" : "Target customers"} items={customers.current} ask={{label: "Tell Charlie the customers", text: "Help me describe who my idea is for. Ask me what is missing, then update my idea."}} />
               {!!customers.alternatives?.length && <Section title="Other customers considered" items={customers.alternatives} />}
               <Section title="Problem" text={page.problem} ask={{ label: "Tell Charlie the problem", text: "Help me describe the problem my idea solves. Ask me what is missing, then update my idea." }} />
-              {page.confirmed && <Section title="Goal" text={page.goal} />}
+              {(page.confirmed || savedText(page.goal)) && <Section title="Goal" text={page.goal} />}
               <Section title="Current offer" text={page.offer} ask={{ label: "Tell Charlie the offer", text: "Help me describe my current offer. Ask me what is missing, then update my idea." }} />
               <Section title="Open questions" items={page.open_questions} empty="None saved." />
-              <div className={styles.field}>
+              {(!plan?.evidence?.length || !!page.what_we_know?.length) && <div className={styles.field}>
                 <h3>What we know</h3>
                 {!page.what_we_know?.length && <p className="muted">No experiment results yet.</p>}
                 <Sources items={page.what_we_know} ventureId={ventureId} />
-              </div>
-              <div className={styles.field}>
+              </div>}
+              {(!plan?.evidence?.length || !!page.experiments?.length) && <div className={styles.field}>
                 <h3>Experiments</h3>
                 {!page.experiments?.length && <p className="muted">None yet.</p>}
                 {page.experiments?.map(e => (
@@ -225,7 +227,7 @@ export default function CurrentIdeaPage() {
                     {savedText(e.result) && <p className="muted">Result: {e.result}</p>}
                   </div>
                 ))}
-              </div>
+              </div>}
               <Section title="What changed recently" items={page.what_changed} empty="Nothing new since the last update." />
             </div>
           </details>}

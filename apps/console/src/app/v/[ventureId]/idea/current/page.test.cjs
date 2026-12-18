@@ -211,8 +211,9 @@ test('22: your saved idea read starts with its title read and survives unavailab
     const view = screen(path => path.endsWith('/idea-page') ? {ok:true, data:{page:{summary:domain}}}
       : new Promise((_resolve, reject) => { finish = reject; }));
     view.render(); await flush();
-    assert.equal(view.requests.length, 3);
+    assert.deepEqual(view.requests, ['/api/ventures/ven_one', '/api/ventures/ven_one/idea-page']);
     finish(new Error('offline')); await flush();
+    assert.equal(view.requests.at(-1), '/api/ventures/ven_one/idea/sessions');
     const rendered = JSON.stringify(view.render());
     assert.ok(rendered.includes(domain));
     assert.doesNotMatch(rendered, /Loading your idea|Try again/);
@@ -265,4 +266,19 @@ test('a market plan with neither a saved page nor a confirmed idea is still visi
   assert.match(tree, /Open Idea and describe/);
   assert.match(tree, /Review invoices/);
   assert.doesNotMatch(tree, /How the idea changed|Try again|Confirmed/);
+});
+
+test('the local report provides the draft and evidence in one read without a separate session lookup', async () => {
+  const href = '/v/ven_one/experiments?experiment_id=Paid%20audit';
+  const data = {page:{summary:'Chargeback audits', customers:{current:['Law firms']}, offer:'Paid audit', goal:'Win a pilot'},
+    history:[{id:'rev', current:true, confirmed:false, summary:'Chargeback audits', source:'Draft', changes:[], evidence:[]}],
+    market_plan:{state:'continue', plan:'Repeat the test', evidence:[{text:'Booked pilots', href}]}};
+  const view = screen(path => ({ok:true, data:path.endsWith('/idea-page') ? data : {name:'Acme'}}));
+  view.render(); await flush();
+  const tree = view.render();
+  assert.equal(view.requests.length, 2);
+  const copy = JSON.stringify(tree);
+  for (const value of ['Law firms', 'Paid audit', 'Win a pilot']) assert.ok(copy.includes(value));
+  assert.doesNotMatch(copy, /No experiment results yet|Tell Charlie the customers|Tell Charlie the offer/);
+  assert.ok(nodes(tree).some(n => n.type === 'a' && n.props.href === href));
 });

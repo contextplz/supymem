@@ -221,14 +221,20 @@ def _decisions(session, venture, summaries: dict[str, str]) -> list[dict]:
 
 
 def history(session, venture: Venture) -> list[dict]:
+    return _directions(session, venture)[0]
+
+
+def _directions(session, venture: Venture) -> tuple[list[dict], dict | None]:
     """Read saved directions without chat turns or founder summaries, which can contain raw replies."""
     from app.db.supymem_models import IdeaRevision, IdeaSession, ValidationRun
     from app.ventures.current_idea import current_revision, revision_fields
 
     current = current_revision(venture, session)
+    details = None
     revisions = session.execute(select(IdeaRevision, IdeaSession).join(IdeaSession).where(
         IdeaRevision.workspace_id == venture.workspace_id, IdeaRevision.venture_id == venture.id,
         IdeaSession.workspace_id == venture.workspace_id, IdeaSession.venture_id == venture.id,
+        IdeaSession.state != "abandoned",
     ).order_by(IdeaRevision.created_at, IdeaRevision.session_id, IdeaRevision.rev))
     notes = {(sid, rid): _shown(note) for sid, rid, note in session.execute(
         select(ValidationRun.session_id, ValidationRun.revision_id, ValidationRun.founder_note).where(
@@ -239,6 +245,8 @@ def history(session, venture: Venture) -> list[dict]:
     for revision, idea in revisions:
         fields = revision_fields(revision)
         values = {k: _shown(fields.get(k)) for k in _DIRECTION_FIELDS}
+        values["customer"] = values["customer"] or _shown(fields.get("audience"))
+        values["desired_outcome"] = _shown(fields.get("goal")) or values["desired_outcome"]
         headline = _shown(fields.get("summary"))
         if not headline and revision.source in {"agent", "demo"}:
             headline = _shown(revision.summary)
@@ -259,6 +267,10 @@ def history(session, venture: Venture) -> list[dict]:
             continue
         is_current = revision is current
         confirmed = idea.confirmed_revision_id == revision.id
+        if is_current:
+            details = {"summary": summary, "confirmed": confirmed, "problem": values["problem"],
+                       "offer": values["offer"], "goal": values["desired_outcome"],
+                       "customers": {"current": [values["customer"]] if values["customer"] else []}}
         changes = []
         if previous:
             for key, label in _DIRECTION_FIELDS.items():
@@ -285,7 +297,7 @@ def history(session, venture: Venture) -> list[dict]:
                            "source": "Original idea", "changes": [], "reason": "", "current": not entries,
                            "confirmed": False, "evidence": []})
     entries.extend(_decisions(session, venture, summaries))
-    return sorted(reversed(entries), key=lambda entry: entry["created_at"], reverse=True)
+    return sorted(reversed(entries), key=lambda entry: entry["created_at"], reverse=True), details
 
 
 def read_for(venture_id: str, subject: str | None) -> dict:
@@ -304,7 +316,15 @@ def read_for(venture_id: str, subject: str | None) -> dict:
             venture = session.get(Venture, venture_id)
             if not venture:
                 raise HTTPException(404, detail="Company not found.")
-            saved["history"] = history(session, venture)
+            saved["history"], details = _directions(session, venture)
+            if details:
+                # A generated report may predate the pivot. Never borrow its fields for a new direction.
+                at = next(item["created_at"] for item in saved["history"] if item["current"])
+                report = saved["page"] or {}
+                if at > (saved["updated_at"] or ""):
+                    report = {key: report[key] for key in ("experiments", "what_we_know") if key in report}
+                saved["page"] = {**report, **details}
+                saved["updated_at"] = at
             saved["market_plan"] = market_plan.current(session, venture)
     return {"venture_id": venture_id, **saved}
 

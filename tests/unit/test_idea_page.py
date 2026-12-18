@@ -503,15 +503,49 @@ def test_scoped_history_keeps_confirmed_sample_and_ignores_abandoned_chat(env):
         for i, (state, source, summary) in enumerate([
             ("confirmed", "demo", "Demo example: Fill empty appointments."),
             ("abandoned", "founder", "PRIVATE unanswered message"),
+            ("abandoned", "agent", "Discarded proposal"),
         ]):
             scope = {"workspace_id": "wsp_a", "venture_id": "ven_a"}
             at = now + timedelta(seconds=i)
             s.add(IdeaSession(id=f"s{i}", case="know", state=state, current_revision_id=f"r{i}",
                 confirmed_revision_id="r0" if i == 0 else None, created_at=at, updated_at=at, **scope))
             s.flush()
-            s.add(IdeaRevision(id=f"r{i}", session_id=f"s{i}", rev=1, source=source, summary=summary, created_at=at, **scope))
+            s.add(IdeaRevision(id=f"r{i}", session_id=f"s{i}", rev=1, source=source, summary=summary, created_at=at, **scope,
+                structured=json.dumps({"customer": "Discarded buyer"}) if source == "agent" else "{}"))
         s.commit()
         rows = env.module.history(s, s.get(Venture, "ven_a"))
         assert [row["id"] for row in rows] == ["r0", "ven_a"]
         assert rows[0]["current"] and rows[0]["confirmed"]
         assert rows[0]["summary"].startswith("Demo example")
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+def test_local_read_uses_current_details_before_optional_report_refresh(env, monkeypatch, confirmed, stale):
+    from app.db.supymem_models import IdeaSession, IdeaRevision
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    if stale:
+        env.module.save("ven_a", {"summary": "Old direction", "problem": "Old problem", "offer": "Old offer",
+            "customers": {"current": ["Old buyer"]}, "open_questions": ["Old question"], "what_changed": ["Old note"]})
+    now = datetime.now(timezone.utc) + timedelta(seconds=10)
+    scope = {"workspace_id": "wsp_a", "venture_id": "ven_a"}
+    with env.factory() as s:
+        s.add(IdeaSession(id="now", case="know", current_revision_id="rev", state="confirmed" if confirmed else "reviewing",
+            confirmed_revision_id="rev" if confirmed else None, created_at=now, updated_at=now, **scope))
+        s.flush()
+        fields = {"customer": "Law firms", "offer": "Chargeback audits", "goal": "Win a pilot",
+                  "problem": "unknown", "_answered_fields": {"private": "PRIVATE"}}
+        s.add(IdeaRevision(id="rev", session_id="now", rev=1, source="founder", summary="PRIVATE founder reply",
+            structured=json.dumps(fields), created_at=now, **scope))
+        s.commit()
+
+    data = env.module.read_for("ven_a", "usr_a")
+    page = data["page"]
+    assert page["confirmed"] is confirmed
+    assert page["customers"]["current"] == ["Law firms"]
+    assert page["offer"] == "Chargeback audits" and page["goal"] == "Win a pilot"
+    assert not page.get("problem")
+    assert "Old " not in json.dumps(page) and "PRIVATE" not in json.dumps(data)
+    assert page["summary"] == next(item["summary"] for item in data["history"] if item["current"])
+    assert "Law firms" in data["market_plan"]["plan"]
