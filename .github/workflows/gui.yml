@@ -1,0 +1,46 @@
+name: Check installed Windows UI
+on:
+  push:
+    branches: [codex/windows-gui]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ui:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Supymem-Windows-X64
+          github-token: ${{ github.token }}
+          run-id: 50312743368
+          path: package
+      - name: Install the verified package
+        run: |
+          $setup = @(Get-ChildItem package -Recurse -Filter *.exe)
+          if ($setup.Count -ne 1) { throw "Expected one installer" }
+          (Get-FileHash $setup[0].FullName).Hash
+          $dest = Join-Path $env:RUNNER_TEMP 'Supymem Local'
+          $result = Start-Process -FilePath $setup[0].FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($result.ExitCode) { throw "Install failed ($($result.ExitCode))" }
+      - name: Create a sample venture through the installed Windows app
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        run: |
+          python -m pip install pywinauto==0.6.9 Pillow==12.2.0
+          python scripts/desktop/smoke_windows_gui.py
+      - name: Save Windows app screenshots
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-sample-workspace
+          path: ${{ runner.temp }}/windows-gui/*.png
+          if-no-files-found: warn
+
