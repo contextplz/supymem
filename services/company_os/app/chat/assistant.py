@@ -15,6 +15,8 @@ import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Any
+
+from core.copy import prose_only
 from app.chat.recovery import founder_failure, log_founder_exception
 from app.tenancy import current_or_none
 from llm_gateway.errors import ProviderCallError
@@ -309,12 +311,13 @@ def _choice_text(response: Any) -> str:
     return _trim_partial(text) if getattr(choices[0], "finish_reason", None) == "length" else text
 
 
+@prose_only
 def normalize_assistant_dashes(text: str) -> str:
     """Replace em/en dashes with commas (clause breaks) or hyphens (numeric ranges)."""
     if not text:
         return text
     # Clause-break dashes with whitespace on at least one side -> comma.
-    out = _SPACED_DASH_RE.sub(", ", text)
+    out = _SPACED_DASH_RE.sub(", ", text.replace("−", "-"))
     # Numeric ranges stay a hyphen (1–4).
     out = re.sub(rf"(?<=\d){_DASH_CLASS}(?=\d)", "-", out)
     # Tight em/en between letters (draft—nothing) -> comma.

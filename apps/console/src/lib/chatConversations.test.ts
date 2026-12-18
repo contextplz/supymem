@@ -90,19 +90,25 @@ function functions(file: string, names: string[]) {
 
 function hookHarness(code: string, name: string, globals: Record<string, unknown>) {
   const slots: any[] = [], effects: Array<() => void> = [], cleanups: (() => void)[] = [];
-  let cursor = 0;
+  let cursor = 0, updates = 0;
+  let beforeEffects: (() => void) | undefined;
   const same = (a?: unknown[], b?: unknown[]) => !!a && !!b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
   const context = vm.createContext({...globals,
     useActivityRefresh: () => null, isLocalConsole: () => false,
     useRef: (value: unknown) => {const at = cursor++; return slots[at] ||= {current: value};},
     useState: (initial: unknown) => {const at = cursor++; if (!(at in slots)) slots[at] = typeof initial === "function" ? (initial as () => unknown)() : initial;
-      return [slots[at], (next: any) => {slots[at] = typeof next === "function" ? next(slots[at]) : next;}];},
+      return [slots[at], (next: any) => {updates++; slots[at] = typeof next === "function" ? next(slots[at]) : next;}];},
     useCallback: (callback: unknown, deps: unknown[]) => {const at = cursor++; if (!slots[at] || !same(slots[at].deps, deps)) slots[at] = {callback, deps}; return slots[at].callback;},
     useEffect: (effect: () => (() => void) | void, deps?: unknown[]) => {const at = cursor++, previous = slots[at];
-      if (!previous || !same(previous.deps, deps)) {slots[at] = {deps}; effects.push(() => {previous?.cleanup?.(); const cleanup = effect(); if (cleanup) {slots[at].cleanup = cleanup; cleanups.push(cleanup);}});}},
+      if (!previous || !same(previous.deps, deps)) {slots[at] = {deps, effect}; effects.push(() => {previous?.cleanup?.(); const cleanup = effect(); if (cleanup) {slots[at].cleanup = cleanup; cleanups.push(cleanup);}});}},
   });
   vm.runInContext(ts.transpileModule(`${code}\nglobalThis.actualHook=${name};`, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText, context);
-  return {render: (...args: unknown[]) => {cursor = 0; const result = context.actualHook(...args); for (const run of effects.splice(0)) run(); return result;},
+  return {render: (...args: unknown[]) => {cursor = 0; const result = context.actualHook(...args); beforeEffects?.(); beforeEffects = undefined; for (const run of effects.splice(0)) run(); return result;},
+    beforeEffects: (callback: () => void) => {beforeEffects = callback;}, updateCount: () => updates,
+    reconnect: () => {
+      for (const slot of slots) slot?.cleanup?.();
+      for (const slot of slots) if (slot?.effect) slot.cleanup = slot.effect();
+    },
     unmount: () => cleanups.forEach(cleanup => cleanup()), context};
 }
 
@@ -133,6 +139,72 @@ function conversationsPage() {
 }
 
 async function loadedConversations() {const page = conversationsPage(); page.render("ven_one"); await flush(); return {page, view: page.render("ven_one")};}
+
+test("local venture switch loads saved chats once the destination route commits, even on a quiet feed", async () => {
+  const page = conversationsPage();
+  page.context.isLocalConsole = () => true;
+  page.context.watchActivity = (_feed: unknown, read: () => Promise<unknown>) => {void read(); return () => {};};
+  const delayed = deferred<any>();
+  page.setApi(async () => delayed.promise);
+  const previous = page.render("ven_one");
+  page.location.pathname = "/";
+  assert.equal(previous.contextCurrent(), false);
+  const second = {...catalog(), venture_id: "ven_two", items: catalog().items.map(row => ({...row, venture_id: "ven_two"}))};
+  page.setApi(async (_path, init) => ({ok: true, status: 200, data: init ? {...item("chat_new"), venture_id: "ven_two"} : second}));
+  // The destination component can render before the browser URL is updated.
+  page.location.pathname = "/v/ven_one";
+  page.render("ven_two");
+  assert.equal(page.calls.length, 1);
+  page.location.pathname = "/v/ven_two";
+  page.render("ven_two");
+  delayed.resolve({ok: true, status: 200, data: catalog()});
+  await flush();
+  const current = page.render("ven_two");
+  assert.equal(current.conversationReady, true);
+  assert.equal(current.conversationsAvailable, true);
+  assert.ok(current.conversationItems.every((row: ChatConversation) => row.venture_id === "ven_two"));
+  assert.equal(await current.newConversation(), true);
+  assert.equal(page.calls.find(call => call.method === "POST")?.path, "/api/ventures/ven_two/chat/conversations");
+});
+
+test("a session verified while switching pages is picked up even if the event preceded chat registration", async () => {
+  const page = conversationsPage();
+  page.owner.actor = null;
+  page.location.pathname = "/new";
+  page.beforeEffects(() => {page.owner.actor = "usr_one"; page.retire();});
+  page.render("ven_one"); await flush();
+  assert.ok(page.updateCount() > 0, "the newly verified actor needs a render to start loading");
+  page.render("ven_one"); await flush();
+  assert.equal(page.render("ven_one").conversationReady, true);
+});
+
+test("a local chat waiting for the URL gets a safety refresh even when no new render or activity arrives", async () => {
+  const page = conversationsPage();
+  page.location.pathname = "/v/previous";
+  page.context.isLocalConsole = () => true;
+  let retry: (() => Promise<unknown>) | undefined;
+  page.context.watchActivity = (_feed: unknown, read: () => Promise<unknown>, _initial: boolean, options?: {reconcile?: boolean}) => {
+    if (options?.reconcile) retry = read;
+    void read();
+    return () => {};
+  };
+  page.render("ven_one");
+  assert.equal(page.calls.length, 0);
+  page.location.pathname = "/v/ven_one";
+  assert.ok(retry);
+  await retry();
+  assert.equal(page.render("ven_one").conversationReady, true);
+});
+
+test("reconnecting chat effects reopens the catalog without waiting for another render", async () => {
+  const page = conversationsPage();
+  page.render("ven_one");
+  page.reconnect();
+  await flush();
+  const current = page.render("ven_one");
+  assert.equal(current.conversationReady, true);
+  assert.equal(current.conversationCurrent(current.conversationId, current.conversationVersion), true);
+});
 
 test("first session/catalog completion preserves the dock key; selecting another chat remounts it", async () => {
   const page = conversationsPage(), history = deferred<any>();
