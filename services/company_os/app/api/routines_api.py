@@ -40,6 +40,14 @@ def pause_routine(venture_id: str, routine_id: str):
     return routines.change(venture_id, routine_id)
 
 
+@router.post("/ventures/{venture_id}/routines/{routine_id}/resume")
+def resume_routine(venture_id: str, routine_id: str):
+    try:
+        return routines.resume(venture_id, routine_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.patch("/ventures/{venture_id}/routines/{routine_id}")
 def save_settings(venture_id: str, routine_id: str, body: RoutineSettings):
     try:

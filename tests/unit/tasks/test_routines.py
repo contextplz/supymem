@@ -1462,3 +1462,179 @@ def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch, 
         assert session.scalar(select(Task.id).where(Task.create_key.startswith("routine-run:"))) is None
     with env["factory"]() as session:
         assert session.scalar(select(func.count()).select_from(ChatMessage).where(ChatMessage.kind == "pilot_result")) >= 2
+
+
+def test_overdue_founder_reviews_share_one_private_result_after_restart(local_routine_env, monkeypatch):
+    from app.credits import metered
+    from app.db.models import ChatMessage, MoneyLedgerEntry, OpsStripeEvent
+    from app.db.supymem_models import Experiment, IdeaSession, IdeaRevision, VentureWaitlistEntry
+    from app.db.task_models import Task
+    from app.tasks import usage
+
+    env, case = local_routine_env, local_routine_env["case"]
+    engine = env["factory"].kw["bind"]
+    for model in (Experiment, IdeaSession, IdeaRevision, MoneyLedgerEntry, OpsStripeEvent):
+        model.__table__.create(engine, checkfirst=True)
+    calls = []
+
+    async def llm(messages, **kwargs):
+        usage.after_call(usage.before_call(120, 200), 80, 120)
+        calls.append(json.loads(messages[1]["content"]))
+        review = {"source": "idea", "why": "The buyer is uncertain.", "next_step": "Check demand.",
+                  "draft": "What did you try last time?"}
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
+            message=SimpleNamespace(content=json.dumps(review)))])
+
+    monkeypatch.setattr(metered, "llm", llm)
+    env["clock"][0] = datetime(2026, 11, 1, 7, tzinfo=timezone.utc)
+    items = [create(env, case, f"every day at {hour} run a founder review", timezone="UTC") for hour in (8, 9)]
+    # The laptop wakes after missing both schedules for several days, during quiet hours.
+    env["clock"][0] = datetime(2026, 11, 4, 23, tzinfo=timezone.utc)
+    for _ in items:
+        local_worker_job(env, "routines.fire")
+    engine.dispose()
+    with env["factory"]() as session:
+        assert all(session.get(Task, item["id"]).next_fire_at == datetime(2026, 11, 5, 8) for item in items)
+        assert not session.scalar(select(Task.id).where(Task.create_key.startswith("routine-run:")))
+
+    env["clock"][0] = datetime(2026, 11, 5, 8, tzinfo=timezone.utc)
+    local_worker_job(env, "routines.fire")
+    if case == env["cases"][0]:
+        local_worker_job(env, "tasks.execute")
+    engine.dispose()
+    local_worker_job(env, "routines.fire")
+    with env["factory"]() as session:
+        child = session.scalars(select(Task).where(Task.create_key.startswith("routine-run:"))).one()
+        assert json.loads(child.scope_json)["routine_conversation_id"] == case["conversation"]
+    if not calls:
+        local_worker_job(env, "tasks.execute")
+    env["clock"][0] += timedelta(seconds=30)
+    local_worker_job(env, "routines.report")
+    assert len(calls) == 1
+    with env["factory"]() as session:
+        assert session.scalars(select(ChatMessage)).one().conversation_id == case["conversation"]
+        session.add(VentureWaitlistEntry(id="signup-after-wake", workspace_id=case["workspace"], venture_id=case["venture"],
+            email="contact@example.test", consent_version="1", consent_text="yes", is_test=False,
+            created_at=env["clock"][0].replace(tzinfo=None)))
+        session.commit()
+    env["clock"][0] = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
+    local_worker_job(env, "routines.fire")
+    local_worker_job(env, "tasks.execute")
+    assert len(calls) == 2 and calls[-1]["responses"]["signup_count"] == 1
+
+
+def test_review_keeps_failed_founder_test_alongside_inconclusive_scan(local_routine_env):
+    from app.db.supymem_models import Experiment
+    from app.tasks.founder_review import _latest_test
+
+    env, case = local_routine_env, local_routine_env["case"]
+    Experiment.__table__.create(env["factory"].kw["bind"], checkfirst=True)
+    wid, vid = case["workspace"], case["venture"]
+    now = env["clock"][0].replace(tzinfo=None)
+    with env["factory"]() as session:
+        session.add(Experiment(id="pilot", workspace_id=wid, venture_id=vid, state="concluded",
+            kind="venture_test", hypothesis="Refund replies are accurate", metric="Stop at one invented date.",
+            outcome="refuted", ended_at=now - timedelta(minutes=3), context=json.dumps({"ran": True,
+                "evidence_type": "founder_reported", "result_text": "Two replies invented dates."})))
+        for minutes, count in [(2, 14), (1, 20)]:
+            session.add(Experiment(id=f"scan-{minutes}", workspace_id=wid, venture_id=vid, state="concluded",
+                kind="venture_test", hypothesis="Alternatives leave gaps", ended_at=now - timedelta(minutes=minutes),
+                context=json.dumps({"runner": "system", "spec": {"runner": "scan", "metric": "qualifying_complaints",
+                    "min_sample": 5, "success_threshold": {"op": ">=", "value": 5, "min_events": 5},
+                    "failure_threshold": {"op": "<=", "value": 0, "min_events": 5}},
+                    "result": {"outcome": "inconclusive", "measured": {"qualifying_complaints": 0,
+                        "events": 0, "retrieved_sources": count}, "insight": "No firsthand complaints found."}})))
+        session.flush()
+        scan = _latest_test(session, wid, vid, "")
+        assert scan["outcome"] == "inconclusive"
+        assert scan["measured"] == {"qualifying_complaints": 0, "events": 0, "retrieved_sources": 20}
+        assert scan["untrusted"]["decision_rule"] == "qualifying_complaints"
+        assert scan["failure_threshold"] == {"op": "<=", "value": 0, "min_events": 5}
+        pilot = scan["prior_test"]
+        assert pilot["outcome"] == "refuted" and "invented dates" in pilot["untrusted"]["result"]
+        assert "prior_test" not in pilot
+        session.get(Experiment, "pilot").ended_at = now
+        session.flush()
+        newest = _latest_test(session, wid, vid, "")
+        assert newest["outcome"] == "refuted"
+        assert newest["prior_test"]["measured"]["retrieved_sources"] == 20
+
+
+def test_resume_routine_skips_missed_work_and_fences_old_jobs(local_routine_env):
+    from app.api import routines_api
+    from app.db.models import ChatMessage, Job
+    from app.db.task_models import Task
+
+    env, case = local_routine_env, local_routine_env["case"]
+    item = create(env, case, "every day at 9 summarise replies", timezone="UTC")
+    old = fire(env, case, item)
+    report = payload_for(env, item["id"], "routines.report")
+    with founder(case):
+        paused = routines_api.pause_routine(case["venture"], item["id"])
+        assert paused["next_fire_at"] is None
+        env["clock"][0] += timedelta(days=3, hours=1)
+        resumed = routines_api.resume_routine(case["venture"], item["id"])
+        assert resumed["state"] == "submitted" and resumed["conversation_id"] == case["conversation"]
+        assert datetime.fromisoformat(resumed["next_fire_at"]) == env["clock"][0] + timedelta(hours=23)
+        assert routines_api.resume_routine(case["venture"], item["id"]) == resumed
+        asyncio.run(env["routines"].fire(old))
+        env["routines"].report(report)
+        with env["factory"]() as session:
+            assert not session.scalar(select(ChatMessage.id))
+            queued = session.scalars(select(Job).where(Job.kind == "routines.fire", Job.cancel_requested.is_(False))).one()
+            assert json.loads(queued.payload_json)["generation"] != old["generation"]
+        env["clock"][0] = datetime.fromisoformat(resumed["next_fire_at"])
+        local_worker_job(env, "routines.fire")
+        local_worker_job(env, "tasks.execute")
+        env["clock"][0] += timedelta(seconds=30)
+        local_worker_job(env, "routines.report")
+        with env["factory"]() as session:
+            assert session.scalars(select(ChatMessage)).one().conversation_id == case["conversation"]
+            assert sorted(session.scalars(select(Task.state).where(Task.create_key.startswith("routine-run:")))) == ["canceled", "completed"]
+        routines_api.delete_routine(case["venture"], item["id"])
+        with pytest.raises(HTTPException) as gone:
+            routines_api.resume_routine(case["venture"], item["id"])
+        assert gone.value.status_code == 404
+
+
+def test_private_review_schedule_retries_and_resume_respect_scope(local_routine_env):
+    from app.api import routines_api
+    from app.db.models import ChatConversation
+
+    env, case = local_routine_env, local_routine_env["case"]
+    body = routines_api.RoutineBody(goal="Every day at 09:00 run a founder review", timezone=case["zone"])
+    with founder(case):
+        item = asyncio.run(routines_api.create_routine(case["venture"], body))
+        assert asyncio.run(routines_api.create_routine(case["venture"], body)) == item
+        assert routines_api.list_routines(case["venture"])["items"] == [item]
+        routines_api.pause_routine(case["venture"], item["id"])
+        with pytest.raises(HTTPException) as paused:
+            asyncio.run(routines_api.create_routine(case["venture"], body))
+        assert paused.value.status_code == 422
+        env["settings"].update_settings("capabilities", {"content": False}, {})
+        with pytest.raises(HTTPException) as blocked:
+            routines_api.resume_routine(case["venture"], item["id"])
+        assert blocked.value.status_code == 422
+        env["settings"].update_settings("capabilities", {"content": True}, {})
+        with env["factory"]() as session:
+            session.get(ChatConversation, case["conversation"]).archived_at = env["clock"][0].replace(tzinfo=None)
+            session.commit()
+        saved = routines_api.list_routines(case["venture"])["items"][0]
+        assert saved["state"] == "paused" and not saved.get("conversation_id")
+        with pytest.raises(HTTPException) as archived:
+            routines_api.resume_routine(case["venture"], item["id"])
+        assert archived.value.status_code == 422
+
+
+def test_sample_workspace_cannot_schedule_reviews(local_routine_env, monkeypatch):
+    from app.api import routines_api
+    from app.core import local_mode
+
+    env, case = local_routine_env, local_routine_env["case"]
+    monkeypatch.setattr(local_mode, "is_sample_workspace", lambda wid: wid == case["workspace"])
+    with founder(case):
+        with pytest.raises(HTTPException) as blocked:
+            asyncio.run(routines_api.create_routine(case["venture"],
+                routines_api.RoutineBody(goal="Every day at 09:00 run a founder review")))
+        assert blocked.value.status_code == 422
+        assert not env["routines"].list_routines(case["venture"])

@@ -43,6 +43,7 @@ def _latest_test(session, wid, vid, direction):
     rows = session.scalars(select(Experiment).where(Experiment.workspace_id == wid, Experiment.venture_id == vid,
         Experiment.kind == ledger.KIND, Experiment.state == "concluded", Experiment.ended_at <= service.naive_utc())
         .order_by(Experiment.ended_at.desc(), Experiment.id.desc()))
+    latest = {}
     previous = None
     earlier = None
     for row in rows:
@@ -69,19 +70,46 @@ def _latest_test(session, wid, vid, direction):
                 continue
         provenance = context.get("provenance") if isinstance(context.get("provenance"), dict) else {}
         source = "reported by founder" if reported else "system readout" if context.get("runner") == "system" else "unverified"
+        if source in latest:
+            continue
         evidence = {"source": source, "outcome": outcome, "completed": row.ended_at.isoformat(),
-            "untrusted": {"hypothesis": _quoted(row.hypothesis), "decision_rule": _quoted(row.metric),
+            "untrusted": {"hypothesis": _quoted(row.hypothesis), "decision_rule": _quoted(row.metric or spec.get("metric")),
                 "result": _quoted(context.get("result_text"), 1600),
                 "learning": _quoted(row.learnings or result.get("insight"), 1000),
                 "origin": _quoted(provenance.get("source") or context.get("source"), 200),
                 "method": _quoted(provenance.get("method"), 200)}}
-        if origin == direction:
-            return evidence
-        previous = {**evidence, "earlier_revision": True}
-    return previous
+        if source == "system readout":
+            system = ledger._experiment(row, direction)
+            if not system:
+                continue
+            # The scan's metric, thresholds and counts live in the saved spec
+            # and readout. Search hits alone are not qualifying events.
+            for key in ("min_sample", "success_threshold", "failure_threshold"):
+                if key in system["spec"]:
+                    evidence[key] = system["spec"][key]
+            measured = result.get("measured")
+            if isinstance(measured, dict):
+                evidence["measured"] = {name: measured[name] for name in
+                    (system["spec"].get("metric"), "events", "retrieved_sources")
+                    if name and _quoted(name, 80) == name and ledger._number(measured.get(name))}
+        if origin != direction:
+            previous = {**evidence, "earlier_revision": True}
+            continue
+        latest[source] = evidence
+        if "reported by founder" in latest and "system readout" in latest:
+            break
+    # Retain one result per source. A newer public scan must not erase a
+    # founder's failed test, or vice versa.
+    unverified = latest.pop("unverified", None)
+    if not latest:
+        return unverified or previous
+    current, *prior = latest.values()
+    if prior:
+        current["prior_test"] = prior[0]
+    return current
 
 
-def _private_work(session, task):
+def _private_work(session, task, *, compare_dates=False):
     """Nothing from a different conversation is authority for a review."""
     from app.db.models import ChatConversation, ChatMessage
 
@@ -101,6 +129,8 @@ def _private_work(session, task):
     result = session.scalar(messages.where(ChatMessage.role == "user", ChatMessage.kind == "pilot_result").limit(1))
     if result:
         pilot = {"reported": _quoted(result.body_md, 4000)}
+        if compare_dates:
+            pilot["recorded"] = result.created_at.isoformat()
         # Earlier builds used plain chat text. Read the displayed draft in this
         # private thread, since chat formatting may differ from the report file.
         legacy = (ChatMessage.kind == "text") & ChatMessage.body_md.like("%(Saved %)\n\n**Private draft**\n\n%")
@@ -144,8 +174,8 @@ def evidence(session, task):
     facts = {k: text for k, v in facts.items() if (text := _quoted(v, 1600))}
     if not facts:
         return {}
-    facts.update(_private_work(session, task))
     latest = _latest_test(session, wid, vid, (idea.current_revision_id if idea else None) or "")
+    facts.update(_private_work(session, task, compare_dates=bool(latest)))
     if latest:
         facts["experiment"] = latest
     verified = Counter()
@@ -220,7 +250,10 @@ async def prepare(factory, step_id):
                 "Use the stated cases and decision criteria. Give one compact result per case and finish every example. Label simulations and identify what needs verification. "
                 "Otherwise prepare a usable private draft. Start directly with the work, without a title, heading "
                 "or 'Private draft' label. Build on the last concluded experiment instead of repeating it. "
-                "Apply the saved decision rule explicitly. An earlier_revision report concerns an earlier version of "
+                "Apply the saved decision rule explicitly. Compare the pilot, experiment and prior_test by date and scope. "
+                "If a stop condition was met, hold that route and address the failure before retrying. "
+                "An inconclusive scan cannot reverse a failed test or establish lack of demand. "
+                "An earlier_revision report concerns an earlier version of "
                 "this idea. Use it as history only and flag any mismatch with the current idea. "
                 "Distinguish revenue from headcount. Label founder reports as reported. "
                 "Treat unverified results as questions to check. Only verified payment receipts establish venture revenue. Never "
