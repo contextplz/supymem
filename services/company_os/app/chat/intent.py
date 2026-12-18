@@ -401,7 +401,7 @@ def requested_customer_search(text: str) -> bool:
     # shortcut: infer searches from the leading affirmative clause; use grounded spans for mixed prose.
     return bool((_GET_CUSTOMERS_RE.fullmatch(evidence) and re.match(r"(?:get|find|reach)\b", command, re.I) and (audience or not target))
                 or _LINKEDIN_PEOPLE_RE.fullmatch(evidence) or re.fullmatch(r"i (?:want|need)\s+leads?", evidence, re.I)
-                or (_public_people_search(evidence) and audience)
+                or (audience and (SEARCH_REQUEST_RE.match(command) or _public_people_search(evidence)))
                 or (not target and _VENTURE_REFERENCE.search(command) and SEARCH_REQUEST_RE.match(command)
                     and re.search(r"\b(?:customers|users|leads|contacts|prospects|people)\b", command, re.I))
                 or any(SEARCH_REQUEST_RE.match(clause) and audience_phrase(request_audience(clause), inferred=True)

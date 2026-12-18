@@ -90,6 +90,17 @@ def request_audience(note: str) -> str:
 
     line = note.strip().rsplit("\nLatest request: ", 1)[-1].removeprefix("Latest request: ")
     line = request_text(line)
+    # A generic first sentence can name the venture, with the actual audience
+    # in a separate instruction. Leave output requirements out of the target.
+    if is_local() and SEARCH_REQUEST_RE.match(line):
+        first, *rest = _affirmative_clauses(line) or [""]
+        if re.match(r"(?:(?:potential|prospective)\s+)?(?:leads|customers|prospects|users|clients|buyers)\b(?:\s+for\b|[.!?]*$)",
+                    SEARCH_REQUEST_RE.sub("", first), re.I):
+            for clause in rest:
+                match = re.match(r"(?:please\s+)?(?:look for|search for|find|identify)\s+(.+)", clause, re.I)
+                if match and audience_phrase(match[1].split(",", 1)[0], inferred=True):
+                    line = "Find " + match[1]
+                    break
     saved_reference = _VENTURE_REFERENCE.search(line)
     if saved_reference and not search_note(SEARCH_REQUEST_RE.sub("", line[:saved_reference.start()])):
         return ""

@@ -299,3 +299,38 @@ def test_inferred_search_requires_a_leading_audience_request(venture, audience, 
         assert not requested_customer_search(message), message
         assert not find_customers_request(message), message
         assert classify_intent(message) != "gtm_review", message
+
+
+@pytest.mark.parametrize("lead,audience,qualifier", [
+    ("Find 3 potential customers for LineCheck.", "US commercial electrical contractors that install switchgear",
+     "Look for {audience}, with public company websites. Research only. Do not contact anyone."),
+    ("Identify five prospects for my current venture.", "independent bookstores in Canada",
+     "Search for {audience}. Don't email anyone."),
+])
+def test_repeat_search_uses_the_explicit_audience_after_the_venture_name(venture, monkeypatch, lead, audience, qualifier):
+    from unittest.mock import AsyncMock
+    from app.chat import customers, execute
+    from app.chat.intent import classify_intent, requested_customer_search
+    from app.gtm import journey
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    request = lead + " " + qualifier.format(audience=audience)
+    saved = "accounts payable managers"
+    monkeypatch.setattr(customers, "_view", lambda vid: {"state": "needs_input", "can_prepare": True,
+        "discovery_started": True, "error_code": "search_engine_limited", "icp": {"who": saved, "mode": "business"},
+        "discovery_note": request})
+    monkeypatch.setattr(customers, "saved_search_request", lambda *args, **kwargs: "")
+    monkeypatch.setattr(execute, "local_capability_reply", lambda name: None)
+    start = AsyncMock(return_value={"action_started": True})
+    monkeypatch.setattr(execute, "execute_action", start)
+    assert requested_customer_search(request)
+    assert classify_intent(request) == "gtm_review"
+    assert asyncio.run(execute.find_customers_reply(venture[1], request))["action_started"]
+    start.assert_awaited_once()
+    payload = start.await_args.kwargs["payload"]
+    assert payload["retry"] and payload["note"] == request
+    assert journey.search_audience(saved, payload["note"]) == audience
+    assert not requested_customer_search(lead + " Look for my saved customers.")
+    assert not requested_customer_search(lead + f" Look for {audience}. Do not search online.")
+    assert not requested_customer_search(lead + f" Look for {audience} and send them an email.")
+    assert journey.search_audience(saved, lead + " Look for contact pages.") == saved
