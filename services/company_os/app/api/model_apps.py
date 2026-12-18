@@ -8,22 +8,15 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select
 
-from app.api.handoffs_api import _owner
 from app.core.local_mode import is_sample_workspace
 from app.core.providers_local import _local_api
 from app.credits import metered
-from app.db.models import Venture, VentureDocument
 from app.secrets.detect import looks_like_secret
-from app.state import db
 from app.ventures.lifecycle import is_paused
-from app.ventures.current_idea import current_idea
-from core.clock import utcnow
-from core.ids import new_id
+from app.ventures import desktop
 
 router = APIRouter(prefix="/ventures/{venture_id}/model-apps", dependencies=[Depends(_local_api)])
-KIND = "browser_app"
 _building: set[str] = set()
 
 
@@ -84,25 +77,14 @@ def _document(source: Source) -> str:
 <iframe sandbox="allow-scripts allow-downloads" title="App" srcdoc="{html.escape(content)}"></iframe></html>"""
 
 
-def _apps(venture_id):
-    return select(VentureDocument).where(VentureDocument.venture_id == venture_id, VentureDocument.kind == KIND)
-
-
 @router.get("")
 def history(venture_id: str):
-    with db()() as session:
-        _owner(session, venture_id)
-        rows = session.execute(_apps(venture_id).with_only_columns(VentureDocument.id, VentureDocument.title)
-                               .order_by(VentureDocument.created_at.desc()))
-        return [{"id": key, "title": title} for key, title in rows]
+    return desktop.browser_apps(venture_id)
 
 
 @router.post("")
 async def build(venture_id: str, body: Brief):
-    with db()() as session:
-        workspace, _ = _owner(session, venture_id)
-        wid = workspace.id
-        idea = (current_idea(session.get(Venture, venture_id), session=session) or "")[:4000]
+    wid, idea = desktop.build_context(venture_id)
     if is_sample_workspace(wid) or is_paused(venture_id):
         raise HTTPException(409, "Open an active venture with your own model to build an app.")
     if looks_like_secret(body.prompt) or looks_like_secret(idea):
@@ -120,25 +102,14 @@ async def build(venture_id: str, body: Brief):
             raise HTTPException(422, "The model returned incomplete code. Ask for one smaller workflow.") from None
         if looks_like_secret(source.model_dump_json()):
             raise HTTPException(422, "The generated code appears to include credentials. Ask for a version without keys.")
-        key, now = new_id("doc"), utcnow()
-        with db()() as session:
-            _owner(session, venture_id)
-            session.add(VentureDocument(id=key, venture_id=venture_id, kind=KIND, title=source.title,
-                body_md=source.model_dump_json(), created_at=now, updated_at=now))
-            session.commit()
-        return {"id": key, "title": source.title}
+        return desktop.save_browser_app(venture_id, source.title, source.model_dump_json())
     finally:
         _building.discard(venture_id)
 
 
 @router.get("/{key}.zip")
 def download(venture_id: str, key: str):
-    with db()() as session:
-        _owner(session, venture_id)
-        row = session.scalar(_apps(venture_id).where(VentureDocument.id == key))
-        if row is None:
-            raise HTTPException(404, "Choose an app saved in this venture.")
-        source = Source.model_validate_json(row.body_md)
+    source = Source.model_validate_json(desktop.browser_source(venture_id, key))
     data = io.BytesIO()
     with ZipFile(data, "w", ZIP_DEFLATED) as archive:
         archive.writestr("index.html", _document(source))

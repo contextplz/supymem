@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core.local_mode import is_sample_workspace
 from app.core.providers_local import _local_api
 from app.secrets.detect import looks_like_secret
+from app.ventures.desktop import workspace_id as _owner
 
 router = APIRouter(prefix="/ventures/{venture_id}/browser-draft", dependencies=[Depends(_local_api)])
 
@@ -311,15 +312,6 @@ async def _run(run: Run, body: Request, workspace: str, venture: str) -> None:
     finally:
         if status.state != "failed" or run.stop.is_set():
             status.state, status.message = "closed", "Chrome draft closed. Nothing was submitted."
-
-
-def _owner(venture: str) -> str:
-    from app.api.handoffs_api import _owner as owner
-    from app.state import db
-
-    with db()() as session:
-        workspace, _ = owner(session, venture)
-        return workspace.id
 
 
 @router.get("")

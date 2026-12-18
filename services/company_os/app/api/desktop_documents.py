@@ -15,16 +15,10 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.api.handoffs_api import _owner
-from app.chat.conversations import resolve
-from app.core.local_mode import is_sample_workspace
 from app.core.providers_local import _local_api
 from app.credits import metered
-from app.db.models import ChatMessage
-from app.org.characters import parse_speaker
 from app.secrets.detect import looks_like_secret
-from app.state import db
-from app.ventures.lifecycle import is_paused
+from app.ventures.desktop import saved_reply as _source
 from desktop_runtime.venture_documents import open_document
 
 router = APIRouter(dependencies=[Depends(_local_api)])
@@ -72,21 +66,6 @@ def _sheet(text: str) -> str:
             if value.startswith(("=", "+", "-", "@")) and not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", value):
                 raise HTTPException(422, "Use plain values in the sheet. Remove formulas and retry.")
     return text.strip() + "\n"
-
-
-def _source(venture: str, key: str) -> tuple[str, str]:
-    with db()() as session:
-        workspace, _ = _owner(session, venture)
-        row = session.get(ChatMessage, key)
-        if not row or row.venture_id != venture or row.workspace_id != workspace.id or row.role != "assistant":
-            raise HTTPException(404, "Choose a saved reply from this venture.")
-        try:
-            resolve(venture, row.conversation_id, session=session, create=False)
-        except (KeyError, ValueError):
-            raise HTTPException(404, "Reopen the conversation and choose a saved reply.") from None
-        if is_sample_workspace(workspace.id) or is_paused(venture):
-            raise HTTPException(409, "Open an active venture with your own model.")
-        return workspace.id, parse_speaker(row.body_md)[1]
 
 
 @router.post("/ventures/{venture_id}/desktop-documents")
