@@ -1,5 +1,5 @@
 import { desktopInvoke, desktopInvokeOrThrow, isDesktopShell as isNativeDesktopShell } from "./desktop.ts";
-import { nativeFetch } from "./nativeTransport.ts";
+import { encode as encodeFile, nativeFetch } from "./nativeTransport.ts";
 import { isTransientNativeIdentityFence } from "./apiFailure.ts";
 import { waitForChatRequest } from "./chatStop.ts";
 import { claimControlOutcome, settleControlOutcome } from "./controlOutcome.ts";
@@ -671,7 +671,10 @@ export async function authenticatedFetch(path: string, init: RequestInit = {}): 
 /** Fetch an authenticated file and hand it to the platform download UI. */
 export async function downloadFile(path: string, filename: string): Promise<boolean> {
   const scope = requestScope(), native = isDesktopShell();
-  const current = () => scope.subject !== null && requestScopeCurrent(scope) && native === isDesktopShell();
+  const localDesktop = () => isLocalConsole() && isNativeDesktopShell();
+  const installed = localDesktop();
+  const current = () => scope.subject !== null && requestScopeCurrent(scope) && native === isDesktopShell()
+    && installed === localDesktop();
   let preparedURL: string | null = null, handedOff = false;
   try {
     if (!current()) return false;
@@ -679,6 +682,15 @@ export async function downloadFile(path: string, filename: string): Promise<bool
     if (!current() || !r.ok) return false;
     const blob = await r.blob();
     if (!current()) return false;
+    if (installed) {
+      if (!blob.size || blob.size > 32 * 1024 * 1024) return false;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (!current()) return false;
+      const saved = await desktopInvoke<string>("save_local_export", { filename, content: encodeFile(bytes) });
+      if (!current() || !saved || typeof saved !== "string") return false;
+      await desktopInvoke("reveal_in_file_manager", { path: saved });
+      return true;
+    }
     const url = URL.createObjectURL(blob);
     preparedURL = url;
     if (!current()) return false;
