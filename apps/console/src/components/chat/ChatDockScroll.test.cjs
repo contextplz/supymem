@@ -99,12 +99,12 @@ test('a pending reply replaced by its answer, or a reply placed above the newest
 });
 
 test('fresh long answers start at the recommendation while saved history and earlier readers stay put', () => {
-  let top = 0, pill = false;
+  let top = 0, pill = false, height = 870, resized;
   const row = {dataset: {messageId: 'review'}, getBoundingClientRect() {
-    return {top: 600 - top, bottom: 1470 - top, height: 870};
+    return {top: 600 - top, bottom: 600 + height - top, height};
   }};
   const list = {
-    scrollHeight: 1500, clientHeight: 400, get scrollTop() {return top;},
+    children: [row], scrollHeight: 1500, clientHeight: 400, get scrollTop() {return top;},
     set scrollTop(value) {top = Math.min(value, this.scrollHeight - this.clientHeight);},
     getBoundingClientRect: () => ({top: 50}), querySelectorAll: () => [row],
     querySelector(selector) {assert.equal(selector, '[data-latest-message]'); return row;},
@@ -138,6 +138,27 @@ test('fresh long answers start at the recommendation while saved history and ear
   context.update();
   assert.equal(top, 230, 'explicit saved scroll position survives the next render');
   assert.equal(context.followLatest.current, false);
+
+  context.announcedMessages.current = {ready: true, scope: 'other', ids: new Set(['saved'])};
+  context.messages.push({id: 'ask', role: 'user'}); context.update();
+  row.dataset.messageId = 'job';
+  height = 60; list.scrollHeight = 630;
+  context.messages.push({id: 'job', role: 'assistant', kind: 'review_pending'}); context.update();
+  assert.equal(top, 230, 'short progress shows at the bottom');
+  context.ResizeObserver = class {
+    constructor(callback) { resized = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  vm.runInNewContext(findEffect(dock, 'useEffect', 'new ResizeObserver').replace('globalThis.update', 'globalThis.observe'), context);
+  context.observe();
+  context.announcedMessages.current.ids.add('job');
+  context.messages[context.messages.length - 1] = {id: 'job', role: 'assistant', kind: 'founder_review'};
+  height = 870; list.scrollHeight = 1500;
+  context.update(); resized();
+  assert.equal(top, 550, 'a progress message that turns into a long answer starts at its first line');
+  height += 80; list.scrollHeight += 80; resized();
+  assert.equal(top, 550, 'buttons loading later cannot drag the view back down');
 });
 
 test('your transcript announces only new saved replies, not restored history or streamed tokens', () => {

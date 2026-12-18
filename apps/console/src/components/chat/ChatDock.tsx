@@ -65,7 +65,7 @@ import { DesktopNoticeBanner } from "@/components/desktop/DesktopNoticeBanner";
 import { chatStopApplies, emergencyStop } from "@/lib/emergencyStop";
 import { useComputerUseActive } from "@/lib/useComputerUseActive";
 import { answeredState, confirmationState, settleClick } from "@/lib/chatAnswered";
-import { isNearBottom, readScrollAnchor, restoreScrollAnchor, scrollDecision } from "@/lib/chatScroll";
+import { alignLongReply, isNearBottom, readScrollAnchor, restoreScrollAnchor, scrollDecision } from "@/lib/chatScroll";
 import { historyScrollPosition, type HistoryScrollAnchor } from "@/lib/chatHistoryScroll";
 import styles from "./ChatDock.module.css";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
@@ -221,7 +221,7 @@ export function ChatDock({
   scope.current = chatDraftKey(subject, ventureId, conversationId);
   const listRef = useRef<HTMLDivElement | null>(null);
   const historyAnchor = useRef<HistoryScrollAnchor | null>(null);
-  const viewportAnchor = useRef<{scope: string | null; anchor: ReturnType<typeof readScrollAnchor>} | null>(null);
+  const viewportAnchor = useRef<{scope: string | null; replyId?: string; anchor: ReturnType<typeof readScrollAnchor>} | null>(null);
   const firstMessageId = useRef<string | undefined>(undefined);
   const followLatest = useRef(true);
   const prevCount = useRef(0);
@@ -479,25 +479,22 @@ export function ChatDock({
     lastMessageId.current = last?.id;
     firstMessageId.current = messages[0]?.id;
     prevCount.current = messages.length;
+    let replyId = viewportAnchor.current?.replyId;
     if (decision === "follow") {
       // The live region records saved IDs after layout. Restoring a chat isn't a new answer.
       const seen = announcedMessages.current;
       const freshReply = last?.role === "assistant" && historyReady && !historyLoading
         && seen.ready && seen.scope === workKey && !seen.ids.has(last.id) && last.id !== streaming?.messageId;
-      const row = freshReply ? el.querySelector<HTMLElement>("[data-latest-message]")?.getBoundingClientRect() : null;
-      if (row && row.height > el.clientHeight && el.clientHeight > 0) {
-        el.scrollTop += row.top - el.getBoundingClientRect().top;
-        followLatest.current = false;
-      } else {
-        el.scrollTop = el.scrollHeight;
-        followLatest.current = true;
-      }
+      replyId = freshReply ? last.id : undefined;
+      followLatest.current = !replyId || !alignLongReply(el, replyId);
+      if (followLatest.current) el.scrollTop = el.scrollHeight;
       setNewBelow(false);
     } else {
       if (viewportAnchor.current?.scope === scope.current) restoreScrollAnchor(el, viewportAnchor.current.anchor);
       if (decision === "pill") setNewBelow(true);
     }
-    viewportAnchor.current = {scope: scope.current, anchor: followLatest.current && !isSelecting() ? null : readScrollAnchor(el)};
+    viewportAnchor.current = {scope: scope.current, replyId: followLatest.current ? replyId : undefined,
+      anchor: followLatest.current && !isSelecting() ? null : readScrollAnchor(el)};
   }, [messages, visibleCount, streaming?.text, streaming?.messageId, workKey, liveLines?.length, composer.pending, historyReady, hasEarlier, historyLoading, onLoadEarlier, subject, ventureId, conversationId, isSelecting, visible]);
 
   // Cards load and the tray resizes after a render: keep the bottom in view, or the reader on the same bubble. Idle polls resize nothing.
@@ -510,8 +507,13 @@ export function ChatDock({
       if (next === size) return;
       size = next;
       if (isSelecting()) return;
-      if (followLatest.current) el.scrollTop = el.scrollHeight;
-      else if (viewportAnchor.current?.scope === scope.current) restoreScrollAnchor(el, viewportAnchor.current.anchor);
+      const saved = viewportAnchor.current;
+      if (!saved || saved.scope !== scope.current) return;
+      if (!followLatest.current) restoreScrollAnchor(el, saved.anchor);
+      else if (saved.replyId && alignLongReply(el, saved.replyId)) {
+        followLatest.current = false;
+        viewportAnchor.current = {scope: scope.current, anchor: readScrollAnchor(el)};
+      } else el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
     Array.from(el.children).forEach(child => observer.observe(child));
@@ -777,7 +779,8 @@ export function ChatDock({
         if (!visible) return;
         const el = event.currentTarget;
         followLatest.current = isNearBottom(el);
-        viewportAnchor.current = {scope: scope.current, anchor: followLatest.current ? null : readScrollAnchor(el)};
+        viewportAnchor.current = {scope: scope.current, replyId: followLatest.current ? viewportAnchor.current?.replyId : undefined,
+          anchor: followLatest.current ? null : readScrollAnchor(el)};
         if (followLatest.current) setNewBelow(false);
       }}>
         {historyError && <ErrorNotice error={historyError} as="div" className={styles.msgSystem} source="chat.history" intent="chat_history">

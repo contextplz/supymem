@@ -528,7 +528,7 @@
 
 .homePanel .messages {
   background: #fff;
-  padding: var(--im-header-pad, 4px) 10px 8px;
+  padding: 4px 10px 8px;
   gap: 10px;
 }
 
