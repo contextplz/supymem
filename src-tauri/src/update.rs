@@ -235,6 +235,7 @@ pub fn parse_update_policy(notes: &str) -> UpdatePolicy {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
+#[cfg(test)]
 pub fn parse_latest_manifest(body: &str) -> Result<LatestManifest, String> {
     serde_json::from_str(body).map_err(|e| format!("latest.json is not valid updater JSON: {e}"))
 }
@@ -287,6 +288,7 @@ pub fn endpoint_is_local(endpoint: &str) -> bool {
     })
 }
 
+#[cfg(test)]
 pub fn honesty_for_http(status: Option<u16>, endpoint: &str) -> String {
     let local = endpoint_is_local(endpoint);
     match status {
@@ -368,6 +370,7 @@ pub fn evaluate_manifest(
     }
 }
 
+#[cfg(test)]
 pub fn fetch_update_check(current_version: &str, endpoint: &str) -> UpdateCheckResult {
     let client = match reqwest::blocking::Client::builder()
         .user_agent(crate::http::USER_AGENT)

@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -388,6 +388,7 @@ impl Keychain for NativeKeychain {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn secret_tool(arguments: &[&str], input: Option<&str>) -> Result<String, ()> {
+    use std::process::Stdio;
     // shortcut: Linux keychain access uses the installed Secret Service helper, keep the key-file fallback on machines without it.
     let mut child = Command::new("secret-tool").args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| ())?;
     if let Some(mut pipe) = child.stdin.take() {

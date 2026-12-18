@@ -1508,7 +1508,6 @@ fn spawn_coding_control(window: tauri::WebviewWindow,
     )?;
     state.stdio.spawn(
         app,
-        provider,
         argv,
         cwd,
         state.supervisor.shell_path(),

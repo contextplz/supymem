@@ -37,10 +37,6 @@ pub fn status_for(tool: &str) -> MacControlStatus {
     }
 }
 
-pub fn status_for_cursor() -> MacControlStatus {
-    cursor_status()
-}
-
 fn cursor_status() -> MacControlStatus {
     let accessibility = accessibility_trusted();
     if !accessibility {

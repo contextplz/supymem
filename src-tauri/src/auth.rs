@@ -277,6 +277,7 @@ impl SharedAuth {
     }
     pub fn store_pending(&self) -> bool { self.activity.pending.load(Ordering::SeqCst) }
     pub fn store_epoch(&self) -> u64 { self.activity.epoch.load(Ordering::SeqCst) }
+    #[cfg(test)]
     pub fn busy_code(&self) -> &'static str {
         self.activity.reported_busy.store(true, Ordering::SeqCst);
         if self.store_pending() { "secure_store_pending" } else { "native_auth_busy" }
@@ -1205,6 +1206,7 @@ impl NativeAuth {
         }
         self.status()
     }
+    #[cfg(test)]
     pub fn api(
         &mut self,
         method: &str,
