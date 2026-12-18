@@ -29,7 +29,10 @@ def windows_tool(monkeypatch, tmp_path, domain):
     monkeypatch.chdir(tmp_path)
     (tmp_path / binary.name).write_bytes(b'ignore current directory')
     monkeypatch.setenv('PATH', f'.:{tmp_path}:{install}')
-    monkeypatch.setattr(sys, 'platform', 'win32')
+    # Simulate Windows tool discovery without switching the host's file-handle API.
+    windows = SimpleNamespace(platform='win32')
+    monkeypatch.setattr(agent_status, 'sys', windows)
+    monkeypatch.setattr(owned_coding, 'sys', windows)
     monkeypatch.setattr(owned_coding, '_windows_acl_safe', lambda path: True, raising=False)
     return binary
 

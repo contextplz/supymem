@@ -79,7 +79,7 @@ def _local_settings_ready(name: str) -> bool:
     return True
 
 
-def local_capability_reply(name: str) -> dict[str, Any] | None:
+def local_capability_reply(name: str, snapshot: dict[str, Any] | None = None) -> dict[str, Any] | None:
     if not is_local():
         return None
     from app.core.local_mode import is_sample_mode
@@ -96,7 +96,8 @@ def local_capability_reply(name: str) -> dict[str, Any] | None:
         from app.core.local_capabilities import blocked_message, capability, enabled
         if name == "find_customers" and capability("research")["state"] == "off":
             return local_capability_reply("research")
-        snapshot = capability(name)
+        if snapshot is None:
+            snapshot = capability(name)
         state = snapshot["state"]
         if state == "off":
             settings_href = "/settings/local/capabilities"
@@ -561,12 +562,14 @@ async def _execute_action(
                 return existing
             text = payload.get("text")
             if not isinstance(text, str) or not named_coding_tools(text):
-                if setup := await asyncio.to_thread(local_capability_reply, "build_with_my_tool"):
+                from app.core.local_capabilities import capability
+
+                snapshot = await asyncio.to_thread(capability, "build_with_my_tool")
+                if setup := local_capability_reply("build_with_my_tool", snapshot):
                     from app.chat.product_build_request import is_product_build_request
-                    from app.core.local_capabilities import capability
                     if (not scope or not isinstance(text, str) or not is_product_build_request(text) or payload.get("repair")
                             or payload.get("plan_task_id") or re.search(r"\b(coding tool|repository|repo|refactor|repair|fix)\b", text, re.I)
-                            or (await asyncio.to_thread(capability, "build_with_my_tool"))["state"] != "needs_setup"):
+                            or snapshot["state"] != "needs_setup"):
                         return setup
                     from app.api.model_apps import Brief, build
                     from app.credits.errors import CreditsUnavailable
@@ -575,7 +578,8 @@ async def _execute_action(
                         await build(venture_id, Brief(prompt=text))
                     except CreditsUnavailable:
                         return {"kind": "text", "body_md": "I couldn’t start the build. Open Settings > Keys and connections to check your model and spending limit, or connect a coding tool.",
-                                "actions": [{"label": "Keys and connections", "href": "/settings/local", "style": "primary"}],
+                                "actions": [{"label": "Keys and connections", "href": "/settings/local", "style": "primary"},
+                                            {**setup["actions"][0], "style": "secondary"}],
                                 "action_started": False, "citations": []}
                     except HTTPException as exc:
                         return {"kind": "text", "body_md": str(exc.detail), "action_started": False,
