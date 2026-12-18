@@ -23,6 +23,7 @@ function render(ventureId, window = {}, local = false, capabilities = [], prefil
       useState: initial => {
         if (initial?.state === 'loading') return [lifecycle ? lifecycle.read || initial : {state: 'ready', items: capabilities},
           value => { if (lifecycle) lifecycle.read = value; }];
+        if (initial === 'experiments' && lifecycle) return [lifecycle.choice || initial, choice => { lifecycle.choice = choice; }];
         if (initial === 0) return [lifecycle?.attempt || 0, update => { if (lifecycle) lifecycle.attempt = update(lifecycle.attempt || 0); }];
         return [initial, () => {}];
       } };
@@ -496,4 +497,26 @@ test('desktop guide teaches a decision with offline artwork and only fills a dra
   tree.find(n => n.props['data-usage-control'] === 'guide_example').props.onClick();
   assert.deepEqual(drafts, ['Design an experiment to test whether my audience has this problem.']);
   for (const id of ['model-build','application','documents','pilot','routines']) localCard(tree,id);
+});
+
+test('all four illustrated examples switch drafts and respect feature setup', () => {
+  const lifecycle = {effects: [], read: {state: 'ready', items: readyCapabilities}};
+  const drafts = [];
+  const view = () => render('ven_trial', {}, true, [], drafts, lifecycle);
+  for (const [label, expected] of [
+    ['I have an idea', 'Design an experiment to test whether my audience has this problem.'],
+    ['I need customers', 'Find customers who fit my venture.'],
+    ['I have results', 'Run a founder review now.'],
+    ['I’m stepping away', 'Every morning run a founder review.'],
+  ]) {
+    view().find(n => n.type === 'button' && text(n) === label).props.onClick();
+    const next = view();
+    assert.equal(text(next.find(n => n.props['aria-pressed'] === true)), label);
+    assert.deepEqual(drafts, []);
+    next.find(n => n.props['data-usage-control'] === 'guide_example').props.onClick();
+    assert.equal(drafts.pop(), expected);
+  }
+  lifecycle.read.items = readyCapabilities.map(c => c.name === 'routines' ? {...c, state: 'off'} : c);
+  assert.ok(!view().some(n => n.props['data-usage-control'] === 'guide_example'));
+  assert.ok(view().some(n => n.props.href === '/settings/local/capabilities' && text(n) === 'Check feature setup'));
 });
