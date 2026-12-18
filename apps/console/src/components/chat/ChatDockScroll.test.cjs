@@ -241,3 +241,34 @@ test('both threads follow only new arrivals at the bottom and keep your selectio
   assert.doesNotMatch(entry, /activeQuestion\.current\?\.scrollIntoView/);
   assert.match(dock, /New messages ↓/); assert.match(entry, /New messages ↓/);
 });
+
+test('pending local chat rereads history once before manual retry and cancels on venture switch', () => {
+  const effect = findEffect(dock, 'useEffect', 'setSlowHistory');
+  const timers = new Map(), reads = [];
+  let slow = false;
+  function open(venture, options = {}) {
+    const context = {visible: true, local: true, historyReady: false, historyError: '', ...options,
+      onReloadHistory: () => reads.push(venture), setSlowHistory: value => {slow = value;},
+      window: {setTimeout(fn, delay) { timers.set(fn, delay); return fn; }, clearTimeout(fn) {timers.delete(fn);}}};
+    vm.runInNewContext(effect, context);
+    return context.update();
+  }
+  const tick = until => {
+    for (const [fn, delay] of timers) if (delay <= until) {timers.delete(fn); fn();}
+  };
+  open('billing')();
+  const leave = open('freight');
+  tick(3000);
+  assert.deepEqual(reads, ['freight']);
+  assert.equal(slow, false);
+  tick(10000);
+  assert.equal(slow, true);
+  leave();
+  for (const options of [{visible: false}, {local: false}, {historyReady: true}, {historyError: 'Unavailable'}]) {
+    const cleanup = open('billing', options);
+    tick(10000);
+    cleanup?.();
+  }
+  assert.deepEqual(reads, ['freight']);
+  assert.equal(timers.size, 0);
+});
