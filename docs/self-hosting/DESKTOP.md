@@ -31,6 +31,14 @@ python3 scripts/desktop/smoke_local_stack.py /absolute/path/to/company-os-deskto
 
 The script invokes the app's local-stack smoke path. It checks two disposable data folders, API/worker/console readiness, setup, and clean shutdown without keys or provider calls. It is not a GUI, real-model, mailbox, or full-feature acceptance test. Do not use your real data folder for smoke testing.
 
+For a Mac installer, run the full check on the app copied from the disk image. Give it a new folder for the results.
+
+```sh
+python3 scripts/desktop/installer_gate_macos.py "$HOME/Applications/Supymem Local.app" "$(mktemp -d)/results"
+```
+
+This tests a disposable copy, runs two sample journeys and verifies the signature before startup and after restart. Any change to the signed files blocks distribution. This check does not establish Apple notarization.
+
 ## Releases
 
 In the public checkout, CI uses the locked `./start` source dependencies to run local unit and console checks, then checks the Tauri code on Linux without bundling. To build an installer on your machine, run `./start --build` (or `.\start.ps1 --build` on Windows). Follow [Releasing](RELEASING.md) and [acceptance](ACCEPTANCE.md) to verify the installed app before sharing it.
