@@ -193,7 +193,7 @@ def test_limiter_counts_requested_output_and_fails_closed(monkeypatch):
 
 
 @pytest.mark.parametrize("factory", ["create_async_client", "create_async_client_from_config"])
-def test_limiter_is_on_real_sdk_chat_and_responses_requests(monkeypatch, factory):
+def test_limiter_is_on_real_sdk_chat_and_responses_requests(monkeypatch, standalone_gateway, factory):
     from openai import DefaultAsyncHttpxClient, _base_client
     from llm_gateway import provider_foundry
 

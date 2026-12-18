@@ -28,7 +28,7 @@ TOOLS = [{"type": "function", "function": {"name": "read_file", "parameters": {
 
 
 @pytest.fixture
-def config(monkeypatch):
+def config(monkeypatch, standalone_gateway):
     monkeypatch.setenv("LLM_API_KEY", "offline-budget-test")
     monkeypatch.setenv("MODEL_ROUTING_OVERRIDES", '{"*":{"model":"sol-deploy","catalog_model":"gpt-6.1-sol"}}')
     monkeypatch.setattr(sole, "resolve_override", lambda *args, **kwargs: None)

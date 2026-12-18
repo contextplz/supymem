@@ -72,7 +72,7 @@ def completion():
 
 
 @pytest.fixture
-def gateway(monkeypatch):
+def gateway(monkeypatch, standalone_gateway):
     dials = []
     boundary_inputs = []
     cfg = ProviderConfig(provider="openai", deployment_pro="synthetic", deployment_flash="synthetic", source="platform_default")

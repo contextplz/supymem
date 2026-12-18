@@ -15,7 +15,7 @@ from pydantic import SecretStr
 
 
 @pytest.fixture
-def platform_env(monkeypatch):
+def platform_env(monkeypatch, standalone_gateway):
     monkeypatch.setenv("LLM_PROFILE", "prod")
     monkeypatch.setenv("LLM_API_KEY", "original-fixture-key")
     monkeypatch.delenv("MODEL_ROUTING_OVERRIDES", raising=False)
