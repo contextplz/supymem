@@ -1443,6 +1443,7 @@ def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch, 
                 assert reviews
                 for row in reviews:
                     row.kind = "text"
+                    row.body_md += " Displayed in chat only."
                 session.commit()
         assert "Hold the offer" in send("Simulation only. Two missed errors.")["body_md"]
         assert "Two missed errors" in str(calls[-1]["pilot"])
