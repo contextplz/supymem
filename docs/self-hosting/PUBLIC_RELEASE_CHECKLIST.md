@@ -1,15 +1,15 @@
 # Public release checklist
 
-Source review date: November 15, 2026. This document does not approve publication.
+Use this checklist for the exact commit you intend to distribute.
 
 ## Before publishing
 
 - Keep your private checkout and history intact. Prepare a separate history-free export and review every candidate public ref.
 - Exclude real `.env`, keys, credential-tool folders, private data, local databases, encrypted settings, logs, spending receipts, and backup archives. Encryption does not make them public.
-- Run the existing exporter and public guard. A missing scanner, shallow history, unreadable file, malformed report, or remaining finding must block publication. Do not suppress findings by weakening the guard.
+- Scan the public Git history and the archive separately. A missing scanner, shallow history, unreadable file, malformed report, or remaining finding must block publication. Do not suppress findings by weakening the guard.
 - Investigate suspected credentials privately. Revoke any confirmed exposed key and remove it from every public ref; never record its value in an issue or command.
 - Review binary attachments, archives, asset metadata, LFS objects, and release artifacts separately. Text scanning is not proof of their safety or redistribution rights.
-- Retain root LICENSE, NOTICE, and required upstream notices. Review [the inventory](THIRD_PARTY.md) for uncleared data and artwork. Do not treat an export allowlist as a license grant.
+- Retain root LICENSE, NOTICE, and required upstream notices. Review [the inventory](THIRD_PARTY.md) for uncleared data and artwork. Confirm redistribution rights for each included asset.
 - Run installed acceptance on every target and preserve actual failure evidence. Repeat customer search and requested scans live; offline completion does not pass this gate. Earlier failed pages are not publishable; check new builds through your connected coding tool before claiming completion. See [Known issues](../../README.md#known-issues).
 
 ## Must-resolve upstream notices
@@ -23,7 +23,7 @@ Review the notices against the exact upstream revisions and include them in your
 
 ## Build a separate public tree
 
-Use the [maintainer export and scan recipe](../RELEASING.md#prepare-the-public-source), including its Python 3.12 environment with the app and test dependencies. The exporter uses an explicit allowlist and excludes private history and records; review its actual output. A nonzero guard result blocks release. Preserve required runtime files instead of deleting them to pass a scan. A snapshot scan does not scan the private repository's full history. Scan every ref in the separately reviewed candidate public repository before publication.
+Use the [maintainer export and scan recipe](../RELEASING.md#prepare-the-public-source), including its Python 3.12 environment with the app and test dependencies. Review every tracked file in the archive. A nonzero guard result blocks release. Preserve required runtime files instead of deleting them to pass a scan. A snapshot scan does not scan the private repository's full history. Scan every ref in the separately reviewed candidate public repository before publication.
 
 ## Preserve the local product and safety
 

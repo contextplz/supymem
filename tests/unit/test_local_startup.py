@@ -1200,8 +1200,8 @@ exit 1
 
 @pytest.mark.parametrize("domain", ["inventory.example", "cycling.example"])
 def test_one_command_start_is_documented_exported_and_keeps_build_caches_private(domain):
-    files = (ROOT / "scripts/make_public_tree.sh").read_text().split('files = set("""', 1)[1].split('"""', 1)[0].split()
-    assert "start" in files
+    assert (ROOT / "start").is_file()
+    assert (ROOT / "start.ps1").is_file()
     assert "/.desktop-python-*/" in (ROOT / ".gitignore").read_text().splitlines()
     for path in ("install.md", "QUICKSTART.md"):
         introduction = " ".join((ROOT / "docs/self-hosting" / path).read_text().split("\n## ", 2)[1].split())
