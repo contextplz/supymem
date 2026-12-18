@@ -134,13 +134,16 @@ def test_first_founder_idea_does_not_repeat_known_questions(first_time_founder, 
 
 def test_first_founder_repeated_recommendation_is_saved_once(first_confirmed_idea):
     client, venture_id = first_confirmed_idea
+    before = client.get(f"/ventures/{venture_id}/chat")
+    assert before.status_code == 200, before.text
+    existing = [row["id"] for row in before.json()["items"] if row["kind"] == "next_moves"]
     first, _ = founder_recommendation(client, venture_id)
     repeated, _ = founder_recommendation(client, venture_id)
     assert repeated["id"] == first["id"]
     history = client.get(f"/ventures/{venture_id}/chat")
     assert history.status_code == 200, history.text
     recommendations = [message["id"] for message in history.json()["items"] if message["kind"] == "next_moves"]
-    assert recommendations == [first["id"]]
+    assert recommendations == [*existing, first["id"]]
 
 
 def test_first_founder_can_type_a_codex_page_request(first_confirmed_idea):
@@ -438,7 +441,7 @@ def test_production_build_research_next_step_scenario(venture, offer, audience, 
     assert response.status_code == 200, response.text
     assert primary(response.json())["action"] == "startup.review"
     next_step = send(client, vid, "What should I do next?")
-    assert_find_customers_next_step(next_step)
+    assert_build_next_step(next_step)
     response = client.post(f"/ventures/{vid}/chat/confirm", json={"action": "startup.review"})
     assert response.status_code == 200, response.text
     assert response.json()["kind"] == "startup_review"
@@ -453,12 +456,14 @@ def build_guidance(client, venture_id):
     return founder_card_click(client, venture_id, {}, {"action": "build.prepare"}, "build-guidance")
 
 
-def assert_find_customers_next_step(reply):
+def assert_build_next_step(reply):
     from app.core.local_mode import is_local
 
     assert reply["kind"] == "next_moves"
     if is_local():
-        assert [action["action"] for action in reply["actions"]] == ["gtm.find"]
+        [move] = reply["actions"]
+        assert move["label"] == "Connect your coding tool" and move["href"] == "/settings/local#coding-tools"
+        assert not move.get("confirmation") and not reply.get("action_started")
     else:
         assert len(reply["actions"]) >= 2
 
@@ -499,7 +504,7 @@ def test_build_card_review_click_and_completed_review_continue_without_paid_work
     assert response.json()["kind"] == "startup_review" and not response.json()["actions"]
     assert startup_review.get(vid)["complete"] is False
     proactive = send(client, vid, "What should I do next?")
-    assert_find_customers_next_step(proactive)
+    assert_build_next_step(proactive)
     assert finish_answers(vid)["complete"]
     for enabled in (True, False):
         if not enabled:

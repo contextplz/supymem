@@ -550,8 +550,9 @@ def test_build_me_my_startup_saves_chat_guidance_without_generic_task(env, audie
     reply = client.post(f"/ventures/{vid}/chat", json={"message": request})
     assert reply.status_code == 200, reply.text
     if is_local():
-        assert "Settings > Keys and connections > Coding tools" in reply.json()["body_md"]
-        assert reply.json()["actions"][0]["href"] == "/settings/local#coding-tools"
+        assert "check your model and spending limit, or connect a coding tool" in reply.json()["body_md"]
+        assert [(a["href"], a["style"]) for a in reply.json()["actions"]] == [
+            ("/settings/local", "primary"), ("/settings/local#coding-tools", "secondary")]
         assert not any(action.get("confirmation") for action in reply.json()["actions"])
     else:
         assert reply.json()["actions"] == [{"label": "Review and confirm your idea", "action": "idea.review", "style": "primary"}]
