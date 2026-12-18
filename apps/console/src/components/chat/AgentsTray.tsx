@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, verifiedSessionEpoch, verifiedSessionSubject } from "@/lib/client";
-import { useActivityRefresh, watchActivity } from "@/lib/activityRefresh";
+import { createActivityRefresh, useActivityRefresh, watchActivity } from "@/lib/activityRefresh";
 import { isLocalConsole } from "@/lib/localMode";
 import { delayedJobNotice, isDurableJob, jobFinished, jobSucceeded, jobWaitingLabel, unexpectedJobFailure, type DurableJob, type ResearchProgress } from "@/lib/durableJobs";
 import { desktopInvoke, desktopInvokeOrThrow, isDesktopShell } from "@/lib/desktop";
@@ -41,6 +41,7 @@ type MacReceipt = { state: string; order_id?: string; message?: string; founder_
   evidence?: ProductBuildWatch["evidence"]; changed_files?: ChangedFile[]; product_preview?: ProductPreviewReceipt };
 
 const labels: Record<string, [string, string, string, string]> = {
+  "routines.report": ["◷", "Saving your routine result", "Routine result saved", "routine result"],
   "routines.fire": ["◷", "Checking your routine", "Routine checked", "routine"],
   "browse.web": ["⌕", "Browsing public pages", "Browse notes ready", "web browse"],
   "research.deep": ["⌕", "Researching competitors", "Research ready", "research"],
@@ -310,7 +311,9 @@ export function useAgentJobs(ventureId: string, visible: boolean, onFinished?: (
     }
     const publish = (jobs: AgentJob[], error = "") => {
       if (!current()) return;
-      const kept = jobs.filter(job => !dismissed.current.ids.has(job.id) && (!job.build?.orderId || !dismissed.current.ids.has(job.build.orderId)));
+      // A routine's timer and its delivery check are not separate completed tasks.
+      const kept = jobs.filter(job => !dismissed.current.ids.has(job.id) && (!job.build?.orderId || !dismissed.current.ids.has(job.build.orderId))
+        && !((job.kind === "routines.fire" || job.kind === "routines.report") && (jobSucceeded(job) || job.status === "cancelled")));
       tracked.current = { scope, jobs: kept };
       setSaved({ scope, jobs: kept, error, now: Date.now() });
       try { window.sessionStorage.setItem(storageKey, JSON.stringify(kept)); } catch {}
@@ -523,8 +526,18 @@ export function useAgentJobs(ventureId: string, visible: boolean, onFinished?: (
     };
     refresh.current = () => void poll();
     if (isLocalConsole()) {
-      const stop = watchActivity(activity, poll);
-      return () => { live = false; stop(); };
+      // The new-venture view has no shared activity provider.
+      const feed = activity ?? createActivityRefresh(ventureId);
+      const stop = watchActivity(feed, poll);
+      const changed = (event: Event) => {
+        if ((event as CustomEvent).detail?.ventureId === ventureId) feed.changed();
+      };
+      if (!activity) window.addEventListener("supymem:routines-changed", changed);
+      return () => {
+        live = false;
+        stop();
+        if (!activity) window.removeEventListener("supymem:routines-changed", changed);
+      };
     }
     let timer: number | undefined;
     const stopTimer = () => { if (timer !== undefined) window.clearInterval(timer); timer = undefined; };
@@ -539,8 +552,10 @@ export function useAgentJobs(ventureId: string, visible: boolean, onFinished?: (
     return () => { live = false; stopTimer(); window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", onVisibility); };
   }, [activity, ventureId, visible, scope, storageKey, dismissedStorageKey]);
   const jobs = saved.scope === scope ? saved.jobs : [];
-  const nextCheck = Math.min(...jobs.filter(job => job.kind === "routines.fire" && jobWaitingLabel(job)
-    && job.wait?.reason !== "paused" && job.wait?.reason !== "cancel_requested").map(scheduledTime).filter(Number.isFinite));
+  // A connected stream can miss completion after the next day's timer is saved.
+  // Keep checking active work until settled, then sleep until the next due job.
+  const nextCheck = Math.min(...jobs.filter(job => !jobFinished(job) && job.wait?.reason !== "paused").map(job =>
+    jobWaitingLabel(job) && job.wait?.reason !== "cancel_requested" ? Math.max(0, scheduledTime(job)) : 0));
   useEffect(() => {
     if (!visible || !activity || !isLocalConsole() || !Number.isFinite(nextCheck)) return;
     // A clock deadline can pass without a live event. Disconnected feeds already poll.
@@ -569,6 +584,10 @@ export function AgentsTray({ jobs, now, error, onDismiss, onAction, progress = [
   onAction?: (action: string, payload?: unknown) => void | boolean | Promise<void | boolean>;
   progress?: (ResearchProgress & { job_id: string })[];
 }) {
+  // Routine delivery checks are internal timers. Keep delays and failures visible.
+  const visibleJobs = jobs.filter(job => job.kind !== "routines.report" || !jobWaitingLabel(job)
+    || job.wait?.reason === "paused" || job.wait?.reason === "cancel_requested" || delayedJobNotice(job, now));
+  if (visibleJobs.length !== jobs.length) jobs = visibleJobs;
   const attempts = latestCodingAttempts(jobs);
   const superseded = jobs.filter(job => jobFinished(job) && !jobSucceeded(job) && job.status !== "cancelled" && attempts.some(later =>
     later.venture_id === job.venture_id && later.workspace_id === job.workspace_id && later.kind === job.kind && jobSucceeded(later)

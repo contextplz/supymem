@@ -1354,6 +1354,8 @@ test('local scheduled routine refreshes when due without an open settings panel 
     api: async path => {
       if (path.includes('/jobs?')) { reads++; return {ok:true, data:{items:active}}; }
       if (path.endsWith('/device-work-orders')) return {ok:true, data:{orders:[]}};
+      if (path.endsWith('/jobs/print_2')) return {ok:true, data:job(venture, 'tasks.execute', 2, 'succeeded')};
+      if (path.endsWith('/jobs/print_3')) return {ok:true, data:job(venture, 'routines.report', 3, 'succeeded')};
       if (path.endsWith('/jobs/print_0')) return {ok:true, data:{...scheduled, status:'done'}};
       if (path.endsWith('/jobs/print_1')) return {ok:true, data:{...scheduled, id:'print_1', status:'cancelled'}};
       return {ok:true, data:{workspace_id:'wsp_print'}};
@@ -1368,12 +1370,53 @@ test('local scheduled routine refreshes when due without an open settings panel 
   assert.equal(update().jobs[0].scheduled_for, scheduled.scheduled_for);
   context.mock.timers.tick(30000); await tick();
   assert.equal(reads, 1);
-  active = [{ ...scheduled, id:'print_1', scheduled_for:new Date(due+86400000).toISOString() }];
+  const tomorrow = { ...scheduled, id:'print_1', scheduled_for:new Date(due+86400000).toISOString() };
+  active = [tomorrow, job(venture, 'tasks.execute', 2),
+    { ...scheduled, id:'print_3', kind:'routines.report', scheduled_for:new Date(due+15000).toISOString() }];
   context.mock.timers.tick(30000); await tick();
-  assert.equal(update().jobs.find(j => j.status === 'scheduled')?.id, 'print_1');
+  const running = update();
+  assert.equal(running.jobs.find(j => j.status === 'scheduled')?.id, 'print_1');
+  // The connected activity feed missed both the execution and delivery finishing.
+  active = [tomorrow];
+  context.mock.timers.tick(30000); await tick();
+  const delivered = update();
+  assert.deepEqual(delivered.jobs.map(j => j.status), ['scheduled', 'succeeded']);
+  const tray = harness(), render = state => text(tray.render(tray.exports.AgentsTray, {...state, onDismiss() {}}));
+  assert.match(render(running), /1 running · 1 scheduled/);
+  assert.doesNotMatch(render(running), /2 scheduled/);
+  assert.match(render(delivered), /1 scheduled · 1 done/);
+  const report = running.jobs.find(item => item.kind === 'routines.report');
+  assert.match(render({jobs: [report], now: due+180000}), /1 delayed/);
+  assert.match(render({jobs: [{...report, status:'failed'}], now: due+180000}), /1 needs you/);
+  assert.equal(reads, 3);
+  context.mock.timers.tick(30000); await tick();
+  assert.equal(reads, 3, 'stop polling when only tomorrow’s schedule remains');
   active = []; feed.changed(); await tick();
-  const state = update(), tray = harness();
+  const state = update();
   assert.equal(state.error, '');
-  assert.doesNotMatch(text(tray.render(tray.exports.AgentsTray, {...state, onDismiss() {}})), /1 scheduled/);
+  assert.doesNotMatch(render(state), /scheduled|stopped/i);
   page.cleanup();
+});
+
+test('routine changes refresh only the matching tray without a shared activity feed', async context => {
+  const previous = {window:global.window, document:global.document};
+  context.after(() => Object.assign(global, previous));
+  context.mock.timers.enable({apis: ['setInterval']});
+  global.window = Object.assign(new EventTarget(), {setInterval, clearInterval});
+  global.document = Object.assign(new EventTarget(), {hidden:false});
+  let reads = 0;
+  const page = harness({'@/lib/localMode': {isLocalConsole: () => true}, '@/lib/client': {
+    verifiedSessionSubject: () => 'founder', verifiedSessionEpoch: () => 1,
+    api: async path => {
+      if (path.includes('/jobs?')) { reads++; return {ok:true, data:{items:[]}}; }
+      if (path.endsWith('/device-work-orders')) return {ok:true, data:{orders:[]}};
+      return {ok:true, data:{workspace_id:'wsp_print'}};
+    }
+  }});
+  const notify = ventureId => window.dispatchEvent(new CustomEvent('supymem:routines-changed', {detail:{ventureId}}));
+  page.hook('print', true); page.start(); await tick();
+  notify('other'); await tick(); assert.equal(reads, 1);
+  notify('print'); await tick(); assert.equal(reads, 2);
+  page.cleanup();
+  notify('print'); await tick(); assert.equal(reads, 2);
 });
