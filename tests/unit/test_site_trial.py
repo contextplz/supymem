@@ -125,7 +125,7 @@ def test_hotel_prices_are_not_evidence_of_menu_difficulty(monkeypatch):
     monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": [
         dict(site=0, business="Taj Hotel", quote=prices, verdict="direct")]}))
     answer = asyncio.run(site_trial.run("v", REQUEST))["body_md"]
-    assert "0 matching" in answer and prices not in answer and "Incomplete" in answer
+    assert "No verified sample" in answer and prices not in answer and "Incomplete" in answer
 
 
 def test_literal_phrase_is_verified_on_the_actual_page(monkeypatch):
@@ -139,7 +139,52 @@ def test_literal_phrase_is_verified_on_the_actual_page(monkeypatch):
     text = "Check 3 public websites of plumbers for the phrase “request a callback”. Stop if fewer than 2 sites qualify."
     answer = asyncio.run(site_trial.run("v", text))["body_md"]
     assert "1 matching site " in answer and "Stop" in answer
-    assert "co0.example" in answer and "co1.example" not in answer
+    assert "co0.example · Match" in answer
+    assert "co1.example · Phrase not found" in answer and "co2.example · Phrase not found" in answer
+
+
+def test_print_sample_shows_every_verdict_and_excludes_unverified_firms(monkeypatch):
+    from app.chat import site_trial
+
+    text = ("Check 10 public websites of independent UK printers with 5-30 employees "
+            "for the phrase “request a quote”. Stop if fewer than 2 sites qualify.")
+    pages, findings = [], []
+
+    def page(title, excerpt, business, verdict):
+        index = len(pages)
+        if index < 3:
+            excerpt = "Independent UK printer with 11 employees. " + excerpt
+        pages.append(dict(url=f"https://firm{index}.example/printing", title=title, excerpt=excerpt))
+        if verdict:
+            findings.append(dict(site=index, business=business, quote="", verdict=verdict))
+
+    page("A & B Printing Ltd. | Request a Quote", "Print in Leeds", "A&B Printing Ltd", "absent")
+    page("King’s Print", "Request  a quote today", "King's Print", "direct")
+    page("Café Print", "Request a quoted estimate", "Café Print", "absent")
+    page("Kite Print", "Request a quote", "Kite Print", "unknown")
+    page("Magazine", "Request a quote", "", "unqualified")
+    page("Fineprint Co", "Request a quote", "Print Co", "direct")
+    page("King’s Print", "Request a quote", "King’s Print", "direct")
+    page("No result", "Request a quote", "", None)
+    page("firm8.example", "Request a quote", "Firm8", "direct")
+    page("Conflicting Ltd", "Request a quote", "Conflicting Ltd", "direct")
+    findings.append({**findings[-1], "verdict": "unknown"})
+    review = AsyncMock(return_value={"sites": findings})
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=pages))
+    monkeypatch.setattr(site_trial, "_llm_json", review)
+    reply = asyncio.run(site_trial.run("v", text))
+    body = reply["body_md"]
+    assert "2 matching sites · 3 of 10 assessed" in body and "Incomplete" in body
+    assert "target is 2 of 10" in body
+    assert reply["measured"] == {"events": 3, "phrase_matches": 2}
+    assert "firm0.example · Match in title" in body and "firm1.example · Match" in body
+    assert "firm2.example · Phrase not found" in body
+    assert "firm3.example · Unknown" in body and "firm4.example · Outside" in body
+    assert "firm5.example · Unknown" in body and "firm6.example · Duplicate" in body
+    assert all(f"firm{i}.example · Unknown" in body for i in (7, 8, 9))
+    assert [source["href"] for source in reply["citations"]] == [page["url"] for page in pages]
+    assert review.await_count == 1
 
 
 @pytest.mark.parametrize("interrupted", [False, "cancel", "crash", "pivot"])
