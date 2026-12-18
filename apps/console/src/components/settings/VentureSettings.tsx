@@ -17,6 +17,7 @@ import { RoutinesSettings } from "@/components/settings/RoutinesSettings";
 import { BrowserProfilePreparation } from "@/components/desktop/BrowserProfilePreparation";
 import { DesktopSettings } from "@/components/desktop/DesktopSettings";
 import { MacTaskList } from "@/components/settings/MacTaskList";
+import { isInstalledExport, MAX_NATIVE_EXPORT_BYTES, saveBlob } from "@/lib/saveBlob";
 import { api, ensureSession, verifiedSessionEpoch, verifiedSessionSubject } from "@/lib/client";
 import { providerModelOptions } from "@/app/setup/localProviders";
 import type { TokenUsage } from "@/lib/api-types";
@@ -225,14 +226,18 @@ export function VentureSettings({ ventureId, embedded = false, section, onClose 
       const r = await api(`/api/ventures/${encodeURIComponent(request.owner.ventureId)}/${kind}`,
         kind === "export" ? { method: "POST" } : undefined);
       if (!admitted(request)) return;
-      if (!r.ok) { setBundleNote("Could not build that file. Retry, or copy the venture id from the URL."); return; }
+      if (!r.ok || !r.data || typeof r.data !== "object") { setBundleNote("Could not prepare your file. Refresh settings and try again."); return; }
       const blob = new Blob([JSON.stringify(r.data, null, 2)], { type: "application/json" });
-      const href = URL.createObjectURL(blob);
-      try {
-        if (!admitted(request)) return;
-        const a = document.createElement("a"); a.href = href;
-        a.download = `${ventureName || "venture"}-${kind === "export" ? "export" : "stuck-report"}.json`; a.click();
-      } finally { URL.revokeObjectURL(href); }
+      const installed = isInstalledExport();
+      if (installed && blob.size > MAX_NATIVE_EXPORT_BYTES) {
+        setBundleNote("This file exceeds the 64 MiB desktop export limit.");
+        return;
+      }
+      const filename = `${ventureName || "venture"}-${kind === "export" ? "export" : "stuck-report"}.json`;
+      if (!await saveBlob(blob, filename, () => admitted(request))) throw new Error();
+      if (admitted(request)) setBundleNote(installed ? "Saved in Supymem Exports in your home folder." : "Your download has started.");
+    } catch {
+      if (admitted(request)) setBundleNote("Could not save your file. Check folder permissions and available disk space, then try again.");
     } finally { if (admitted(request)) setExporting(false); finish(request); }
   }
 
@@ -607,7 +612,7 @@ export function VentureSettings({ ventureId, embedded = false, section, onClose 
                 I&apos;m stuck, download report
               </button>
             </div>
-            {bundleNote ? <p className="muted" style={{ marginTop: 8 }}>{bundleNote}</p> : null}
+            {bundleNote ? <p className="muted" role="status" style={{ marginTop: 8 }}>{bundleNote}</p> : null}
           </div>
 
           <div id="settings-memory"><VentureMemoryPanel ventureId={ventureId} /></div>
