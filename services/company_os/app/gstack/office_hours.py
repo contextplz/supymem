@@ -537,6 +537,10 @@ def unanswered_picks(session, row: IdeaSession, picks: list[dict]) -> list[dict]
                 continue
             card = known.question(result, field)
             if result["status"] == "known":
+                # Q3 can ask about urgency once the audience is known. Knowing who
+                # the customer is does not answer when they need the product.
+                if field == "audience" and is_timing_question(render_question(pick, snapshot)["text"]):
+                    continue
                 assumptions.append(card["text"])
                 question = add_question_turn(session, row, pick, [], 1, 1, utcnow())
                 session.add(ClarifierTurn(id=new_id("ict"), session_id=row.id, workspace_id=row.workspace_id,
@@ -550,7 +554,7 @@ def unanswered_picks(session, row: IdeaSession, picks: list[dict]) -> list[dict]
                     "known_check": result, "known_field": field, "prefill": result["value"] if result["status"] == "confirm" else "",
                     "recommended_option": "", "recommendation_reason": "", "requires_detail": ["I'll edit it"]})
         if remaining and assumptions:
-            remaining[0]["text"] = "\n\n".join([*assumptions, remaining[0]["text"]])
+            remaining[0]["note"] = "\n\n".join(assumptions)
         return remaining
     if not reopened:
         picks = reuse_workaround(session, row, picks)
@@ -616,6 +620,7 @@ def question_turn_options(question: dict, queue: list[dict], index: int, total: 
     return {"phase": PHASE, "field": "gstack_" + question["gstack_id"], "gstack_id": question["gstack_id"],
             **({"known_check": question["known_check"], "known_field": question.get("known_field")}
                if question.get("known_check") else {}),
+            **({"note": question["note"]} if question.get("note") else {}),
             **({"free_text_only": True} if question.get("free_text_only") else {}),
             **({"prefill": question["prefill"]} if question.get("prefill") else {}),
             "gstack_name": question["gstack_name"], "why": question["why"], "options": question["options"],
@@ -835,6 +840,8 @@ def answers_for(session, session_id: str) -> list[dict]:
                               "assumed": True, "provenance": "not_answered", "suggested_text": "", "founder_text": ""}
                 continue
             metadata = json.loads(reply.options) if reply.options else answer_metadata(reply.text, opts.get("options") or [])
+            if gid == "Q3" and metadata.get("reused") and is_timing_question(question):
+                continue  # Older saves paired the audience with a timing question.
             answer = reply.text
             if metadata.get("classification") in {"unclear", "off-topic"}:
                 answer = assumed_text(opts, f"your reply to this question was {metadata['classification']}")
