@@ -252,11 +252,6 @@ _PRIVATE_INPUTS = {
     "tests/unit/chat/test_idea_review.py": {
         "test_rejected_review_saves_confirmable_summary": ("services/company_os/app/gbrain/__init__.py",),
     },
-    "tests/unit/chat/test_production_batch_handoffs.py": {
-        "test_credit_request_does_not_claim_exhaustion_or_purchase": (
-            "services/company_os/app/api/payments_api.py",
-        ),
-    },
     "tests/unit/credits/test_paid_paths.py": {
         "test_gbrain_and_localization_reach_metered_llm": ("services/company_os/app/gbrain/__init__.py",),
     },

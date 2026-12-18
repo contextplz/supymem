@@ -295,8 +295,11 @@ def test_account_questions_and_requests_run_without_cards(venture, monkeypatch):
     monkeypatch.delenv("SUPYMEM_MODE", raising=False)
     requested = say(venture, "request credits")
     assert not any(action.get("confirmation") for action in requested["actions"])
-    assert "saved for the team" in requested["body_md"]
-    assert "already has" in run(execute_action(venture, "credits.request"))["body_md"]
+    assert "Settings" in requested["body_md"] and "team" not in requested["body_md"]
+    old_card = run(execute_action(venture, "credits.request"))
+    from app.org.characters import parse_speaker
+    assert old_card["body_md"] == parse_speaker(requested["body_md"])[1]
+    assert not old_card.get("action_started")
 
 
 @pytest.mark.parametrize("idea,what_we_need", [

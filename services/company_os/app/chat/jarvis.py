@@ -2,7 +2,7 @@
 
 Every reply here reads or writes through the SAME service function the console uses
 (autopilot.service.update_settings, builder.execution.review, autopilot.outreach, run_status.snapshot,
-needs_you.service, payments_api.record_credit_request). Anything that spends, sends or is irreversible
+needs_you.service, local_meter.snapshot). Anything that spends, sends or is irreversible
 returns a ConfirmationCard; nothing here acts silently. Typed, voice and Hinglish phrasings share one classifier.
 """
 from __future__ import annotations
@@ -340,23 +340,12 @@ def spend_today(venture_id: str) -> dict[str, Any]:
 
 
 def credits_request(venture_id: str) -> dict[str, Any]:
-    if is_local():
-        return spend_today(venture_id)
-    return _reply("Your request is ready to send to the team. You can keep working in chat while it is reviewed.",
-                  kind="confirmation", actions=[
-        _card("credits.request", interpretation="Request more usage from the team.",
-              consequences=["Your request is recorded for the team to review."],
-              state={}, label="Request more usage")])
+    return spend_today(venture_id)
 
 
 def execute_credits_request(venture_id: str, actor: str | None) -> dict[str, Any]:
-    if is_local():
-        return spend_today(venture_id)
-    from app.api.payments_api import record_credit_request
-
-    out = record_credit_request(venture_id, _workspace_id(venture_id) or "", actor)
-    return _reply("The team already has your request. You can keep working in chat while it is reviewed." if out.get("status") == "already_requested"
-                  else "Your request is saved for the team. You can review your saved work while the team reviews it.")
+    """Old saved cards now open the same usage view as a typed request."""
+    return spend_today(venture_id)
 
 
 # ------------------------------------------------------------------ status
