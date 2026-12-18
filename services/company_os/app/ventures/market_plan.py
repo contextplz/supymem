@@ -151,7 +151,12 @@ def decide(venture_id, rows, direction="", *, copied_check=None):
         saved = ledger._experiment(row, direction)
         if not saved or not saved["hypothesis"] or looks_like_secret(saved["hypothesis"]):
             continue
-        title = " ".join(founder_copy(saved["hypothesis"]).split())[:160]
+        title = " ".join(founder_copy(saved["hypothesis"]).split())
+        if spec.get("metric") == "phrase_matches":
+            # The measured result already states the target. Keep the actual signal intact.
+            title = title.partition(". Stop if ")[0]
+        elif len(title) > 160:
+            title = title[:159].rsplit(" ", 1)[0] + "…"
         result = ctx.get("result")
         result = result if isinstance(result, dict) else {}
         label = "Inconclusive"

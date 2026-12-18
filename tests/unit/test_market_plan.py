@@ -198,7 +198,9 @@ def test_question_language_keeps_action_requests_out_of_plan_readback():
 @pytest.mark.parametrize("count,matches,expected", [(2, 0, "incomplete"), (6, 0, "stop"), (6, 2, "costs")])
 def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches, expected):
     from app.ventures.market_plan import decide
-    scan = result("Public price list", 0)
+    signal = ("Check 6 public websites of Independent commercial printing companies in the UK with 5-30 employees "
+              "for the phrase “Request a quote”. Stop if fewer than 2 sites qualify.")
+    scan = result(signal, 0)
     ctx = json.loads(scan.context)
     ctx["spec"].update(runner="scan", metric="phrase_matches", min_sample=6,
                        success_threshold={"op": ">=", "value": 2}, failure_threshold={"op": "<", "value": 2})
@@ -207,3 +209,5 @@ def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches
     plan = decide("v", [scan])
     assert plan["state"] == "explore" and expected in plan["plan"].lower()
     assert "demand" in plan["why"]
+    assert "Request a quote" in plan["evidence"][0]["text"]
+    assert "Stop if fewer" not in plan["evidence"][0]["text"]
