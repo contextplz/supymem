@@ -118,10 +118,10 @@ for (const domain of ["procurement.example", "gardening.example"]) {
     }
     assert.equal((await middleware(request("localhost", domain))).status, 403);
     assert.equal((await middleware(request("localhost", "localhost", "/lab"))).status, 200);
-    for (const path of ["/admin/login", "/setup/permissions", `/v/${domain}/builds`, "/ads"]) {
+    for (const path of ["/setup/permissions", `/v/${domain}/builds`, "/ads"]) {
       assert.equal((await middleware(request("localhost", "localhost", path))).status, 200);
     }
-    for (const path of ["/auth/login", "/invite/token"]) {
+    for (const path of ["/admin/login", "/auth/login", "/invite/token"]) {
       const response = await middleware(request("localhost", "localhost", path));
       assert.equal(response.status, 307);
       const destination = new URL(response.headers.get("location"));
