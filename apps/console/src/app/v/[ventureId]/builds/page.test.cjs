@@ -3,7 +3,7 @@ const {readFileSync} = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
-const {USAGE_LIMIT_MESSAGE} = require('../../../../lib/credits.ts');
+const {savedBuildActivity} = require('../../../../lib/chatRouteAction.ts');
 
 test('checking an uncertain build only unlocks a safe retry or the exact saved receipt', async () => {
   const source = ts.createSourceFile('page.tsx', readFileSync(__dirname + '/page.tsx', 'utf8'), ts.ScriptTarget.Latest, true);
@@ -107,19 +107,43 @@ test('your local build screen lists venture-scoped coding orders without hosted 
   }
 });
 
-test('your requested estimate continues without a second approval in unrelated domains', async () => {
+test('Builds opens the requested device order only in the matching desktop venture', () => {
+  const source = ts.createSourceFile('page.tsx', readFileSync(__dirname + '/page.tsx', 'utf8'), ts.ScriptTarget.Latest, true);
+  const route = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'BuildRoute');
+  const code = ts.transpileModule(route.getText(source) + ';globalThis.render = BuildRoute;', {compilerOptions: {
+    target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS,
+  }}).outputText;
+  for (const ventureId of ['ven_fleet', 'ven_garden']) {
+    let local = false, run = 'dwo_older';
+    const context = {exports: {}, require, LocalBuildWorkspace: 'workspace', savedBuildActivity,
+      useParams: () => ({ventureId}), useSearchParams: () => new URLSearchParams({run}),
+      isLocalConsole: () => local, redirect: href => {throw new Error(href);}};
+    vm.runInNewContext(code, context);
+    assert.match(JSON.stringify(context.render()), /desktop app/i);
+    local = true;
+    assert.throws(context.render, {message: '/v/' + ventureId + '/device-work-orders/dwo_older'});
+    for (run of ['', 'dwo_../other', 'bsi_older']) {
+      const workspace = context.render();
+      assert.equal(workspace.type, 'workspace');
+      assert.equal(workspace.props.ventureId, ventureId);
+    }
+  }
+});
+
+test('model builds send one direct request and preserve the prompt on failure', async () => {
   const source = ts.createSourceFile('page.tsx', readFileSync(__dirname + '/page.tsx', 'utf8'), ts.ScriptTarget.Latest, true);
   let method;
-  function visit(node) { if (ts.isFunctionDeclaration(node) && node.name?.text === 'estimate') method = node.getText(source); ts.forEachChild(node, visit); }
+  function visit(node) { if (ts.isFunctionDeclaration(node) && node.name?.text === 'buildWithModel') method = node.getText(source); ts.forEachChild(node, visit); }
   visit(source);
-  for (const domain of ['Factory procurement', 'Family gardening']) for (const ready of [true, false]) {
-    let status = '';
-    const calls = [], context = {USAGE_LIMIT_MESSAGE, appId: domain, approvedPlan: true, eligible: true, plan: {id: 'saved-plan'}, taskId: 'saved-task', active: () => true, currentApp: {current: domain}, setQuote() {}, setApproved() {}, setClock() {}, setStatus: value => {status = value;}, action: async work => work(), api: async () => ({ok: true, data: {quote_id: 'checked', reasons: ready ? [] : ['insufficient_credits'], ready}}), apiFailure: String};
-    context.start = async (...args) => calls.push(args);
-    vm.runInNewContext(ts.transpileModule(method + ';globalThis.runRequested = estimate;', {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText, context);
-    await context.runRequested(false);
-    assert.equal(calls.length, ready ? 1 : 0);
-    if (ready) assert.ok(calls[0][0]);
-    else assert.equal(status, USAGE_LIMIT_MESSAGE);
+  for (const ok of [true, false]) {
+    const calls = [], context = {modelPath: '/api/ventures/ven_fleet/model-apps', instruction: ' Build a dispatch board ',
+      dispatch: {current: false}, held: false, currentOwner: () => true, verifiedSessionEpoch: () => 1,
+      verifiedSessionSubject: () => 'owner', setBusy() {}, setModelBusy() {}, setRefresh() {}, setError() {},
+      setInstruction: value => {context.instruction = value;},
+      api: async (path, init) => {calls.push([path, init.method, JSON.parse(init.body)]); return {ok};}};
+    vm.runInNewContext(ts.transpileModule(method + ';globalThis.run = buildWithModel;', {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText, context);
+    await Promise.all([context.run(), context.run()]);
+    assert.deepEqual(calls, [[context.modelPath, 'POST', {prompt: 'Build a dispatch board'}]]);
+    assert.equal(context.instruction.trim(), ok ? '' : 'Build a dispatch board');
   }
 });

@@ -6,7 +6,7 @@ import ts from "typescript";
 import { revisionBuildHref } from "./siteRevision.ts";
 
 const orderSource = fs.readFileSync(new URL("../app/v/[ventureId]/device-work-orders/[orderId]/page.tsx", import.meta.url), "utf8");
-const buildsSource = fs.readFileSync(new URL("../app/v/[ventureId]/builds/page.tsx", import.meta.url), "utf8");
+const siteSource = fs.readFileSync(new URL("../app/v/[ventureId]/site/page.tsx", import.meta.url), "utf8");
 
 function renderedQaHref(runId: string): string {
   const tree = ts.createSourceFile("order.tsx", orderSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -31,38 +31,35 @@ function renderedQaHref(runId: string): string {
 }
 
 async function actualBuildSelection(href: string) {
-  const tree = ts.createSourceFile("builds.tsx", buildsSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const tree = ts.createSourceFile("site.tsx", siteSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let body = "";
   function visit(node: ts.Node) {
-    if (ts.isFunctionDeclaration(node) && node.name?.text === "loadBuilds") body = node.getText(tree);
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "buildAwaitingReview") body = node.getText(tree);
     ts.forEachChild(node, visit);
   }
   visit(tree); assert.ok(body);
-  const loaded: string[] = [], errors: string[] = [];
+  const page = new URL(href, "http://localhost");
+  assert.equal(page.pathname, "/v/ven_owned/site");
+  assert.equal(page.searchParams.get("app"), "app_owned");
+  const items = ["bsi_newer", "bsi_older"].map(id => ({
+    id, app_id: "app_owned", artifact_profile: "static_landing_v1", runtime_version: 1,
+  }));
   const context = vm.createContext({
-    URL, window: { location: { href: new URL(href, "https://console.supymem.com").href } },
-    listGeneration: { current: 0 }, currentApp: { current: "app_owned" }, active: () => true,
-    build: null, eventAfter: 0, setRuntime() {}, setRuntimeError() {}, setBuilds() {},
-    setBuild() {}, setEvents() {}, setSyncError: (message: string) => errors.push(message),
-    apiFailure: () => "Read failed", loadBuild: async (id: string) => loaded.push(id),
-    api: async (path: string) => ({ ok: true, data: path.endsWith("/builds")
-      ? { items: [{ id: "bsi_newer" }, { id: "bsi_older" }] } : { runtime: null } }),
+    URLSearchParams, window: { location: page },
+    websiteApi: async (_scope: unknown, path: string) => {
+      if (path === "/api/ventures/ven_owned/apps") return {ok: true, data: {items: [{id: "app_owned"}]}};
+      if (path === "/api/apps/app_owned/builds") return {ok: true, data: {items}};
+      assert.equal(path, "/api/builds/bsi_older");
+      return {ok: true, data: items[1]};
+    },
   });
-  vm.runInContext(ts.transpileModule(body + ";globalThis.read=loadBuilds;", {
+  vm.runInContext(ts.transpileModule(body + ";globalThis.read=buildAwaitingReview;", {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText, context);
-  await context.read("app_owned"); return { loaded, errors };
+  return context.read("ven_owned", {});
 }
 
-test("actual saved-source QA link opens its exact older run instead of the newest run", async () => {
-  const href = renderedQaHref("bsi_older");
-  const selected = await actualBuildSelection(href);
-  assert.deepEqual(selected.loaded, ["bsi_older"]);
-  assert.ok(!selected.errors.some(Boolean));
-});
-
-test("actual saved-source QA link never substitutes another run when the requested run is missing", async () => {
-  const selected = await actualBuildSelection(renderedQaHref("bsi_missing"));
-  assert.deepEqual(selected.loaded, []);
-  assert.ok(selected.errors.some(message => message.includes("linked build is not available")));
+test("saved-source QA links select the exact private site revision and never substitute another run", async () => {
+  assert.equal((await actualBuildSelection(renderedQaHref("bsi_older"))).id, "bsi_older");
+  assert.equal(await actualBuildSelection(renderedQaHref("bsi_missing")), null);
 });
