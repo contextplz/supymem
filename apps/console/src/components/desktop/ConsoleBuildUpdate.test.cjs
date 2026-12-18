@@ -4,6 +4,7 @@ const { join } = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const ts = require('typescript');
+const {isNearBottom, readScrollAnchor, restoreScrollAnchor} = require('../../lib/chatScroll.ts');
 
 class HTMLInputElement {
   constructor(value = '', type = 'text') { this.value = value; this.type = type; this.checked = this.defaultChecked = false; this.defaultValue = ''; }
@@ -182,12 +183,17 @@ test('autoreload protects work, preserves chat scroll and guards each version ac
     h.retry(); h.document.hidden = true; h.visible(); assert.equal(h.reloads, 1);
     h.unmount(); assert.equal(h.listeners.size, 0); assert.equal(h.timers.size, 0);
 
-    const state = {visible: true, listRef: {current: {scrollTop: 0, scrollHeight: 1200, clientHeight: 400}},
+    let rowTop = 150;
+    const list = {scrollTop: 0, scrollHeight: 1200, clientHeight: 400,
+      getBoundingClientRect: () => ({top: 40}),
+      querySelectorAll: () => [{dataset: {messageId: 'saved-31'}, getBoundingClientRect: () =>
+        ({top: 40 + rowTop - list.scrollTop, bottom: 140 + rowTop - list.scrollTop})}]};
+    const state = {visible: true, listRef: {current: list}, viewportAnchor: {current: null},
       historyAnchor: {current: null}, firstVisibleId: {current: undefined}, visibleMessages: [{id: conversation}], historyReady: false, historyLoading: false, visibleCount: 24,
       hasEarlier: true, messages: Array.from({length: 24}, () => ({role: 'assistant'})),
       followLatest: {current: true}, prevCount: {current: 0}, lastMessageId: {current: undefined}, scope: {current: scope},
       readReloadScroll: h.readScroll, setVisibleCount: value => {state.visibleCount = value;},
-      isNearBottom: el => el.scrollHeight - el.scrollTop - el.clientHeight < 80,
+      isNearBottom, readScrollAnchor,
       window: {sessionStorage: h.storage}, onLoadEarlier: () => earlier++,
     };
     let earlier = 0;
@@ -199,6 +205,11 @@ test('autoreload protects work, preserves chat scroll and guards each version ac
     state.messages = Array.from({length: 96}, (_, index) => ({id: `saved-${index}`, role: 'assistant'}));
     state.restore(); assert.equal(state.listRef.current.scrollTop, 175);
     assert.equal(state.followLatest.current, false); assert.equal(state.prevCount.current, 96); assert.equal(state.lastMessageId.current, 'saved-95');
+    assert.equal(state.viewportAnchor.current.scope, scope);
+    assert.deepEqual(state.viewportAnchor.current.anchor, {id: 'saved-31', offset: -25});
+    rowTop += 45; // An earlier card expands after the reload.
+    restoreScrollAnchor(list, state.viewportAnchor.current.anchor);
+    assert.equal(list.scrollTop, 220, 'the same line stays visible after layout settles');
     assert.equal(h.readScroll(scope), null);
     assert.equal(vm.runInNewContext(scrollScope, state), scope);
 
