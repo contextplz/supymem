@@ -808,6 +808,8 @@ def _apply(run_id: str, payload: dict):
                         body += "\n\nWillingness to pay is still unknown."
                         if local_capability_reply("research"):
                             body += " Public research needs setup first."
+                        elif blocked := local_capability_reply("run_for_me_experiments"):
+                            body += " " + blocked["body_md"]
                         elif structured.get("_test_requested"):
                             body += " Choose **Looks right** to start the six-site check."
                         else:

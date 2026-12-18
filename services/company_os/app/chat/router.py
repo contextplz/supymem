@@ -1953,7 +1953,7 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
             if not chat.workspace_id or is_sample_workspace(chat.workspace_id):
                 return append_message(venture_id, role="assistant", body_md="Use your own venture for live website tests.")
             reply = (local_capability_reply("run_for_me_experiments") or local_capability_reply("research")
-                     or await site_trial.run(venture_id, trial))
+                     or await site_trial.requested_run(venture_id, text, trial))
             return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply.get("kind", "text"),
                                   actions=reply.get("actions"), citations=reply.get("citations"))
         from app.chat.form_draft import maybe_draft

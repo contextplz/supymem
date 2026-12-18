@@ -193,3 +193,17 @@ def test_question_language_keeps_action_requests_out_of_plan_readback():
     for text in ("What's next?", "What is the plan for our other company?", "Show the plan and publish it",
                  "Pivot to consulting", "Update the market plan"):
         assert not _QUESTION.fullmatch(text)
+
+
+@pytest.mark.parametrize("count,matches,expected", [(2, 0, "incomplete"), (6, 0, "stop"), (6, 2, "costs")])
+def test_website_decision_obeys_stop_rule_without_claiming_demand(count, matches, expected):
+    from app.ventures.market_plan import decide
+    scan = result("Public price list", 0)
+    ctx = json.loads(scan.context)
+    ctx["spec"].update(runner="scan", metric="phrase_matches", min_sample=6,
+                       success_threshold={"op": ">=", "value": 2}, failure_threshold={"op": "<", "value": 2})
+    ctx["result"].update(outcome="inconclusive", measured={"phrase_matches": matches, "events": count})
+    scan.context, scan.outcome = json.dumps(ctx), "inconclusive"
+    plan = decide("v", [scan])
+    assert plan["state"] == "explore" and expected in plan["plan"].lower()
+    assert "demand" in plan["why"]

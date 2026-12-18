@@ -1713,7 +1713,9 @@ def test_delegated_service_uses_one_local_provider_response_and_reaches_naming(t
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
         from app.credits import metered
+        from app.core.local_secrets import update_settings
         configure_local_test_model()
+        update_settings("capabilities", {"run_for_me_experiments": True}, {})
         calls = []
 
         async def transmit(messages, *, purpose, **kwargs):

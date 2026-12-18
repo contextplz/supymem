@@ -29,10 +29,10 @@ def test_private_trial_counts_only_firsthand_quotes_and_honors_the_stop_rule(mon
              for i in range(observed)]
     read = AsyncMock(return_value=pages)
     monkeypatch.setattr(site_trial, "read_sites", read)
-    rows = [dict(site=i, business=f"Café {i}", quote="Menu PDF only." if i < qualified else "Invented claim.")
+    rows = [dict(site=i, business=f"Café {i}", verdict="direct" if i < qualified else "absent", quote="Menu PDF only." if i < qualified else "")
             for i in range(observed)]
-    rows.extend([rows[0], dict(site=90, business="Missing", quote="Menu PDF only.")])
-    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"matches": rows}))
+    rows.extend([rows[0], dict(site=90, business="Missing", verdict="direct", quote="Menu PDF only.")])
+    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": rows}))
     builder = AsyncMock(return_value={"id": "doc_test", "title": "Offline sample"})
     monkeypatch.setattr(model_apps, "build", builder)
     monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
@@ -63,7 +63,7 @@ def test_real_chat_routes_private_test_once_without_recruitment(local_owner_app,
     monkeypatch.setattr("app.chat.router.local_capability_reply", lambda name: None)
     read = AsyncMock(return_value=[{"url": "https://cafe.example/menu", "title": "Café", "excerpt": "A menu."}])
     monkeypatch.setattr(site_trial, "read_sites", read)
-    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"matches": []}))
+    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": []}))
     with company_os_test_client(local_owner_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         venture = client.post("/ventures", json={"raw_idea": "Help cafés with menus", "start": False}).json()
         path = f"/ventures/{venture['id']}/chat"
@@ -114,3 +114,75 @@ def test_unreadable_assessment_does_not_mean_zero_matches(monkeypatch):
     reply = asyncio.run(site_trial.run("v", REQUEST))
     assert "unknown" in reply["body_md"] and "0 matching" not in reply["body_md"]
     assert reply["citations"][0]["href"] == "https://cafe.example/menu"
+
+
+def test_hotel_prices_are_not_evidence_of_menu_difficulty(monkeypatch):
+    from app.chat import site_trial
+    prices = "INR 1025 INR 1025 INR 1025 INR 875 INR 725"
+    page = dict(url="https://hotel.example/menu", title="Taj Hotel", excerpt=prices)
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=[page]))
+    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": [
+        dict(site=0, business="Taj Hotel", quote=prices, verdict="direct")]}))
+    answer = asyncio.run(site_trial.run("v", REQUEST))["body_md"]
+    assert "0 matching" in answer and prices not in answer and "Incomplete" in answer
+
+
+def test_literal_phrase_is_verified_on_the_actual_page(monkeypatch):
+    from app.chat import site_trial
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    pages = [dict(url=f"https://co{i}.example", title=f"Co{i}", excerpt=excerpt) for i, excerpt in
+             enumerate(["Request a callback today.", "Join our mailing list.", "Join our mailing list."])]
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=pages))
+    monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": [
+        dict(site=i, business=f"Co{i}", quote="Request a callback", verdict="direct") for i in range(3)]}))
+    text = "Check 3 public websites of plumbers for the phrase “request a callback”. Stop if fewer than 2 sites qualify."
+    answer = asyncio.run(site_trial.run("v", text))["body_md"]
+    assert "1 matching site " in answer and "Stop" in answer
+    assert "co0.example" in answer and "co1.example" not in answer
+
+
+def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_app, monkeypatch):  # noqa: F811
+    from app.chat import site_trial, execute
+    from app.db.models import Venture
+    from app.db.supymem_models import IdeaRevision, IdeaSession, Experiment
+    from app.state import db
+    from app.ventures.market_plan import current
+    from tests.company_os_harness import company_os_test_client
+    from core.clock import utcnow
+    import json
+
+    selected = "Check 6 public websites of plumbers for the phrase “request a callback”. Stop if fewer than 2 sites qualify."
+    with company_os_test_client(local_owner_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        venture = client.post("/ventures", json={"raw_idea": "Callback tools for plumbers", "start": False}).json()
+        vid = venture["id"]
+        now = utcnow()
+        common = dict(workspace_id=venture["workspace_id"], venture_id=vid, created_at=now)
+        fields = {"customer": "plumbers", "_selected_test": selected, "_test_requested": True}
+        with db()() as session:
+            session.add(IdeaSession(id="first", case="know", state="confirmed", current_revision_id="a",
+                                    confirmed_revision_id="a", updated_at=now, **common))
+            session.flush()
+            session.add(IdeaRevision(id="a", session_id="first", rev=1, source="agent", summary="Offer",
+                structured=json.dumps(fields), **common))
+            session.commit()
+        pages = [dict(url=f"https://co{i}.example", title=f"Co{i}", excerpt="Request a callback today.") for i in range(6)]
+        read = AsyncMock(return_value=pages)
+        monkeypatch.setattr(site_trial, "read_sites", read)
+        monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": [
+            dict(site=i, business=f"Co{i}", quote="Request a callback", verdict="direct") for i in range(6)]}))
+        monkeypatch.setattr(execute, "local_capability_reply", lambda name: {"body_md": "Disabled"})
+        assert "Disabled" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
+        assert read.await_count == 0
+        monkeypatch.setattr(execute, "local_capability_reply", lambda name: None)
+        assert asyncio.run(site_trial.delegated(vid, "stale")) is None
+        assert "6 matching" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
+        assert asyncio.run(site_trial.delegated(vid, "a")) is None
+        again = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
+        assert "6 matching" in again["body_md"]
+        assert read.await_count == 1
+        with db()() as session:
+            assert session.query(Experiment).filter_by(venture_id=vid, state="concluded").count() == 1
+            plan = current(session, session.get(Venture, vid))
+            assert plan["state"] == "explore"
+            assert "6 of 6" in plan["why"] and plan["next"] != selected

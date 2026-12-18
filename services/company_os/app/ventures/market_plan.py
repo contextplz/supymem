@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from urllib.parse import quote
 
 from sqlalchemy import select
@@ -21,7 +22,7 @@ def current(session, venture):
         Experiment.kind == ledger.KIND, Experiment.state == "concluded", Experiment.ended_at <= utcnow(),
     ))
     plan = decide(venture.id, rows, revision.id if revision else "")
-    if plan["state"] == "explore" and revision:
+    if plan["state"] == "explore" and revision and not plan["evidence"]:
         from app.ventures.idea_page import _shown
 
         fields = revision_fields(revision)
@@ -72,11 +73,32 @@ def _measurement(spec, saved, result):
     return (metric, cohort), passed, label
 
 
+def _website_result(saved, measured):
+    rule = saved["spec"]
+    goal = rule.get("min_sample")
+    target = (rule.get("success_threshold") or {}).get("value")
+    total, matches = saved["collected"], measured.get("phrase_matches")
+    if (not ledger._number(matches, integer=True) or not ledger._number(target, integer=True)
+            or not goal or not 0 < target <= goal or not total or not matches <= total <= goal):
+        return ("The website check is incomplete.", "There is no verified sample.",
+                "Check the search results and the access settings before retrying.")
+    detail = f"{matches:g} of {total:g} assessed sites contained the phrase. The target was {target:g} of {goal:g}."
+    if total < goal:
+        return ("The sample is incomplete.", detail,
+                f"Check {goal - total:g} more distinct businesses before deciding.")
+    if matches < target:
+        return ("Stop using this phrase to find buyers.", detail,
+                "Test a different observable sign of the problem before building.")
+    return ("Check whether the workflow costs customers time or money.", detail,
+            "Prepare a short interview about the last time the problem occurred and what it cost.")
+
+
 def decide(venture_id, rows, direction=""):
     from app.secrets.detect import looks_like_secret
 
     evidence, results = [], {}
     updated = None
+    sample = None
     for row in sorted(rows, key=lambda item: (as_utc(item.ended_at), item.id), reverse=True):
         ctx = ledger._ctx(row)
         if row.venture_id != venture_id or ctx.get("sample") or ctx.get("evidence_type") == "sample":
@@ -97,6 +119,9 @@ def decide(venture_id, rows, direction=""):
             label = "Public research"
             measured = result.get("measured")
             if isinstance(measured, dict):
+                if saved["spec"].get("metric") == "phrase_matches" and sample is None:
+                    sample = _website_result(saved, measured)
+                    label += " · " + sample[1]
                 complaints, retrieved = measured.get("qualifying_complaints"), measured.get("retrieved_sources")
                 if ledger._number(complaints, integer=True) and ledger._number(retrieved, integer=True):
                     label += f" · {complaints:g} qualifying complaints from {retrieved:g} search results"
@@ -104,7 +129,7 @@ def decide(venture_id, rows, direction=""):
             if measurement := _measurement(spec, saved, result):
                 cohort, passed, label = measurement
                 results.setdefault((cohort, title.casefold()), (passed, title))
-        label = f"{as_utc(row.ended_at).date()} · {label}"
+        label = f"{as_utc(row.ended_at).astimezone().date()} · {label}"
         evidence.append({"text": f"{label} · {title}", "href": f"/v/{venture_id}/experiments?experiment_id={quote(row.id, safe='')}"})
         updated = updated or as_utc(row.ended_at).isoformat()
 
@@ -130,6 +155,9 @@ def decide(venture_id, rows, direction=""):
         why = ("The saved results do not establish a winning approach. A quiet search cannot rule out demand."
                if evidence else "There is no measured result for this direction yet.")
         action = "Define a buyer, a concrete commitment and a stop rule before building."
+    if state == "explore" and sample:
+        plan, detail, action = sample
+        why = detail + " Website wording alone cannot establish demand."
     return {"state": state, "plan": plan, "why": why, "next": action, "evidence": evidence, "updated_at": updated}
 
 
@@ -160,6 +188,6 @@ def answer(venture_id, text):
         lines.append("**Evidence**\n" + "\n".join("- " + item["text"] for item in plan["evidence"][:5]))
     if len(timeline) > 1:
         lines.append("**Recent changes**\n" + "\n".join(
-            f"- {item['created_at'][:10]} · {item['source']} · {item['summary']}" +
+            f"- {datetime.fromisoformat(item['created_at']).astimezone().date()} · {item['source']} · {item['summary']}" +
             (f" · {item['reason']}" if item["reason"] else "") for item in timeline[:5]))
     return "\n\n".join(lines)
