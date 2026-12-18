@@ -689,6 +689,13 @@ def _apply(run_id: str, payload: dict):
             # Set before the branch: the repeat guard below can turn a question into a proposal.
             personal = (_project_intent(session, row.workspace_id, row.venture_id) == "personal"
                         and structured["project_intent"] == "personal")
+            test = ""
+            if (is_local() and not personal and parsed.case == "know" and not row.questions_asked
+                    and not payload.get("force_propose") and payload.get("first_question_fallback")):
+                from app.idea.agent import first_private_test
+                test = first_private_test(parsed.message, known)
+                if parsed.message.strip().lower().startswith("proposed private test"):
+                    parsed.message = test or CONFIRM
             if parsed.action == "proposal":
                 if row.state in {"reviewing", "proposing", "validating"}:
                     advance(session, row, "clarifying")
@@ -739,7 +746,7 @@ def _apply(run_id: str, payload: dict):
             from app.ventures.startup_review import enabled
             from app.ventures.journey_overrides import chose_customers, read as journey_choices
             from app.gstack import office_hours
-            new_questions = (parsed.action == "proposal" and not personal and enabled(session, row.venture_id)
+            new_questions = (parsed.action == "proposal" and not test and not personal and enabled(session, row.venture_id)
                              and (not is_local() or payload.get("first_question_fallback")
                                   or _chat_entry_deferred(session, row.workspace_id, row.venture_id)
                                   or chat_entry_goal(session, row.workspace_id, row.venture_id))
@@ -762,6 +769,8 @@ def _apply(run_id: str, payload: dict):
                 if saved_turn.kind == "question":
                     body, actions = _question_reply(saved_turn.text, question, saved_turn.id,
                                                    facts=current.get("founder_facts", {}), context=current)
+                    if test:
+                        body = test + "\n\n" + body
                     if row.questions_asked == 1 and not is_local():
                         body = "**Help me understand your idea better**\n\n" + body
                     if parsed.message.strip() and not is_local():
@@ -793,7 +802,7 @@ def _apply(run_id: str, payload: dict):
                     ChatMessage.workspace_id == row.workspace_id, ChatMessage.venture_id == row.venture_id,
                     ChatMessage.conversation_id == message.conversation_id, ChatMessage.role == "assistant",
                     ChatMessage.created_at >= row.created_at,
-                    ChatMessage.kind == "entry_pending").order_by(ChatMessage.created_at.desc()).limit(1)) if is_local() and row.questions_asked == 1 else None
+                    ChatMessage.kind == "entry_pending").order_by(ChatMessage.created_at.desc()).limit(1)) if is_local() and (test or row.questions_asked == 1) else None
                 if pending:
                     pending.kind, pending.body_md = message.kind, message.body_md
                     pending.actions_json, pending.citations_json = message.actions_json, message.citations_json
