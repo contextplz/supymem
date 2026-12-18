@@ -16,6 +16,7 @@ vm.runInNewContext(transpile(readFileSync(path.join(__dirname, "DiagramCard.tsx"
   require(name) {
     if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
     if (name === "react") return {};
+    if (name === "@/lib/saveBlob") return {};
     if (name === "@/lib/diagramSanitize") return { sanitizeDiagramSvg: svg => svg };
     if (name === "./DiagramCard.module.css") return { default: {} };
     throw new Error(name);

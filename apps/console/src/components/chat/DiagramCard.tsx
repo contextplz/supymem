@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { sanitizeDiagramSvg } from "@/lib/diagramSanitize";
+import { saveBlob } from "@/lib/saveBlob";
 import styles from "./DiagramCard.module.css";
 
 /** Chat message part: {type:"diagram", title:string, svg:string}. */
@@ -29,19 +30,6 @@ svg { width:100%; height:auto; display:block; font-family:system-ui,sans-serif; 
 .node:hover { opacity:.85; }
 [onclick]:focus-visible { outline:2px solid var(--text-secondary); outline-offset:2px; }
 `;
-
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  try {
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    try { link.click(); } finally { link.remove(); }
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-}
 
 export function renderDiagramPart(part: unknown, onPrompt: (text: string) => void) {
   if (!part || typeof part !== "object") return null;
@@ -140,7 +128,7 @@ export function DiagramCard({ title, svg, onPrompt }: {
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
       if (!blob) throw new Error("PNG unavailable");
-      downloadBlob(blob, `${filename}.png`);
+      if (!await saveBlob(blob, `${filename}.png`)) setNotice("Couldn’t save the PNG. Please try Download SVG.");
     } catch {
       setNotice("PNG download is unavailable. Please try Download SVG.");
     } finally {
@@ -152,10 +140,13 @@ export function DiagramCard({ title, svg, onPrompt }: {
   return <section className={styles.card} aria-label={`${heading} diagram`}>
     <header className={styles.header}>
       <h3 className={styles.title}>{heading}</h3>
-      <button className={styles.button} type="button" aria-label="Download SVG" onClick={() => {
+      <button className={styles.button} type="button" aria-label="Download SVG" disabled={exporting} onClick={async () => {
         setNotice("");
-        try { downloadBlob(new Blob([sanitized], { type: "image/svg+xml" }), `${filename}.svg`); }
-        catch { setNotice("Download is unavailable. Please try again."); }
+        setExporting(true);
+        if (!await saveBlob(new Blob([sanitized], { type: "image/svg+xml" }), `${filename}.svg`)) {
+          setNotice("Download is unavailable. Please try again.");
+        }
+        setExporting(false);
       }}>Download SVG</button>
       <button className={styles.button} type="button" aria-label="Download PNG" disabled={exporting} onClick={downloadPng}>Download PNG</button>
     </header>

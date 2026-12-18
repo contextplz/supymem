@@ -36,6 +36,9 @@ function card(overrides = {}, environment = {}) {
     require(name) {
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "./DiagramCard.module.css") return { default: {} };
+      if (name === "@/lib/saveBlob") return compile(path.join(__dirname, "../../lib/saveBlob.ts"), {
+        require: () => ({isLocalConsole: () => false}), document, URL: url, setTimeout: fn => timers.push(fn), ...environment,
+      });
       if (name === "@/lib/diagramSanitize") return { sanitizeDiagramSvg };
       if (name === "react") return {
         useId: () => "diagram-test",
@@ -168,7 +171,7 @@ test("the iframe bridge posts prompts/heights and adds keyboard-accessible inter
 
 test("SVG download contains only sanitized SVG, uses the title filename and releases its URL", async () => {
   const harness = card({ svg: '<svg><script>alert(1)</script><rect/></svg>' });
-  button(harness.render(), "Download SVG").props.onClick();
+  await button(harness.render(), "Download SVG").props.onClick();
   assert.equal(harness.downloads[0].blob.type, "image/svg+xml");
   assert.match(await harness.downloads[0].blob.text(), /<rect\/>/);
   assert.doesNotMatch(await harness.downloads[0].blob.text(), /script|alert/);
@@ -229,6 +232,6 @@ test("export failures show friendly recovery text without raw errors and re-enab
     assert.equal(button(tree, "Download PNG").props.disabled, false);
   }
   const harness = card({}, { URL: { createObjectURL() { throw new Error("private details"); } } });
-  button(harness.render(), "Download SVG").props.onClick();
+  await button(harness.render(), "Download SVG").props.onClick();
   assert.equal(elements(harness.render()).find(node => node.props.role === "status").props.children, "Download is unavailable. Please try again.");
 });

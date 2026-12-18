@@ -1,5 +1,6 @@
 import { desktopInvoke, desktopInvokeOrThrow, isDesktopShell as isNativeDesktopShell } from "./desktop.ts";
-import { encode as encodeFile, nativeFetch } from "./nativeTransport.ts";
+import { saveBlob, isInstalledExport } from "./saveBlob.ts";
+import { nativeFetch } from "./nativeTransport.ts";
 import { isTransientNativeIdentityFence } from "./apiFailure.ts";
 import { waitForChatRequest } from "./chatStop.ts";
 import { claimControlOutcome, settleControlOutcome } from "./controlOutcome.ts";
@@ -671,42 +672,15 @@ export async function authenticatedFetch(path: string, init: RequestInit = {}): 
 /** Fetch an authenticated file and hand it to the platform download UI. */
 export async function downloadFile(path: string, filename: string): Promise<boolean> {
   const scope = requestScope(), native = isDesktopShell();
-  const localDesktop = () => isLocalConsole() && isNativeDesktopShell();
-  const installed = localDesktop();
+  const installed = isInstalledExport();
   const current = () => scope.subject !== null && requestScopeCurrent(scope) && native === isDesktopShell()
-    && installed === localDesktop();
-  let preparedURL: string | null = null, handedOff = false;
+    && installed === isInstalledExport();
   try {
     if (!current()) return false;
     const r = await authenticatedFetch(path);
     if (!current() || !r.ok) return false;
-    const blob = await r.blob();
-    if (!current()) return false;
-    if (installed) {
-      if (!blob.size || blob.size > 32 * 1024 * 1024) return false;
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (!current()) return false;
-      const saved = await desktopInvoke<string>("save_local_export", { filename, content: encodeFile(bytes) });
-      if (!current() || !saved || typeof saved !== "string") return false;
-      await desktopInvoke("reveal_in_file_manager", { path: saved });
-      return true;
-    }
-    const url = URL.createObjectURL(blob);
-    preparedURL = url;
-    if (!current()) return false;
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    if (!current()) return false;
-    a.click();
-    handedOff = true;
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
+    return await saveBlob(await r.blob(), filename, current);
   } catch {
     return false;
-  } finally {
-    if (preparedURL && !handedOff) {
-      try { URL.revokeObjectURL(preparedURL); } catch { /* Cleanup cannot authorize a retired download. */ }
-    }
   }
 }
