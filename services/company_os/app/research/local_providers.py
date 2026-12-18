@@ -20,7 +20,7 @@ from core.clock import utcnow
 
 SEARCH_UNAVAILABLE = ("Your search could not finish. Retry your search. If you use built-in search and it keeps failing, "
     "open Settings > Keys and connections > Your search and page reader, choose Tavily or Exa, and save your Search API key.")
-SEARCH_LIMITED = "Your built-in search was limited. Try again in 30 minutes or add a search key for Tavily or Exa in Settings > Keys and connections > Your search and page reader."
+SEARCH_LIMITED = "Your built-in search was limited. Retry in 30 minutes, select your saved OpenAI connection or add a search key for Tavily or Exa in Settings > Keys and connections > Your search and page reader. Provider charges may apply."
 SEARCH_BUDGET_EXHAUSTED = "Narrow your audience and retry, or select Tavily or Exa and save its API key in Keys and connections > Search."
 READER_UNAVAILABLE = "Your page could not be read. Retry with another public URL."
 CUSTOMER_SEARCH_ENGINE_BUDGET = 20

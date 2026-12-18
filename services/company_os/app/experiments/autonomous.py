@@ -743,6 +743,7 @@ def select_runnable(snapshot, provider):
                 continue
             if kind == "reviews" and not _competitor_names(scan_icp):
                 continue
+            topic = snapshot.get("competitor_topic") if kind == "competitors" else ""
             hypothesis = _hypothesis(recipe["hypothesis_template"], scan_icp)
             variants = _variants(kind, recipe, scan_icp, snapshot)
             if not variants:
@@ -752,6 +753,9 @@ def select_runnable(snapshot, provider):
                 terms = _hypothesis_slots(query_icp)
                 variant["params"]["queries"] = recipe["query_builder"]({**query_icp,
                     "who": terms["who"], "problem": _search_phrase(terms["problem"])})[:MAX_SEARCHES]
+                if topic:
+                    variant["params"]["queries"] = [f"{topic} {suffix}" for suffix in
+                        ("software integrations", "tools pricing", "user complaints")]
             queries = [query for variant in variants for query in variant["params"]["queries"]]
             pages = recipe["pages"]
             page_price = (provider.scrape_micro if is_local() else metered.price_micro("firecrawl_scrape")) if pages else 0
@@ -771,6 +775,8 @@ def select_runnable(snapshot, provider):
                 continue
             scan_ceiling = len(queries) * search_price + pages * page_price * len(variants)
             broader = _broader_queries(_hypothesis_slots(scan_icp)) if kind in {"demand", "competitors"} else []
+            if topic:
+                broader = [f"{topic} alternatives", f"{topic} reviews"]
             scan_ceiling += len(broader) * search_price + (BROADER_PAGES * page_price if broader else 0)
             specs.append({**base, "icp": scan_icp, "scan": kind, "title": TITLES[kind], "hypothesis": founder_copy(hypothesis),
                     "catalog_key": recipe["catalog_key"], "source": "catalog", "question": recipe["question"],
@@ -788,6 +794,7 @@ def select_runnable(snapshot, provider):
                     "scan_ceiling_micro": scan_ceiling, "llm_ceiling_micro": llm_ceiling,
                     "ceiling_micro": scan_ceiling + llm_ceiling,
                     **({"approach": recipe["approach"]} if recipe.get("approach") else {}),
+                    **({"competitor_topic": topic} if topic else {}),
                     **({"broader_queries": broader} if broader else {}),
                     **({"reused_demand": cached} if cached else {}), "method": recipe["method"].format(pages=pages)})
     from app.connections import feedback_mining
@@ -813,11 +820,11 @@ def select_runnable(snapshot, provider):
     return specs + page_tests.available(snapshot) + channel_tests.available(snapshot) + tools.specs(snapshot)
 
 
-def available(venture_id):
+def available(venture_id, *, competitor_topic=""):
     snapshot = _snapshot(venture_id)
     if not snapshot:
         return []
-    specs = select_runnable(snapshot, _provider())
+    specs = select_runnable({**snapshot, "competitor_topic": competitor_topic}, _provider())
     specs = outreach_tests.saved_specs(venture_id, specs)
     with db()() as session:
         serialize_writes(session, key="market-experiments:" + venture_id)
@@ -827,7 +834,7 @@ def available(venture_id):
             context = json.loads(row.context or "{}")
             saved = context.get("spec") if isinstance(context.get("spec"), dict) else {}
             if (context.get("runner") == "system" and saved.get("id") == row.id and row.id not in known
-                    and (context.get("claimed") or context.get("result") or context.get("error") or row.state != "proposed" or context.get("belief_plan_id") or context.get("exploration_round_id"))):
+                    and (saved.get("competitor_topic") or context.get("claimed") or context.get("result") or context.get("error") or row.state != "proposed" or context.get("belief_plan_id") or context.get("exploration_round_id"))):
                 specs.append(saved)
                 known.add(row.id)
         for spec in specs:
@@ -859,6 +866,8 @@ def _run_blocked_reason(session, spec):
     for previous in session.scalars(select(Experiment).where(Experiment.venture_id == spec["venture_id"],
             Experiment.workspace_id == spec["workspace_id"], Experiment.id != spec["id"], Experiment.kind == ledger.KIND)):
         saved = json.loads(previous.context or "{}")
+        if saved.get("error") and saved.get("retryable") and (saved.get("spec") or {}).get("runner") == "scan":
+            continue
         history.append({**(saved.get("spec") or saved), "hypothesis": previous.hypothesis,
             "venture_id": previous.venture_id, "state": saved.get("outreach_state") or
             ("running" if previous.state == "proposed" and saved.get("claimed") else previous.state),
@@ -943,7 +952,26 @@ def failure_reply(spec):
 
 
 def prepare(venture_id, experiment_id):
-    spec = next((item for item in available(venture_id) if item["id"] == experiment_id), None)
+    specs = available(venture_id)
+    spec = next((item for item in specs if item["id"] == experiment_id), None)
+    changed_provider = None
+    if is_local() and spec and spec.get("retryable") and spec.get("runner") == "scan":
+        provider = _provider()
+        if not provider:
+            return _reply(_local_blocked_message("research"), kind="experiment_blocked")
+        if provider.name != spec.get("provider"):
+            if spec.get("competitor_topic"):
+                specs = available(venture_id, competitor_topic=spec["competitor_topic"])
+            # Reuse the current proposal, including its price and fingerprint. A
+            # previous confirmation cannot authorize a different search provider.
+            previous = spec
+            spec = next((item for item in specs if item.get("provider") == provider.name
+                         and item.get("runner") == "scan" and all(item.get(key) == previous.get(key)
+                             for key in ("scan", "direction", "queries", "broader_queries", "icp"))), None)
+            if not spec:
+                return _reply("Your search settings or idea changed. Ask for a new scan to review the current plan.",
+                              kind="experiment_blocked")
+            changed_provider = {"openai": "OpenAI", "duckduckgo": "built-in search"}.get(provider.name, provider.name.title())
     if not spec:
         raise ValueError("experiment_not_runnable")
     if is_local() and spec.get("result"):
@@ -974,7 +1002,8 @@ def prepare(venture_id, experiment_id):
             spec["catalog_key"] == "E26" and not spec["runner_params"].get("booking_link")):
         return outreach_tests.confirmation(spec)
     variant_count = max(1, len(spec.get("variants") or []))
-    execution = (f"I will search up to {len(spec['queries'])} public queries and read up to {spec['pages'] * variant_count} source pages across {variant_count} test {'variation' if variant_count == 1 else 'variations'}."
+    broader = spec.get("broader_queries") or []
+    execution = (f"I will search up to {len(spec['queries']) + len(broader)} public queries and read up to {spec['pages'] * variant_count + (BROADER_PAGES if broader else 0)} source pages across {variant_count} test {'variation' if variant_count == 1 else 'variations'}."
                  if spec.get("runner") == "scan" else spec["method"] if spec.get("runner") == "outreach_split"
                  else "I will read your recorded results.")
     new_scan = bool(RECIPES.get(spec.get("scan"), {}).get("approach"))
@@ -986,10 +1015,13 @@ def prepare(venture_id, experiment_id):
     if spec.get("reused_demand"):
         execution = "I will reuse your saved demand scan to group public communities, without new searches or reading new pages."
     if is_local():
+        if changed_provider:
+            cost = " Your provider may charge for this run." if spec["ceiling_micro"] else ""
+            execution = f"Search changed to {changed_provider}.{cost} {execution}"
         return {**_reply(f"I will run your {spec['title'].lower()}. {execution} Choose Run it for me to start."),
             "actions": [{"label": "Run it for me", "action": "experiment.run", "payload": {"experiment_id": spec["id"],
                 "fingerprint": spec["fingerprint"], "ceiling_micro": spec["ceiling_micro"],
-                **({"variants": spec["variants"]} if spec.get("runner") == "outreach_split" else {})}, "style": "primary"}]}
+                **({"variants": spec["variants"]} if spec.get("runner") == "outreach_split" else {})}, "style": "ghost" if changed_provider else "primary"}]}
     card = ConfirmationCard.for_action(get_action("experiment.run"),
         interpretation=f"I can run this experiment for you. {execution}",
         consequences=[spec["hypothesis"] if new_scan else f"Hypothesis: {spec['hypothesis']}", spec["method"], "No outreach is sent and nothing is published.",
@@ -1473,6 +1505,9 @@ async def _scan(spec, provider):
         context = {**icp, "audience": icp["who"], "mode": "B2C" if journey._consumer(icp) else "B2B",
                    "_window_start": params.get("window_start"), "_window_end": params.get("window_end")}
         seen, sources, alternatives, inspected = set(), [], [], []
+        if spec.get("competitor_topic"):
+            icp = {**icp, "problem": spec["competitor_topic"]}
+            context["problem"] = icp["problem"]
         prior = plan.fallback({"problem": icp["problem"], "customer": icp["who"]})
 
         async def gather(queries, recency, page_limit, read_context):
@@ -1505,7 +1540,10 @@ async def _scan(spec, provider):
                             inspected.append({"url": hit["url"], "title": hit.get("title") or urlsplit(hit["url"]).hostname})
                 if spec["scan"] == "competitors":
                     evidence = {**hit, "snippet": text}
-                    if entity_key(hit["url"]) and _offering_page(evidence) and relevant_company_lead(prior, evidence):
+                    product = (not local or (any(row["url"] == hit["url"] for row in inspected)
+                        and not urlsplit(hit["url"]).path.lower().endswith(".pdf")
+                        and re.search(r"\b(?:software|integration|platform|start (?:a )?free trial|book a demo|pricing)\b", text, re.I)))
+                    if product and entity_key(hit["url"]) and _offering_page(evidence) and relevant_company_lead(prior, evidence):
                         alternatives.append({"url": hit["url"], "title": hit.get("title") or urlsplit(hit["url"]).hostname})
                 extractor = {"complaint": _complaint, "posting": _posting, "review_theme": _review,
                              "price": _price, "workaround": _workaround, "postmortem": _postmortem,

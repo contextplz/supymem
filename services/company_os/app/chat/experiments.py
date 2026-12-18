@@ -1562,7 +1562,15 @@ def scan_prepare(venture_id: str, text: str) -> dict[str, Any] | None:
             return _reply(autonomous._local_blocked_message("research"), kind="experiment_blocked")
     if blocked := _idea_gate(venture_id):
         return blocked
-    spec = next((item for item in autonomous.available(venture_id) if item.get("scan") == scan), None)
+    topic = ""
+    if is_local() and scan == "competitors":
+        from app.secrets.detect import looks_like_secret
+        # Only the explicit search subject goes to the search service.
+        match = re.search(r"\b(?:tools|software|apps|competitors|alternatives) (?:for|to) ([\w +&'-]{3,140})(?=[.!?;]|$)", text, re.I)
+        if match and len(match[1].split()) >= 2 and not looks_like_secret(match[1]):
+            topic = " ".join(match[1].split())
+    options = autonomous.available(venture_id, competitor_topic=topic) if topic else autonomous.available(venture_id)
+    spec = next((item for item in options if item.get("scan") == scan), None)
     if spec:
         return autonomous.prepare(venture_id, spec["id"])
     if is_local():

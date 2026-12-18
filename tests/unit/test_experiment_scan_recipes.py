@@ -751,3 +751,64 @@ def test_local_scan_explains_search_limits_without_recommending_an_unrelated_act
     assert asyncio.run(autonomous._scan(spec, provider))["error"] == SEARCH_LIMITED
     line = autonomous._outcome_line(spec, {"priced_products": 0, "events": 0})
     assert "what each seller charges" in line and "these people" not in line
+
+
+def test_local_retry_after_search_provider_change(research_snapshot, monkeypatch):
+    from app.experiments import autonomous
+    from app.state import db
+    from app.db.supymem_models import Experiment
+
+    vid = research_snapshot["venture_id"]
+    monkeypatch.setattr(autonomous, "is_local", lambda: True)
+    monkeypatch.setattr(autonomous, "_snapshot", lambda _: research_snapshot)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    monkeypatch.setattr(autonomous, "autopilot_enabled", lambda: True)
+    provider = SimpleNamespace(name="duckduckgo", search_micro=0, scrape_micro=0)
+    monkeypatch.setattr(autonomous, "_provider", lambda: provider)
+    def proposal():
+        return next(s for s in autonomous.available(vid) if s["scan"] == "competitors")
+    old = proposal()
+    with db()() as session:
+        row = session.get(Experiment, old["id"])
+        row.state = "running"
+        row.context = json.dumps(dict(json.loads(row.context), claimed=True, error="limited", retryable=True))
+        session.commit()
+    provider.name, provider.search_micro = "openai", 100
+    new = proposal()
+    assert new["id"] != old["id"] and new["ceiling_micro"] > 0
+    prepared = autonomous.prepare(vid, old["id"])
+    action, = prepared["actions"]
+    assert action["payload"]["experiment_id"] == new["id"]
+    assert action["payload"]["ceiling_micro"] == new["ceiling_micro"]
+    assert action["payload"]["fingerprint"] == new["fingerprint"]
+    assert action["style"] != "primary" and "OpenAI" in prepared["body_md"]
+    searches = len(new["queries"]) + len(new.get("broader_queries", []))
+    assert f"up to {searches} public queries" in prepared["body_md"]
+
+
+def test_requested_competitor_scope_survives_queue_and_rejects_non_products(research_snapshot, monkeypatch):
+    from app.chat import experiments
+    from app.experiments import autonomous
+
+    vid = research_snapshot["venture_id"]
+    monkeypatch.setattr(autonomous, "_snapshot", lambda _: research_snapshot)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    monkeypatch.setattr(autonomous, "autopilot_enabled", lambda: True)
+    topic = "carrier invoice audits" if research_snapshot["journey"]["icp"]["mode"] == "company" else "cycling route planning"
+    queries = []
+    async def search(query, **options):
+        queries.append(query)
+        return [{"url": "https://guide.example/manual.pdf", "title": topic},
+                {"url": "https://forum.example/community/refunds", "title": topic},
+                {"url": "https://vendor.example/product", "title": topic + " software"}]
+    async def scrape(url):
+        return topic + (" software. Start a free trial." if "vendor." in url else " user discussion.")
+    provider = SimpleNamespace(name="openai", search_micro=100, scrape_micro=0, search=search, scrape=scrape)
+    monkeypatch.setattr(autonomous, "_provider", lambda: provider)
+    reply = experiments.scan_prepare(vid, f"Run a competitor scan. Find existing tools for {topic}. Keep this private.")
+    action, = reply["actions"]
+    spec = next(s for s in autonomous.available(vid) if s["id"] == action["payload"]["experiment_id"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert queries and all(topic in q and "private" not in q for q in queries)
+    assert [item["url"] for item in result["by_variant"][0]["alternatives"]] == ["https://vendor.example/product"]
+    assert result["complaints"] == 0
