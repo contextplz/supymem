@@ -387,7 +387,10 @@ def _onboarding_progress(intake: dict, text: str = "", original_source: str = ""
             return {"completed": [], "assumptions": [], "question": decision["question"],
                     "field": decision["field"], "choices": decision["examples"]}
         if decision["action"] == "discover":
-            return {"completed": [], "assumptions": [], "question": intake["founder_line"],
+            question = intake["founder_line"]
+            if len(decision["ideas"]) == 1:
+                question += " " + no_dashes(decision["ideas"][0]["first_test"].strip())
+            return {"completed": [], "assumptions": [], "question": question,
                     "field": "context", "choices": intake.get("choices", [])}
         if decision["action"] != "ask":
             return {}
@@ -940,6 +943,7 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
         guard_entry_input(source or "")
     parent_id = None
     previous_intake = None
+    chosen_idea = None
     if previous_proposal_id:
         with db()() as session:
             parent = session.get(EntryChatProposal, previous_proposal_id)
@@ -952,6 +956,14 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
 
                     metadata = json.loads(parent.receipt_json or "{}")
                     prior = metadata.get("intake") or {}
+                    # Only an exact click on this founder’s saved option can skip reclassification.
+                    if (is_local() and not target_venture_id and not source
+                            and (prior.get("next_step") or {}).get("action") == "discover"):
+                        from app.idea.agent import ASSUMED
+                        for option in prior.get("choices", []):
+                            if body == parent.text + "\nContext: " + ASSUMED + option:
+                                chosen_idea = ASSUMED + option
+                                break
                     if prior.get("website_answers"):
                         sites = _owned_urls(parent.text) or _owned_urls(metadata.get("original_source") or "")
                         website_source = prior.get("extracted", {}).get("existing_site_url") or (sites[0] if len(sites) == 1 else None)
@@ -981,6 +993,14 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
         if recovered is not None and recovered["output"] is not None:
             stale_decision = recovered["output"]
     intake = stale_decision
+    if intake is None and chosen_idea:
+        from app.intake.smart import Extracted, IntakeResult, NextStep, classify_fallback
+
+        fallback = classify_fallback(body)
+        if fallback.path != "refuse":
+            intake = IntakeResult(path="startup", confidence=1, extracted=Extracted(idea=chosen_idea),
+                founder_line="Let’s test the offer you chose.", button_label="Review your idea",
+                next_step=NextStep(situation="clear_idea", action="continue")).to_dict()
     if intake is None and target_venture_id:
         from app.chat.idea_bridge import pending_question
         from app.intake.smart import classify_fallback

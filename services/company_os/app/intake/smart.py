@@ -92,8 +92,8 @@ class NextStep(StrictModel):
             raise ValueError("ask one question with distinct examples")
         if any(not example.strip() or len(example) > 300 for example in self.examples):
             raise ValueError("unbounded next-step example")
-        if self.action == "discover" and len(self.ideas) != 3:
-            raise ValueError("discover three grounded ideas")
+        if self.action == "discover" and len(self.ideas) not in (1, 3):
+            raise ValueError("recommend one idea or compare three")
         if self.situation == "no_idea" and (self.action not in {"ask", "discover"} or self.field == "customer"):
             raise ValueError("discover an idea before asking about its audience")
         if self.situation == "no_idea" and self.action == "ask" and self.field != "context":
@@ -148,8 +148,9 @@ class IntakeResult(StrictModel):
             raise ValueError("founder_line must be one sentence")
         if len(self.button_label.split()) > 4:
             raise ValueError("button label is too long")
-        if self.choices and (len(self.choices) < 2 or any(not c.strip() or len(c) > 300 for c in self.choices)):
-            raise ValueError("provide two or three bounded choices")
+        single_pick = self.next_step and self.next_step.action == "discover" and len(self.next_step.ideas) == 1
+        if self.choices and ((len(self.choices) == 1 and not single_pick) or any(not c.strip() or len(c) > 300 for c in self.choices)):
+            raise ValueError("provide bounded choices")
         if set(self.onboarding_options) - {"offer", "customer"} or any(
                 not 2 <= len(options) <= 3 or len(set(options)) != len(options)
                 or any(not option.strip() or len(option) > 300 for option in options)
@@ -1344,15 +1345,14 @@ A stated area or problem is also a vague_idea, even when hedged with uncertainty
 Keep that direction as the idea and ask a grounded next question, with every
 offered option in the stated area. At any discovery step, a product or problem
 sentence exits no_idea immediately; preserve their earlier context as well.
-For no_idea, ask ONE specific question about their skills, interests or observed
-problems with 2 or 3 grounded example answers, or discover exactly 3 tailored ideas
-using ideas (title, problem, customer, offer, first_test). These are untested options,
-not founder evidence or a chosen product. Background alone is not a product.
-Suggest only ambitious startups in enterprise software, healthcare, fintech,
-hardware, deep tech, space, security, developer tools or climate. Connect your
-background to a problem in these sectors, not local services, courses or generic
-consumer conveniences. Keep safety and regulatory requirements explicit.
-Keep each idea short and specific so you can compare all three at a glance.
+For no_idea, if asked to pick or decide, use discover immediately with ONE
+recommendation. If asked for alternatives, use discover with three, strongest first.
+If a background question was skipped, use discover without asking again.
+Otherwise ask at most one useful background question with 2 or 3 examples.
+Each idea is an untested hypothesis, never evidence. Respect time, budget, skills,
+access and requested business type, including services. Use a short offer with
+a proposed price, a specific customer, a problem and a one-sentence first_test
+with a measurable stop rule. Never claim to have performed the test.
 For a vague idea ask the most useful specific question, not automatically audience.
 For a clear idea continue if you know enough; do not invent another required step.
 For an existing product use observed website evidence and their actual goal.
@@ -1826,7 +1826,8 @@ def _validated_result(data: object, text: str, context: PageContext, fallback: I
         elif step.action == "discover":
             from app.idealab.generate import discovery_options
             result.path, result.choices = "clarify", discovery_options(step.ideas)
-            result.founder_line = "These are untested ideas based on what you shared, which would you pick or refine?"
+            result.founder_line = ("I’d start with this untested offer." if len(step.ideas) == 1 else
+                                  "These are untested ideas based on what you shared, which would you pick or refine?")
         elif step.action == "search":
             from app.chat.intent import find_customers_request
             if not find_customers_request(re.split(r"\n(?:Audience|Clarification|Context):\s*", text, flags=re.I)[-1]):

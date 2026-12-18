@@ -1646,3 +1646,40 @@ def test_paid_venture_reuses_the_onboarding_answer(tmp_path, monkeypatch):
         assert "What do customers pay" not in receipt["message"]
         assert "price" in receipt["message"]
         assert receipt["button_label"] == "Plan the test"
+
+
+@pytest.mark.parametrize("offer, customer", [
+    ("$150 software renewal audit", "small design agencies"),
+    ("$90 move-out photo checklist", "independent property managers"),
+])
+def test_delegated_discovery_shows_one_testable_hypothesis(client, monkeypatch, offer, customer):
+    from app.intake import smart
+
+    opening = ("I don’t have an idea yet. Pick one practical B2B service I can sell as a solo founder "
+               "with 5 hours a week and no existing audience. Choose the customer and price yourself, "
+               "then test whether it is worth pursuing. Do the private work while I’m away. "
+               "Do not contact anyone, publish anything or sign me up for anything." if customer == "small design agencies"
+               else "I have five hours a week. Pick a service I could sell and tell me how to test it.")
+    first_test = "Stop if fewer than two of five buyers agree to a paid trial."
+
+    calls = []
+    async def propose(text, *_args, **_kwargs):
+        calls.append(text)
+        result = smart.classify_fallback(text).to_dict()
+        if text == opening:
+            result["next_step"] = {"situation": "no_idea", "action": "discover", "ideas": [{
+                "title": "Trial", "offer": offer, "customer": customer,
+                "problem": "Manual checks take too long", "first_test": first_test}]}
+        return result
+
+    monkeypatch.setattr(smart, "_call_model", propose)
+    result = preview(client, opening)
+    assert result["onboarding_choices"] == [f"{offer} for {customer}"]
+    assert first_test in result["onboarding_question"]
+    assert "untested" in result["onboarding_question"]
+    assert result["status"] == "clarify"
+    selection = opening + "\nContext: Assumed: " + result["onboarding_choices"][0]
+    picked = client.post("/entry/chat/preview", json={"text": selection, "previous_proposal_id": result["id"]}).json()
+    assert calls == [opening]
+    assert picked["status"] == "proposal"
+    assert not picked["proposal"].get("onboarding_question")

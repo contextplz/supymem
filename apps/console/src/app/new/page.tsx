@@ -61,9 +61,8 @@ function historyTurns(items: EntryHistoryItem[]): Turn[] {
 function WelcomeIntro() {
   return <>
     <h2>What is your idea?</h2>
-    <p className={styles.value}>Clarify your idea, review the open questions, then find customers and book a first call.</p>
-    <p>Share your website, attach files, or tell us your idea by voice.</p>
-    <p className={styles.hint}>Already have customers or a website? Mention them here, for example how many customers you have and your site's address, and Supymem will start from where you are.</p>
+    <p className={styles.value}>Tell me what you’re building, share your website or describe your first customers.</p>
+    <p className={styles.hint}>No idea yet? Try “I have five hours a week. Pick a service I could sell and tell me how to test it.”</p>
   </>;
 }
 
@@ -621,7 +620,7 @@ function NewVentureConversation({ targetVentureId, freshStart = false, resume }:
         {clarification && !clarification.question?.trim() && <p>The next question did not arrive. <button type="button" disabled={busy} onClick={() => void loadHistory()}>Ask me the questions again</button></p>}
         {draft.length > IDEA_MAX_CHARS * 0.8 && <p className={styles.muted} role="status">{draft.length.toLocaleString()} / {IDEA_MAX_CHARS.toLocaleString()} characters{draft.length > IDEA_MAX_CHARS ? ". Too long to send; trim it to the core idea." : ""}</p>}
         {(clarification || clarificationCount > 0 || turns.some(turn => ["pending", "clarify"].includes(turn.proposal?.state || ""))) && <div className={styles.entryHelpers}>
-          {clarification && <p id="entry-answer-hint" role="status">{clarification.choices.length ? "Pick an answer or type your own." : "Type or speak your answer below."}</p>}
+          {clarification && <p id="entry-answer-hint" role="status">{clarification.choices.length === 1 ? "Choose this offer or type a different one." : clarification.choices.length ? "Pick an answer or type your own." : "Type or speak your answer below."}</p>}
           {clarification?.field && <button type="button" className="ghost" data-usage-control="onboarding_skip" disabled={busy} onClick={() => void answerQuestion([composeIdeaAnswer(selectedChoices, draft).trim(), "Skip this question"].filter(Boolean).join("\n"))}>I'm not sure, continue with what I shared</button>}
           {(clarificationCount > 0 || turns.some(turn => ["pending", "clarify"].includes(turn.proposal?.state || ""))) && <button type="button" className="ghost" data-usage-control="onboarding_back" disabled={busy} onClick={() => void back()}>Back</button>}
         </div>}
