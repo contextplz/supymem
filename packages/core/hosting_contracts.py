@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
-from pathlib import PurePosixPath
 import re
+from pathlib import PurePosixPath
+from typing import TypedDict
 
+from core.artifact_policy import ManifestEntry
 from core.artifact_snapshot import canonical, manifest_digest, validate_manifest
 from core.static_qa_contracts import STATIC_MEDIA
 
@@ -24,6 +26,26 @@ MAX_PUBLIC_PATH = 512
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,46}[a-z0-9]")
 _ID = re.compile(r"(?:app|dep)_[a-z0-9]{8,40}")
 _FILE = re.compile(r"[A-Za-z0-9_~-][A-Za-z0-9._~-]*")
+
+
+class PublicFile(ManifestEntry):
+    content_type: str
+
+
+class PublicManifest(TypedDict):
+    v: int
+    source_manifest_digest: str
+    files: list[PublicFile]
+    total_bytes: int
+
+
+class HostMapping(TypedDict):
+    v: int
+    app: str
+    deployment: str
+    generation: int
+    prefix: str
+    enabled: bool
 
 
 class HostingRejected(ValueError):
@@ -57,11 +79,11 @@ def public_path(path: str) -> str:
     return path
 
 
-def public_manifest(manifest: list[dict]) -> dict:
+def public_manifest(manifest: list[ManifestEntry]) -> PublicManifest:
     """Validate an already attested QA source, without guessing a build folder."""
     validate_manifest(manifest)
     pages = []
-    files = []
+    files: list[PublicFile] = []
     for item in manifest:
         path = public_path(item["path"])
         if path.endswith(".html"):
@@ -73,7 +95,7 @@ def public_manifest(manifest: list[dict]) -> dict:
             "total_bytes": sum(item["size_bytes"] for item in manifest)}
 
 
-def host_mapping(*, app_id: str, deployment_id: str, generation: int, enabled: bool) -> dict:
+def host_mapping(*, app_id: str, deployment_id: str, generation: int, enabled: bool) -> HostMapping:
     if (not isinstance(app_id, str) or not _ID.fullmatch(app_id) or not app_id.startswith("app_")
             or not isinstance(deployment_id, str) or not _ID.fullmatch(deployment_id) or not deployment_id.startswith("dep_")
             or type(generation) is not int or not 1 <= generation <= 2**31 - 1 or type(enabled) is not bool):
@@ -82,7 +104,7 @@ def host_mapping(*, app_id: str, deployment_id: str, generation: int, enabled: b
             "prefix": f"published/{app_id}/{deployment_id}", "enabled": enabled}
 
 
-def validate_mapping(raw: str) -> dict:
+def validate_mapping(raw: str) -> HostMapping:
     if not isinstance(raw, str) or len(raw.encode()) > KVS_VALUE_BYTES:
         raise HostingRejected("hosting_mapping_invalid")
     try:
@@ -98,7 +120,7 @@ def validate_mapping(raw: str) -> dict:
         raise HostingRejected("hosting_mapping_invalid") from exc
 
 
-def check_mapping_capacity(hostname: str, value: dict, *, total_bytes: int, replaced_bytes: int = 0) -> bytes:
+def check_mapping_capacity(hostname: str, value: HostMapping, *, total_bytes: int, replaced_bytes: int = 0) -> bytes:
     """Require measured KVS usage before a publish operation can copy or switch."""
     if (not isinstance(hostname, str) or not any(
             hostname.endswith("." + domain) and public_hostname(hostname[:-(len(domain) + 1)], domain) == hostname

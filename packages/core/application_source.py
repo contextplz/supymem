@@ -7,7 +7,7 @@ Generated source cannot replace the runtime, Dockerfile or dependency lock.
 import ast
 from pathlib import Path, PurePosixPath
 
-from .artifact_policy import ArtifactRejected
+from .artifact_policy import ArtifactRejected, ManifestEntry
 from .artifact_snapshot import import_source, validate_manifest
 
 REQUIRED = {"product/__init__.py", "product/routes.py", "product/static/index.html"}
@@ -21,7 +21,7 @@ RECORD_SERVICES = {
 RECORD_DICT_FIELDS = {"id", "kind", "payload", "created_at", "updated_at"}
 
 
-def _reject_record_object_access(tree: ast.AST) -> None:
+def _reject_record_object_access(tree: ast.Module) -> None:
     """The platform record service returns dictionaries, never model objects.
 
     Follow the common local aliases and helper calls so a generated route cannot
@@ -67,10 +67,7 @@ def _reject_record_object_access(tree: ast.AST) -> None:
                     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                     if value is not None and uses_record(value, names):
                         names.update(target.id for target in targets if isinstance(target, ast.Name))
-                elif isinstance(node, (ast.For, ast.AsyncFor)) and uses_record(node.iter, names):
-                    if isinstance(node.target, ast.Name):
-                        names.add(node.target.id)
-                elif isinstance(node, ast.comprehension) and uses_record(node.iter, names):
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)) and uses_record(node.iter, names):
                     if isinstance(node.target, ast.Name):
                         names.add(node.target.id)
             if len(names) == before:
@@ -121,7 +118,7 @@ def _reject_record_endpoint_imports(tree: ast.AST) -> None:
             raise ArtifactRejected("artifact_product_route_contract_invalid")
 
 
-def literal_product_routes(tree: ast.AST) -> dict[str, set[str]]:
+def literal_product_routes(tree: ast.Module) -> dict[str, set[str]]:
     """Return literal router paths as mounted by the fixed product scaffold."""
     _reject_record_endpoint_imports(tree)
     _reject_record_object_access(tree)
@@ -137,13 +134,13 @@ def literal_product_routes(tree: ast.AST) -> dict[str, set[str]]:
             if not decorator.args or not isinstance(decorator.args[0], ast.Constant) or not isinstance(decorator.args[0].value, str):
                 continue
             path = decorator.args[0].value
-            if not path.startswith("/") or path.startswith("//") or path.startswith("/api/") or "?" in path or "#" in path:
+            if not path.startswith("/") or path.startswith(("//", "/api/")) or "?" in path or "#" in path:
                 raise ArtifactRejected("artifact_product_route_contract_invalid")
             routes.setdefault(decorator.func.attr, set()).add(path)
     return routes
 
 
-def validate_product_manifest(manifest: list[dict]) -> None:
+def validate_product_manifest(manifest: list[ManifestEntry]) -> None:
     validate_manifest(manifest)
     paths = {row["path"] for row in manifest}
     if not REQUIRED <= paths:
@@ -161,8 +158,8 @@ def validate_product_manifest(manifest: list[dict]) -> None:
             raise ArtifactRejected("application_python_source_required")
 
 
-def import_product(blob: bytes, destination: Path, *, manifest: list[dict], sha256: str, size_bytes: int,
-                   exact_secrets=()):
+def import_product(blob: bytes, destination: Path, *, manifest: list[ManifestEntry], sha256: str, size_bytes: int,
+                   exact_secrets: tuple[str, ...] = ()) -> list[ManifestEntry]:
     validate_product_manifest(manifest)
     return import_source(blob, destination, manifest=manifest, sha256=sha256,
                          size_bytes=size_bytes, exact_secrets=exact_secrets)

@@ -7,28 +7,40 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from pathlib import Path
 import re
 import zipfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
-from .artifact_policy import DEFAULT_LIMITS, ArtifactLimits, ArtifactRejected, extract_zip, inspect_blob, read_file, safe_name, tree_manifest
+from .artifact_policy import (
+    DEFAULT_LIMITS,
+    ArtifactLimits,
+    ArtifactRejected,
+    ManifestEntry,
+    extract_zip,
+    inspect_blob,
+    read_file,
+    safe_name,
+    tree_manifest,
+)
 
 SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".next", "dist", "build", ".tmux", ".tmp"})
 
 
-def canonical(value) -> bytes:
+def canonical(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
-def manifest_digest(manifest: list[dict]) -> str:
+def manifest_digest(manifest: Sequence[Mapping[str, object]]) -> str:
     return hashlib.sha256(canonical(manifest)).hexdigest()
 
 
-def validate_manifest(value: object) -> list[dict]:
+def validate_manifest(value: object) -> list[ManifestEntry]:
     limits = DEFAULT_LIMITS
     if not isinstance(value, list) or not 1 <= len(value) <= limits.max_files:
         raise ArtifactRejected("artifact_manifest_invalid")
-    previous, total, components = "", 0, {}
+    components: dict[str, str] = {}
+    previous, total = "", 0
     from .artifact_policy import _record_components
     for item in value:
         if not isinstance(item, dict) or set(item) != {"path", "size_bytes", "sha256"}:
@@ -47,7 +59,7 @@ def validate_manifest(value: object) -> list[dict]:
 
 def freeze_source(root: Path, *, exact_secrets: tuple[str, ...] = (),
                   skip_dirs: frozenset[str] = SKIP_DIRS,
-                  omit_credential_paths: bool = False) -> tuple[list[dict], bytes]:
+                  omit_credential_paths: bool = False) -> tuple[list[ManifestEntry], bytes]:
     manifest = sorted(tree_manifest(root, skip_dirs=skip_dirs, exact_secrets=exact_secrets,
                                     omit_credential_paths=omit_credential_paths), key=lambda x: x["path"])
     validate_manifest(manifest)
@@ -72,8 +84,8 @@ def freeze_source(root: Path, *, exact_secrets: tuple[str, ...] = (),
     return manifest, raw
 
 
-def import_source(blob: bytes, destination: Path, *, manifest: list[dict], sha256: str, size_bytes: int,
-                  exact_secrets: tuple[str, ...] = ()) -> list[dict]:
+def import_source(blob: bytes, destination: Path, *, manifest: list[ManifestEntry], sha256: str, size_bytes: int,
+                  exact_secrets: tuple[str, ...] = ()) -> list[ManifestEntry]:
     validate_manifest(manifest)
     if (type(size_bytes) is not int or size_bytes != len(blob) or size_bytes > DEFAULT_LIMITS.max_archive_bytes
             or hashlib.sha256(blob).hexdigest() != sha256):
