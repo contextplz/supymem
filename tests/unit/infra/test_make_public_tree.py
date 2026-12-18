@@ -406,34 +406,20 @@ def test_gitleaks_document_and_fixture_paths_are_scoped(tmp_path, domain):
     assert _gitleaks(str(scanner), "dir", source, config_path, tmp_path / "report.json") == set()
 
 
-@pytest.mark.parametrize("domain", ["wholesale.example", "gardening.example"])
-def test_public_make_setup_and_hosted_guard(tmp_path, domain):
-    tree = tmp_path / domain
-    for directory in ("apps/console", "apps/desktop", "scripts/desktop"):
-        (tree / directory).mkdir(parents=True)
-    shutil.copyfile(ROOT / "Makefile", tree / "Makefile")
-    (tree / "scripts/desktop/build_runtime.py").touch()
-    make = ["make", "PYTHON=true", "PY=true", "PIP=true", "PNPM=true"]
-    setup = subprocess.run([*make, "setup"], cwd=tree, capture_output=True, text=True)
-    assert setup.returncode == 0 and not setup.stderr
-    build = subprocess.run([*make, "desktop-build-hosted"], cwd=tree, capture_output=True, text=True)
-    assert build.returncode != 0
-    assert build.stdout.strip() == "Your public source does not include the hosted desktop build. Build your local installer with ./start --build."
-    help_result = subprocess.run([*make, "help"], cwd=tree, capture_output=True, text=True, check=True)
-    assert "llm-adapter" not in help_result.stdout
-    assert "skills-fetch" not in help_result.stdout
-    assert "qm-dev" not in help_result.stdout
-    qm = subprocess.run([*make, "qm-dev"], cwd=tree, capture_output=True, text=True)
-    assert qm.returncode != 0 and "Run ./start" in qm.stderr
-    (tree / "tests/unit").mkdir(parents=True)
-    (tree / "tests/unit/test_ids.py").touch()
-    local_tests = subprocess.run([*make, "-n", "test"], cwd=tree, capture_output=True, text=True, check=True)
-    assert re.findall(r"tests/unit/\S+", local_tests.stdout) == ["tests/unit/test_ids.py"]
-    for target, next_step in (("skills-fetch", "private checkout"), ("canary-test", "make test"),
-                              ("smoke", "scripts/desktop/smoke_local_stack.py")):
-        missing = subprocess.run([*make, target], cwd=tree, capture_output=True, text=True)
-        assert missing.returncode != 0
-        assert next_step in missing.stdout
+def test_contributor_commands_use_locked_local_dependencies_and_report_errors(tmp_path):
+    shutil.copyfile(ROOT / "Makefile", tmp_path / "Makefile")
+    (tmp_path / "apps/console").mkdir(parents=True)
+    make = ["make", "PYTHON=true", "PY=true"]
+    setup = subprocess.run([*make, "PNPM=false", "setup"], cwd=tmp_path, capture_output=True, text=True)
+    assert setup.returncode != 0
+    assert "--frozen-lockfile" in setup.stdout
+    assert setup.stdout.count("--require-hashes") == 3
+    help_text = subprocess.check_output([*make, "help"], cwd=tmp_path, text=True)
+    assert "desktop-build" in help_text and "private checkout" not in help_text
+    commands = subprocess.check_output([*make, "-n", "test", "TESTS=tests/unit/test_ids.py"],
+                                       cwd=tmp_path, text=True)
+    assert "tests/unit/test_ids.py" in commands
+    assert "not hosted" in commands and "COMPANY_OS_DATA_DIR" in commands
 
 
 @pytest.mark.parametrize("domain", ["wholesale.example", "gardening.example"])

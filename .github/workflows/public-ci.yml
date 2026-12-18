@@ -38,16 +38,7 @@ jobs:
         with:
           node-version: '22.23.4'
       - name: Install locked ./start source dependencies and test tools
-        run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --require-hashes -r services/company_os/requirements.runtime.lock
-          .venv/bin/python -m pip install --require-hashes -r services/company_os/requirements.build.lock
-          .venv/bin/python -m pip install --require-hashes -r packages/desktop_runtime/requirements.local.lock
-          .venv/bin/python -m pip install --no-deps --no-build-isolation \
-            -e packages/core -e packages/coding_agents -e packages/huginn_watch \
-            -e packages/llm_gateway -e packages/guardrails -e packages/connectors \
-            -e packages/desktop_runtime -e services/company_os
-          .venv/bin/python -m pip install pytest pytest-asyncio
+        run: make python-tests PYTHON=python
       - name: Ruff
         if: matrix.shard == 1
         run: |
@@ -86,15 +77,7 @@ jobs:
         with:
           node-version: '22.23.4'
       - name: Install locked local runtime
-        run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --require-hashes -r services/company_os/requirements.runtime.lock
-          .venv/bin/python -m pip install --require-hashes -r services/company_os/requirements.build.lock
-          .venv/bin/python -m pip install --require-hashes -r packages/desktop_runtime/requirements.local.lock
-          .venv/bin/python -m pip install --no-deps --no-build-isolation \
-            -e packages/core -e packages/coding_agents -e packages/huginn_watch \
-            -e packages/llm_gateway -e packages/guardrails -e packages/connectors \
-            -e packages/desktop_runtime -e services/company_os
+        run: make runtime PYTHON=python
       - name: Check both founder journeys on loopback only
         run: |
           sudo unshare --net bash -c 'ip link set lo up; exec runuser -u "$1" -p -- "${@:2}"' \

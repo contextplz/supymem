@@ -1307,7 +1307,7 @@ def test_public_desktop_commands_select_local_stack(domain):
     makefile = (ROOT / "Makefile").read_text()
     for target, command in (("desktop-dev", "./start"), ("desktop-build", "./start --build")):
         assert f"{target}:\n\t{command}\n" in makefile
-    assert "desktop-build-hosted: desktop-runtime-hosted" in makefile
+    assert "desktop-build-hosted" not in makefile
     assert domain not in package["scripts"]["dev"]
 
 

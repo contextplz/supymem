@@ -66,7 +66,7 @@ def upgrade():
     op.execute(sa.text("CREATE TABLE IF NOT EXISTS provider_admission_fences (scope TEXT PRIMARY KEY, "
         "token TEXT NOT NULL, acquired_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"))
     with op.get_context().autocommit_block() if postgres else nullcontext():
-        for (name, table, columns, predicate), definition in zip(INDEXES, _POSTGRES_DEFINITIONS):
+        for (name, table, columns, predicate), definition in zip(INDEXES, _POSTGRES_DEFINITIONS, strict=True):
             if predicate and not postgres:
                 predicate = predicate.replace("IS false", "IS 0")
             expected = definition if postgres else (f"CREATE INDEX {name} ON {table} ({columns})"

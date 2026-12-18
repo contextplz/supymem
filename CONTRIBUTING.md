@@ -14,10 +14,10 @@ pnpm run typecheck
 pnpm test
 ```
 
-**Python and documentation** · From the repository root, use Python 3.12 in a virtual environment. Follow the “Install locked ./start source dependencies and test tools” step in Public CI. With that environment active, run a focused test. For example, check the setup guides and links with
+**Python and documentation** · From the repository root, use Python 3.12 in a virtual environment. On macOS or Linux, run `make setup` to install the same locked runtime as Public CI and the development tools. Run a focused test in an isolated workspace with
 
 ```sh
-python -m pytest -q tests/unit/infra/test_docs_match_code.py tests/unit/infra/test_local_docs_contract.py
+make test TESTS="tests/unit/infra/test_docs_match_code.py tests/unit/infra/test_local_docs_contract.py"
 ```
 
 For desktop changes, exercise the affected path in the app. See [installed acceptance](docs/self-hosting/ACCEPTANCE.md) for checks that need a packaged build.

@@ -507,9 +507,11 @@ def test_local_desktop_installers_use_hashed_runtime_and_keychain_dependencies(t
     public_workflow = (ROOT / ".github/workflows/public-ci.yml").read_text()
     assert "'./packages/desktop_runtime[local-stack]'" not in public_workflow
     jobs = yaml.safe_load(public_workflow)["jobs"]
-    for name in ("python", "offline-value-journey"):
+    for name, target in (("python", "python-tests"), ("offline-value-journey", "runtime")):
         steps = jobs[name]["steps"]
-        assert sum(step.get("run", "").count(install) for step in steps) == 1, name
+        assert sum(step.get("run", "").startswith(f"make {target} ") for step in steps) == 1, name
+        dry_run = subprocess.check_output(["make", "-n", target], cwd=ROOT, text=True)
+        assert dry_run.count(install) == 1
 
 
 @pytest.mark.parametrize("domain", ["procurement.example", "gardening.example"])

@@ -1063,8 +1063,6 @@ draw();</script>""")
             return h.out(303, "", extra=[("Location", "/shop2/payment")])
         if path.startswith("/wizard2"):
             return self._wizard(h, path, body)
-        if path == "/form-big" and False:
-            pass
         if path == "/reports/problem":
             return h.page("Thanks", "Problem reported")
         if path in {"/form"}:
@@ -1120,7 +1118,7 @@ class HeldoutFixtureState(FixtureState):
         self.target = rng.choice(self.people)
         self.plans = [{"id": secrets.token_hex(3), "name": name,
                        "price": price, "seats": rng.randrange(101, 900)}
-                      for name, price in zip(names[4:6], rng.sample(range(12, 97), 2))]
+                      for name, price in zip(names[4:6], rng.sample(range(12, 97), 2), strict=True)]
         self.cheaper = min(self.plans, key=lambda p: p["price"])
         self.workspace_name = "QA-" + names[6] + "-" + secrets.token_hex(2)
         self.region = rng.choice(("West", "North", "East"))
@@ -1258,7 +1256,7 @@ class ExplorationFixtureState(HeldoutFixtureState):
                 region=self.region if i else "Unavailable",
             )
             for i, (name, price) in enumerate(
-                zip(rng.sample(WORDS, 3), rng.sample(range(17, 99), 3))
+                zip(rng.sample(WORDS, 3), rng.sample(range(17, 99), 3), strict=True)
             )
         ]
         self.qualified_choice = min(
@@ -1272,7 +1270,7 @@ class ExplorationFixtureState(HeldoutFixtureState):
         self.pack_prices = {
             p["name"]: price
             for p, price in zip(
-                self.products, rng.sample(range(101, 199), len(self.products))
+                self.products, rng.sample(range(101, 199), len(self.products)), strict=True
             )
         }
         self.pack_prices[self.old_pack["name"]] = 1

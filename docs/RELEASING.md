@@ -23,7 +23,7 @@ Stop on a failed scan or test. Review the [notices and assets](self-hosting/THIR
 
 ## Verify the candidate
 
-Run Public CI on the same commit. Check all 16 SQLite shards, the offline journey, console, Compose and Tauri checks. The [desktop installer workflow](../.github/workflows/desktop-installers.yml) produces test builds. Keep signing credentials off GitHub.
+Run Public CI on the same commit. Check all 16 SQLite shards, the offline journey, console, Compose and Tauri checks. The [desktop installer workflow](../.github/workflows/desktop-installers.yml) produces test builds. GitHub enables manual runs once the workflow exists on the default branch. Select the reviewed commit’s branch when starting a run and verify its commit ID. Keep signing credentials off GitHub.
 
 Build from a clean checkout of the verified commit. On macOS run `./start --check --build` and `./start --build`. On Windows run `.\start.ps1 --check` and `.\start.ps1 --build`. See the [desktop guide](self-hosting/DESKTOP.md) for bundle paths and the [Linux guide](self-hosting/linux-service.md) for AppImage packaging.
 

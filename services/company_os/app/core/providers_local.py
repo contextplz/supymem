@@ -7,7 +7,6 @@ import base64
 import hashlib
 import ipaddress
 import json
-import logging
 import os
 import uuid
 from contextlib import contextmanager
@@ -25,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from app.core.local_mode import is_local, is_offline
 from app.core.local_process import check_private, file_lock, open_private
-from app.core.local_secrets import ConnectionSecretRequired, acknowledge_legacy, get_secret, legacy_secret, read_settings, update_settings
+from app.core.local_secrets import ConnectionSecretRequired, acknowledge_legacy, legacy_secret, read_settings
 
 Provider = Literal["openai", "azure_openai", "anthropic", "openai_compatible"]
 Role = Literal["chat", "planning", "extraction", "vision", "realtime"]
