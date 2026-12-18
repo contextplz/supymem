@@ -4,34 +4,47 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-test('you can download your draft as Markdown in unrelated domains without a publishing connection', () => {
+test('you can download your draft as Markdown in unrelated domains without a publishing connection', async () => {
   const source = ts.createSourceFile('ContentStudio.tsx', readFileSync(__dirname + '/ContentStudio.tsx', 'utf8'), ts.ScriptTarget.Latest, true);
   let method;
   function visit(node) { if (ts.isFunctionDeclaration(node) && node.name?.text === 'downloadPost') method = node.getText(source); ts.forEachChild(node, visit); }
   visit(source);
   assert.ok(method, 'downloadPost exists');
   for (const domain of ['Factory dispatch', 'Family gardening']) {
-    let downloaded, content, revoked, removed, error;
-    const anchor = {click() {downloaded = this.download;}, remove() {removed = true;}};
-    const context = {Blob: class {constructor(parts) {content = parts.join('');}}, setError: value => {error = value;},
-      URL: {createObjectURL: () => 'blob:local-draft', revokeObjectURL: value => {revoked = value;}},
-      document: {createElement: () => anchor, body: {appendChild() {}}}, window: {setTimeout: callback => callback()}};
+    let downloaded, content, error, pending;
+    const context = {Blob, setError: value => {error = value;}, downloadFlight: {current: null},
+      setDownloading: value => {pending = value;},
+      saveBlob: async (blob, filename, current) => {
+        assert.ok(current());
+        assert.equal(blob.type, 'text/markdown;charset=utf-8');
+        downloaded = filename;
+        content = await blob.text();
+        return true;
+      }};
     vm.runInNewContext(ts.transpileModule(method + ';globalThis.run = downloadPost;', {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText, context);
-    context.run({id: 'post', title: domain, body: 'Your draft'});
+    await context.run({id: 'post', title: domain, body: 'Your draft'});
     assert.equal(downloaded, 'post.md');
     assert.equal(content, `# ${domain}\n\nYour draft\n`);
-    assert.equal(revoked, 'blob:local-draft');
-    assert.equal(removed, true);
-    context.run({id: 'post', title: null, body: domain});
+    assert.equal(pending, '');
+    await context.run({id: 'post', title: null, body: domain});
     assert.equal(content, `${domain}\n`);
-    context.run({id: 'post', body: 'Your draft', handoff: {markdown: `## ${domain}\n`, filename: 'saved-draft.md'}});
+    await context.run({id: 'post', body: 'Your draft', handoff: {markdown: `## ${domain} ✓\n`, filename: 'saved-draft.md'}});
     assert.equal(downloaded, 'saved-draft.md');
-    assert.equal(content, `## ${domain}\n`);
-    anchor.click = () => {throw new Error('download unavailable');};
-    context.run({id: 'post', body: domain});
+    assert.equal(content, `## ${domain} ✓\n`);
+    context.saveBlob = async () => false;
+    await context.run({id: 'post', body: domain});
     assert.match(error, /Copy draft in Content/);
-    assert.equal(revoked, 'blob:local-draft');
-    assert.equal(removed, true);
+    let finish, attempts = 0, active;
+    context.saveBlob = (_, name, current) => { attempts++; active = current; return new Promise(resolve => {finish = resolve;}); };
+    const saving = context.run({id: 'post', body: domain});
+    assert.equal(pending, 'post');
+    void context.run({id: 'post', body: domain});
+    assert.equal(attempts, 1);
+    context.downloadFlight.current = null;
+    assert.equal(active(), false);
+    finish(false);
+    await saving;
+    assert.equal(error, '');
   }
 });
 

@@ -31,7 +31,7 @@ fn export_name(filename: &str) -> Option<(&str, &str)> {
             && (device.starts_with("COM") || device.starts_with("LPT")))
         && matches!(
             ext.to_ascii_lowercase().as_str(),
-            "zip" | "md" | "json" | "csv" | "pdf" | "txt" | "svg" | "png"
+            "zip" | "html" | "md" | "json" | "csv" | "pdf" | "txt" | "svg" | "png"
         );
     valid.then_some((stem, ext))
 }
@@ -153,7 +153,9 @@ mod tests {
     fn copies_preserve_the_original_and_binary_data() {
         let home = temp_home();
         let folder = home.join("Supymem Exports");
-        for extension in ["zip", "md", "json", "csv", "pdf", "txt", "svg", "png"] {
+        for extension in [
+            "zip", "html", "md", "json", "csv", "pdf", "txt", "svg", "png",
+        ] {
             let name = format!("Project 1.{extension}");
             let first = save(&home, &name, "AQID").unwrap();
             let second = save(&home, &name, "AP8=").unwrap();
