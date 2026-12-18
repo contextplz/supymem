@@ -35,7 +35,7 @@ To schedule daily reviews, choose a time and time zone in **Company controls > Y
 
 ## Build and draft
 
-- **Builds > Build with my model** creates a small browser app without a coding subscription. Try “Flag duplicate invoice numbers in a pasted list.” Extract the ZIP, review the code and open **index.html**. Data resets on reload. The deployment guide uses your own Cloudflare Pages account.
+- **Builds > Build with my model** creates a small browser app without a coding subscription. Try “Flag duplicate invoice numbers in a pasted list.” The desktop app saves the ZIP in **Supymem Exports** in your home folder. Extract the ZIP, review the code and open **index.html**. Data resets on reload. The deployment guide uses your own Cloudflare Pages account.
 - **Fill a form** drafts answers in a private Chrome window. Your vision model receives the facts, questions and a screenshot of the blank draft. In private chat, try “Fill the practice YC application. Facts: ParcelLens checks freight bills for duplicate charges.” Review the filled copy and the fields left blank. Supymem cannot submit forms.
 - **Use on Mac** turns a saved reply into a new Numbers, Pages or TextEdit file. **Revise a copy** starts from Charlie’s last draft and leaves manual edits alone.
 

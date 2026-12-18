@@ -68,6 +68,10 @@ Open **Settings > Keys and connections > Coding tools** and follow the [setup an
 
 Keep your app open and watch the saved request in **Build activity** before retrying an uncertain start. You can stop it there and choose **Open result folder** in your desktop app. Charlie checks your tool's result; a failed check does not replace your saved page. Ask for the named fix, or ask Charlie to split a larger product into smaller steps. Nothing is published unless you ask.
 
+## Where did my download go?
+
+The desktop app saves files in **Supymem Exports** in your home folder. If Finder or File Explorer did not open, check that folder before trying again. Check free space and folder permissions if the file is missing. For a large workspace, see [Export your data](backups-security.md#export-your-data).
+
 ## Import or restore fails or your data seems missing
 
 Check your data folder and matching app version, preserve all copies, and choose an intact compatible archive under **Your data and recovery**. Check staging disk space, then retry. After staging, quit and reopen the app to finish replacement. A data-only ZIP contains no saved keys; full backups exclude the local encryption key file. Restore matching recovery material separately or reconnect your accounts. Verify a venture, document, and connection before deleting any old copy. See [backups](backups-security.md).
