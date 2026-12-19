@@ -16,6 +16,11 @@ ASSUMED = "Assumed: "
 SUGGESTED_CHOICE_NOTE = "Founder selected this suggested option; treat as an untested assumption"
 
 
+def discovery_label(offer: str, customer: str) -> str:
+    """The same label identifies the suggested option in intake and idea history."""
+    return no_dashes(f"{offer.strip().rstrip('.')} for {customer.strip()}")
+
+
 def direction_fields(fields: dict) -> dict:
     """An untested bundle belongs to its proposed audience, even in older saved pivots."""
     if not fields.get("_pivot"):
@@ -26,8 +31,8 @@ def direction_fields(fields: dict) -> dict:
     note = f"{SUGGESTED_CHOICE_NOTE}: {summary}"
     assumptions = fields.get("assumptions") or []
     if (not customer or not offer or answers.get("offer") or note not in assumptions
-            or not isinstance(summary, str) or not summary.startswith(f"{offer} for ")
-            or summary.casefold() == f"{offer} for {customer}".casefold()):
+            or not isinstance(summary, str) or not summary.startswith(discovery_label(offer, ""))
+            or summary.casefold() == discovery_label(offer, customer).casefold()):
         return fields
 
     result = {**fields, "summary": customer, "assumptions": [a for a in assumptions if a != note]}

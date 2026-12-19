@@ -1074,6 +1074,8 @@ def test_pivot_keeps_only_independent_offers_and_requires_an_unconditional_reque
                       "pricing_hypothesis": "$99/month", "first_user_path": "referrals"}
             if suggested:
                 fields["summary"] = f"{offer} for design agencies"
+                if not confirmed:
+                    fields["offer"] += "."  # Discovery removes trailing punctuation from the label only.
                 fields["assumptions"] = [f"{SUGGESTED_CHOICE_NOTE}: {fields['summary']}"]
                 fields["_onboarding_completed"] = ["offer", "customer"]
                 if not index:

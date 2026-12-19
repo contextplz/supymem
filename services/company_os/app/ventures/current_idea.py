@@ -66,6 +66,7 @@ def revision_fields(revision):
 def current_intake(session, venture_id, fields):
     """Don't reintroduce a superseded offer through the original onboarding answers."""
     from app.db.models import VentureDocument
+    from app.idea.agent import discovery_label
     from app.ventures.startup_review import _json
 
     row = session.get(VentureDocument, f"intake_decision:{venture_id}")
@@ -74,7 +75,7 @@ def current_intake(session, venture_id, fields):
     customer = (fields.get("_answered_fields") or {}).get("customer")
     if (customer and initial.get("customer") and initial.get("offer")
             and customer.casefold() != initial["customer"].casefold()
-            and (intake.get("extracted") or {}).get("idea") == f"{initial['offer']} for {initial['customer']}"):
+            and (intake.get("extracted") or {}).get("idea") == discovery_label(initial["offer"], initial["customer"])):
         return {}
     return intake
 

@@ -134,9 +134,9 @@ def reset_cache() -> None:
 
 
 def discovery_options(proposed_options) -> list[str]:
-    from core.copy import no_dashes
+    from app.idea.agent import discovery_label
 
-    options = [no_dashes(f"{option.offer.strip().rstrip('.')} for {option.customer.strip()}") for option in proposed_options
+    options = [discovery_label(option.offer, option.customer) for option in proposed_options
                if option.offer.strip() and option.customer.strip()]
     if len(set(options)) != len(proposed_options) or any(len(option) > 300 for option in options):
         raise ValueError("discovery_options_invalid")
