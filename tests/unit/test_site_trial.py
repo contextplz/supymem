@@ -358,3 +358,53 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
         assert asyncio.run(site_trial.delegated(vid, "revision4")) is None
         stale = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
         assert f"{matches} matching" not in stale["body_md"] and read.await_count == 1
+
+
+def test_public_site_check_keeps_contacts_and_url_paths_local(monkeypatch):
+    import json
+
+    from app.boundary import Segment
+    from app.boundary.classify import classify
+    from app.boundary.detectors import pii
+    from app.chat import site_trial
+
+    pages = [dict(url=f"https://kennel{i}.example/forms?ref=private{i}",
+                  title=f"Kennel {i} • 202-555-010{i}", excerpt=f"10{i} Main Street, Boston. Print and bring your form.")
+             for i in range(6)]
+    # A single prompt containing the raw excerpts is correctly refused.
+    original = json.dumps(pages)
+    assert classify([Segment(text=original)]).refused
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=pages))
+    check = AsyncMock(return_value={"sites": [
+        dict(site=i, business=f"Kennel {i}", quote="", verdict="direct") for i in range(6)]})
+    monkeypatch.setattr(site_trial, "_llm_json", check)
+    text = "Check 6 public websites of US kennels for the phrase “print and bring”. Stop if fewer than 2 sites qualify."
+    reply = asyncio.run(site_trial.run("v", text))
+    check.assert_awaited_once()
+    payload = check.await_args.args[1]
+    assert not pii.scan(Segment(text=payload)) and not classify([Segment(text=payload)]).refused
+    assert "private" not in payload and "Main Street" not in payload and "202-555" not in payload
+    assert payload.count("Print and bring your form.") == 6 and payload.count("Boston") == 6
+    assert reply["measured"] == {"events": 6, "phrase_matches": 6}
+    assert [source["href"] for source in reply["citations"]] == [page["url"] for page in pages]
+    assert json.dumps(pages) == original
+
+
+def test_privacy_refusal_keeps_the_website_result_unknown(monkeypatch):
+    from app.chat import site_trial
+    from llm_gateway.boundary import BoundaryViolation
+    from llm_gateway.errors import classify_provider_error
+
+    blocked = BoundaryViolation("Protected content")
+    error = classify_provider_error(blocked)
+    error.__cause__ = blocked  # Same wrapping as chat.assistant._complete.
+    review = AsyncMock(side_effect=error)
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=[
+        dict(url="https://kennel.example", title="Kennel", excerpt="Our information")]))
+    monkeypatch.setattr(site_trial, "_llm_json", review)
+    answer = asyncio.run(site_trial.run("v", REQUEST))
+    review.assert_awaited_once()
+    assert "privacy" in answer["body_md"].lower() and "unknown" in answer["body_md"].lower()
+    assert "measured" not in answer and not answer.get("actions")
