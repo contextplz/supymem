@@ -236,10 +236,10 @@ def append_message(
                     raise ValueError("chat_idempotency_conflict")
                 return _ser(existing, scope.id)
         if role == "assistant" and (kind in {"experiments", "experiment_result"} or parse_speaker(body_md)[1].startswith("Your experiments:")):
-            previous = session.scalar(select(ChatMessage).where(ChatMessage.venture_id == venture_id,
-                ChatMessage.role == "assistant", _partition(scope))
+            # Collapse duplicate notifications only. A new request owns a new reply.
+            previous = session.scalar(select(ChatMessage).where(ChatMessage.venture_id == venture_id, _partition(scope))
                 .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
-            if previous and previous.body_md == clean(body_md):
+            if previous and previous.role == "assistant" and previous.body_md == clean(body_md):
                 if actions is not None:
                     previous.actions_json = json.dumps(actions)
                 if citations is not None:

@@ -1953,7 +1953,8 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
             from app.core.local_mode import is_sample_workspace
 
             chat = resolve(venture_id)
-            append_message(venture_id, role="user", body_md=text)
+            append_message(venture_id, role="user", body_md=text,
+                           kind="questionnaire_request" if (INPUT.get() or {}).get("questionnaire_waiting") else "text")
             if not chat.workspace_id or is_sample_workspace(chat.workspace_id):
                 return append_message(venture_id, role="assistant", body_md="Use your own venture for live website tests.")
             reply = (local_capability_reply("run_for_me_experiments") or local_capability_reply("research")

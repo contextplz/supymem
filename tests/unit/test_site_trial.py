@@ -361,6 +361,8 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
         pasted = client.post(path, json={"message": selected, "conversation_id": thread["id"],
             "idempotency_key": "paste-saved-test"})
         assert pasted.status_code == 200 and pasted.json()["body_md"] == replay.json()["body_md"]
+        # Each request gets its own reply, even when both reference one saved result.
+        assert pasted.json()["id"] != replay.json()["id"]
         assert read.await_count == 1
         if interrupted:
             assert "new test" in replay.json()["body_md"]
