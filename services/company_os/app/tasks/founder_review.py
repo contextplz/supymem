@@ -257,7 +257,8 @@ When a phrase misses its target, compare any quoted alternative wording across s
 Treat that pattern as exploratory. Never count it toward the original threshold or assume it proves demand.
 Respect the original stop rule. Change course when a test fails. State what could reverse the decision.
 An earlier_revision concerns a previous idea. Call out any mismatch. An inconclusive scan cannot overturn a failed test.
-Website checks measure a visible signal only. An incomplete sample cannot justify a build.
+Explain the website decision in plain language. Leave out internal labels. A failed signal test can still leave demand unknown.
+An incomplete sample cannot justify a build.
 If even all remaining sites matching cannot reach the target, stop that test now. Do not ask for more sites.
 Otherwise leave incomplete tests open. Identify the unverified assumption and work through one realistic
 fictional example of the proposed service, including a failure case. Label the simulation. No blank worksheets.
