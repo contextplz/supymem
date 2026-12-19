@@ -471,12 +471,11 @@ def test_downtime_coalesces_to_latest_window_without_catchup_storm(scheduler):
         assert session.get(MaintenanceSchedule, "weekly").next_fire_at == datetime(2026, 10, 19)
 
 
-def test_signed_tick_and_scheduler_share_dedupe_window(scheduler, monkeypatch):
-    from app.api import internal_tick
+def test_manual_tick_and_scheduler_share_dedupe_window(scheduler, monkeypatch):
     from app.db.models import Job
 
     monkeypatch.setattr(scheduler.module, "publish_wake", lambda: None)
-    manual = internal_tick.dispatch_tick("5m", now=NOW)
+    manual = scheduler.module.dispatch_tick("5m", now=NOW)
     result = fire(scheduler)
     assert set(manual["ids"]) <= set(result["ids"])
     with scheduler.factory() as session:
@@ -486,7 +485,6 @@ def test_signed_tick_and_scheduler_share_dedupe_window(scheduler, monkeypatch):
 
 @pytest.mark.parametrize("mode", [None, "local"])
 def test_specialist_leader_still_enqueues_global_maintenance(scheduler, monkeypatch, mode):
-    from app.api import internal_tick
 
     if mode:
         monkeypatch.setenv("SUPYMEM_MODE", mode)
@@ -500,7 +498,7 @@ def test_specialist_leader_still_enqueues_global_maintenance(scheduler, monkeypa
     else:
         assert {kind for tick in result["ticks"] for kind in tick["enqueued"]} >= {"credits.sweep", "ops.signal_sweep", "learning.cycle"}
     monkeypatch.setattr(scheduler.module, "publish_wake", lambda: None)
-    dispatched = internal_tick.dispatch_tick("5m", now=NOW)["enqueued"]
+    dispatched = scheduler.module.dispatch_tick("5m", now=NOW)["enqueued"]
     if mode == "local":
         assert {"gtm.gmail.read", "autopilot.tick"} <= set(dispatched)
     else:

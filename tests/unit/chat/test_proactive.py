@@ -276,7 +276,7 @@ def test_customer_brief_counts_only_reachable_leads(env, monkeypatch, idea, reac
     assert len(events) == 1
     if reachable_count:
         assert len(calls) == 1 and "Your leads are ready" in body
-        assert "I found 2 people" in events[0]["body"] and "I found 5" not in events[0]["body"]
+        assert "I found 2 leads" in events[0]["body"] and "people" not in events[0]["body"]
     else:
         assert calls == []
         assert "No reachable leads found yet" in body
@@ -466,7 +466,7 @@ def test_each_event_type_posts_one_nudge_with_an_action_and_a_notice(env, monkey
     proactive.sweep(vid)
     posted = _messages(vid, proactive.NUDGE)
     keys = {"Research on your idea is done", "I could not finish this step for you", "Building your landing page has been running",
-            "I found 2 people", "1 outreach email is ready", "An outreach email was held back",
+            "I found 2 leads with public contact details", "1 outreach email is ready", "An outreach email was held back",
             "Someone replied", "Your Idea page changed"}
     for start in keys:
         hits = [(b, a) for b, a in posted if start in b]

@@ -496,3 +496,40 @@ def test_quality_checkpoint_pauses_and_requires_reviewed_version_within_budget(m
     plan = beliefs.load(market[1])["plan"]
     assert plan["reserved_micro"] == 2000 and sum(test["reserved_micro"] for test in plan["tests"]) == 2000
     assert len(plan["tests"]) == 2
+
+
+def test_supplement_inconclusive_founder_report(market):
+    from app.core.local_mode import is_local
+    from app.experiments import ledger
+
+    if not is_local():
+        pytest.skip("Desktop founder reports")
+    venture = market[1]
+    identifier, = ledger.create_from_tests(venture, "chat", [{"hypothesis": "Three buyers would renew."}])
+    source = {"source": "Ledger", "method": "Checked payments", "observed_at": "2025-01-01T00:00:00Z"}
+    first = ledger.record_result(identifier, venture, True, "I checked three payments and all three paid.",
+                                 "inconclusive", "Need the daily minimum", sample_size=3, provenance=source)
+    assert first["needs_evidence"] and ledger.finished(first)
+    assert not ledger.finished({**first, "provenance": {}})
+    state = ledger.loop_state(venture)
+    assert [row["id"] for row in state["done"]] == [identifier]
+    assert not state["open"] and not state["failed"] and not state["supported"] and not state["ready"]
+    final = ledger.record_result(identifier, venture, True, "I checked all three payments and all three paid every day.",
+                                 "supported", "Daily minimum verified", sample_size=3, provenance=source)
+    assert final["outcome"] == "supported" and not final["needs_evidence"]
+    with pytest.raises(RuntimeError, match="experiment_concluded"):
+        ledger.record_result(identifier, venture, True, "I checked again.", "refuted", "Overwrite")
+
+
+def test_follow_up_keeps_the_selected_result_after_an_idea_revision(market):
+    from app.chat.experiments import _design_evidence
+
+    old = {"id": "prior", "direction": "old", "result_text": "Seven renewed", "state": "concluded"}
+    current = dict(old, id="current", direction="new", result_text="Three renewed")
+    sample = dict(current, id="sample", sample=True)
+    rows = [old, current, sample]
+    assert _design_evidence(rows, "new", "Design a test", None) == [current]
+    assert _design_evidence(rows, "new", "Design a test", "prior") == [old]
+    assert _design_evidence(rows, "new", "Design a test", "sample") == []
+    assert _design_evidence(rows, "new", "Design a test", "foreign") == []
+    assert _design_evidence([old], "new", "Design a follow-up experiment based on my reported result", None) == [old]

@@ -2,6 +2,19 @@ import type { ChatMessage } from "../../lib/api-types";
 
 type ChatAction = NonNullable<ChatMessage["actions"]>[number] & { navigation?: boolean };
 
+// Match app.ventures.market_plan._QUESTION before a typed lookup can submit selected answers.
+export function isMarketPlanRequest(text: string): boolean {
+  return /^(?:(?:show|explain|tell me) (?:me )?(?:the |our |my )?(?:current )?(?:(?:market )?plan|idea history|pivot history)|what(?:['’]s| is) (?:the |our |my )?(?:current )?(?:market )?plan|why (?:this (?:market )?plan|(?:did we|did you) (?:pivot|change course))|what (?:changed|influenced (?:this|the|our) plan|are we doing next))(?:[?,. ]+and why)?[!?. ]*$/i.test(text.trim());
+}
+
+// Keep a side request separate from the founder’s selected answers, including during optimistic sends.
+export function questionRequestKind(text: string) {
+  if (isMarketPlanRequest(text)) return "market_plan_request";
+  if (/^(?:please )?(?:run|do|start|carry out) (?:the |a |our |my )?(?:private (?:first )?|first )test[ .!]*$/i.test(text.trim())) {
+    return "questionnaire_request";
+  }
+}
+
 export function isQuestionReply(message: ChatMessage) {
   return Boolean(message.citations?.some(item => item?.question === true)
     || message.kind === "question" || message.kind === "idea_clarification_ready"
@@ -26,17 +39,42 @@ export function latestPageMessage(thread: ChatMessage[]) {
     && (message.kind === "site_preview" || [...message.actions || [], ...message.next_moves?.actions || []].some(pagePreview)));
 }
 
+function proposalSession(action: ChatAction): string | undefined {
+  const name = action.action || action.name;
+  const session = action.payload?.session_id;
+  if ((name === "idea.proposal.approve" || name === "idea.proposal.edit") && typeof session === "string") return session;
+}
+
+function supersedesProposal(later: ChatMessage, messageId: string, session: string, revision: unknown): boolean {
+  if (later.role !== "assistant") return false;
+  if (later.approved_revision_id) return later.approved_revision_id === revision;
+  // Proposals and edit prompts are themselves clarification messages, even across sessions.
+  const controls = later.actions?.map(proposalSession).filter(Boolean);
+  if (controls?.length) return controls.includes(session);
+  const receipt = later.confirmed_action;
+  if (receipt) return receipt.action === "idea.proposal.approve" && receipt.state === "started" && receipt.message_id === messageId;
+  // Legacy first tests merge Q1 and its website result under one request, anchored to the founder's pick.
+  if (later.kind === "experiment_result") return later.reply_to_message_id === messageId || Boolean(later.actions?.some(repliesToQuestion));
+  if (later.kind === "question") return !later.reply_to_message_id || later.reply_to_message_id === messageId;
+  return later.kind === "idea_clarification_pending" || later.kind === "idea_clarification_ready" || later.kind === "startup_review";
+}
+
 export function liveActions<T extends ChatAction>(message: ChatMessage, thread: ChatMessage[], index: number, answeredHere: boolean, actions: T[], showInlinePage = false): T[] {
+  const following = thread.slice(index + 1);
+  if (following.length) actions = actions.filter(action => {
+    const session = proposalSession(action);
+    return !session || !following.some(later => supersedesProposal(later, message.id, session, action.payload?.revision_id));
+  });
   const codingMessage = (item: ChatMessage) => ["build_tool_started", "mac_task_stopped", "mac_task_finished"].includes(item.kind || "")
     || item.actions?.some(action => typeof action.payload?.order_id === "string" || /\/v\/[^/?#]+\/(?:device-work-orders\/[^/?#]+|builds)(?:[/?#]|$)/.test(action.href || ""));
   const codingTask = (item: ChatMessage) => item.actions?.map(action => action.task_id || action.payload?.task_id).find(task => typeof task === "string");
-  if (codingMessage(message) && thread.slice(index + 1).some(later => codingMessage(later)
+  if (codingMessage(message) && following.some(later => codingMessage(later)
     && (!codingTask(message) || !codingTask(later) || codingTask(message) === codingTask(later)))) actions = actions.filter(action => (action.action || action.name) !== "status");
-  if (latestPageMessage(thread.slice(index + 1)) || showInlinePage) {
+  if (latestPageMessage(following) || showInlinePage) {
     actions = actions.filter(action => !pagePreview(action));
   }
   if (!isQuestionReply(message)) return actions;
-  const closed = answeredHere || thread.slice(index + 1).some(later => later.role === "founder" || later.role === "user"
+  const closed = answeredHere || following.some(later => (later.role === "founder" || later.role === "user") && later.kind !== "market_plan_request" && later.kind !== "questionnaire_request"
     || later.actions?.some(repliesToQuestion));
   return closed ? actions.filter(action => (action.action || action.name) !== "chat.reply") : actions;
 }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.ventures.current_idea import current_idea
+from app.ventures.current_idea import current_idea, current_session
 
 from app.chat.conversations import pending_key
 
@@ -79,7 +79,7 @@ def _local_settings_ready(name: str) -> bool:
     return True
 
 
-def local_capability_reply(name: str) -> dict[str, Any] | None:
+def local_capability_reply(name: str, snapshot: dict[str, Any] | None = None) -> dict[str, Any] | None:
     if not is_local():
         return None
     from app.core.local_mode import is_sample_mode
@@ -96,7 +96,8 @@ def local_capability_reply(name: str) -> dict[str, Any] | None:
         from app.core.local_capabilities import blocked_message, capability, enabled
         if name == "find_customers" and capability("research")["state"] == "off":
             return local_capability_reply("research")
-        snapshot = capability(name)
+        if snapshot is None:
+            snapshot = capability(name)
         state = snapshot["state"]
         if state == "off":
             settings_href = "/settings/local/capabilities"
@@ -156,7 +157,7 @@ def _action_capability(action_name: str, payload: dict) -> str | None:
         return "content"
     if action_name in {"social_connect", "social_post"}:
         return "connected_apps"
-    if action_name in {"routines.create", "routines.approve"}:
+    if action_name in {"routines.create", "routines.resume", "routines.approve"}:
         return "routines"
     if action_name in {"autopilot.god_on", "gtm.automate", "gtm.auto_first"}:
         return "background_work"
@@ -506,7 +507,7 @@ async def _execute_action(
         return blocked
 
     if action_name.startswith("routines."):
-        if action_name in {"routines.create", "routines.approve"} and (blocked := local_capability_reply("routines")):
+        if action_name in {"routines.create", "routines.resume", "routines.approve"} and (blocked := local_capability_reply("routines")):
             return blocked
         if action_name == "routines.approve":
             if not confirmation_message_id:
@@ -561,8 +562,31 @@ async def _execute_action(
                 return existing
             text = payload.get("text")
             if not isinstance(text, str) or not named_coding_tools(text):
-                if setup := await asyncio.to_thread(local_capability_reply, "build_with_my_tool"):
-                    return setup
+                from app.core.local_capabilities import capability
+
+                snapshot = await asyncio.to_thread(capability, "build_with_my_tool")
+                if setup := local_capability_reply("build_with_my_tool", snapshot):
+                    from app.chat.product_build_request import is_product_build_request
+                    if (not scope or not isinstance(text, str) or not is_product_build_request(text) or payload.get("repair")
+                            or payload.get("plan_task_id") or re.search(r"\b(coding tool|repository|repo|refactor|repair|fix)\b", text, re.I)
+                            or snapshot["state"] != "needs_setup"):
+                        return setup
+                    from app.api.model_apps import Brief, build
+                    from app.credits.errors import CreditsUnavailable
+                    from fastapi import HTTPException
+                    try:
+                        await build(venture_id, Brief(prompt=text))
+                    except CreditsUnavailable:
+                        return {"kind": "text", "body_md": "I couldn’t start the build. Open Settings > Keys and connections to check your model and spending limit, or connect a coding tool.",
+                                "actions": [{"label": "Keys and connections", "href": "/settings/local", "style": "primary"},
+                                            {**setup["actions"][0], "style": "secondary"}],
+                                "action_started": False, "citations": []}
+                    except HTTPException as exc:
+                        return {"kind": "text", "body_md": str(exc.detail), "action_started": False,
+                                "actions": setup["actions"], "citations": []}
+                    return {"kind": "navigation", "body_md": "I built a browser prototype with your model. Open Builds to download the source and deployment guide. Test it locally before sharing. Nothing is published.",
+                            "actions": [{"label": "Open builds", "href": f"/v/{venture_id}/builds", "style": "primary"}],
+                            "action_started": True, "citations": []}
         return await asyncio.to_thread(_start_tool_build, venture_id, payload, actor_subject)
 
     if action_name == "approvals.revoke":
@@ -584,6 +608,7 @@ async def _execute_action(
         from fastapi import HTTPException
         from pydantic import ValidationError
         from app.api.ventures import RenameVentureBody, rename_venture
+        from app.intake.naming import VENTURE_NAME_MAX_CHARS
 
         with db()() as session:
             old_name = session.get(Venture, venture_id).name
@@ -593,7 +618,7 @@ async def _execute_action(
         except (ValidationError, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code != 422:
                 raise
-            return {"kind": "text", "body_md": "Use 2 to 80 characters, not an untitled name or an internal ID, and do not end the name with an ellipsis. Your venture name was not changed.",
+            return {"kind": "text", "body_md": f"Use 2 to {VENTURE_NAME_MAX_CHARS} characters, not an untitled name or an internal ID, and do not end the name with an ellipsis. Your venture name was not changed.",
                     "actions": [], "citations": []}
         return {"kind": "venture_renamed", "body_md": f"Renamed {old_name} to {renamed['name']}.",
                 "actions": [], "citations": []}
@@ -745,7 +770,7 @@ async def _execute_action(
         request = reply.pop("experiment_request", None)
         if request:
             return await execute_action(venture_id, request["action"], payload=request["payload"], actor_subject=actor_subject)
-        return reply
+        return await _first_site_test(venture_id, payload, reply)
 
     if action_name == "pagebuilder.build":
         return await asyncio.to_thread(_build_landing_page, venture_id, payload, actor_subject)
@@ -868,7 +893,8 @@ async def _execute_action(
         from app.chat import idea_proposal
 
         handler = idea_proposal.approve if action_name == "idea.proposal.approve" else idea_proposal.edit
-        return await asyncio.to_thread(handler, venture_id, payload)
+        reply = await asyncio.to_thread(handler, venture_id, payload)
+        return await _first_site_test(venture_id, payload, reply)
 
     if action_name == "job.retry":
         from app.chat import failed_jobs
@@ -1133,7 +1159,6 @@ def _idea_review_failure(venture_id: str) -> dict[str, Any] | None:
     from sqlalchemy import select
     from app.core.jobs import CLAIMABLE, LEASED
     from app.db.models import Job
-    from app.db.supymem_models import IdeaSession
     from app.idea.service import loads
     from core.clock import as_utc, utcnow
 
@@ -1141,9 +1166,7 @@ def _idea_review_failure(venture_id: str) -> dict[str, Any] | None:
         venture = session.get(Venture, venture_id)
         if not venture:
             return None
-        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1))
+        idea = current_session(venture, session)
         if not idea or idea.state == "confirmed":
             return None
         latest = next((job for job in session.scalars(select(Job).where(Job.venture_id == venture_id,
@@ -1179,7 +1202,6 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
     from sqlalchemy import select
     from app.db.models import Job, Venture
     from app.core.jobs import ACTIVE_JOB_STATUSES
-    from app.db.supymem_models import IdeaSession
     from app.idea.service import SAVED_IDEA_OPENING, get_session, loads
     from app.idea.agent import Understanding
     from app.idea.runner import _understanding_summary
@@ -1189,9 +1211,7 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
 
     with db()() as session:
         venture = session.get(Venture, venture_id)
-        row = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1)) if venture else None
+        row = current_session(venture, session)
         saved = get_session(row.id) if row else None
         queued = next((job for job in session.scalars(select(Job).where(Job.venture_id == venture_id,
             Job.workspace_id == row.workspace_id, Job.kind.in_(["idea.clarify_turn", "idea.validate"]),
@@ -1283,6 +1303,33 @@ def _skip_and_confirm(venture_id: str, payload: dict[str, Any], actor_subject: s
     return _confirm_idea(venture_id, {"session_id": payload["session_id"], "revision_id": revision_id}, actor_subject)
 
 
+async def _first_site_test(venture_id: str, payload: dict, reply: dict) -> dict:
+    # Freeform confirmations can contain limits such as "do not research yet".
+    revision_id = reply.pop("_first_test_revision", None)
+    if not revision_id or not is_local() or set(payload) not in (
+            {"session_id", "revision_id"}, {"session_id", "revision_id", "edit_turn_id"}):
+        return reply
+    from app.chat import site_trial
+
+    try:
+        trial = await site_trial.delegated(venture_id, revision_id)
+    except Exception as exc:
+        log_founder_exception(exc, venture_id, "idea.first_test")
+        trial = {"body_md": "I could not finish the website check. The result is unknown."}
+    if not trial:
+        return reply
+    if reply["kind"] == "idea_clarification_pending":
+        # Progress notices are replaced by the review question. The completed check must survive it.
+        reply = {**reply, "kind": "experiment_result"}
+        body = trial["body_md"]
+    else:
+        body = "Your idea is saved.\n\n" + trial["body_md"]
+        if reply["kind"] == "startup_review":
+            body += "\n\nReview your saved answers below, then choose your priorities."
+    return {**reply, "body_md": body, "actions": trial.get("actions") or reply["actions"],
+            "citations": reply["citations"] + trial.get("citations", [])}
+
+
 def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str | None) -> dict[str, Any]:
     from app.idea.service import confirm
 
@@ -1324,13 +1371,20 @@ def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str |
             return _pagebuilder_start(venture_id, actor_subject, quote["quote_fingerprint"])
         return _pagebuilder_quote_card(venture_id, quote)
     new_path = confirmed.get("next_href") == f"/v/{venture_id}/context"
-    questions_skipped = ((confirmed["session"].get("current_revision") or {}).get("structured") or {}).get("_questions_skipped")
+    revision = confirmed["session"].get("current_revision") or {}
+    fields = revision.get("structured") or {}
+    questions_skipped = fields.get("_questions_skipped")
+    first_test = {}
+    if (not questions_skipped and not confirmed.get("already_confirmed")
+            and fields.get("_test_requested") is True and fields.get("_selected_test")
+            and revision.get("id") == payload["revision_id"]):
+        first_test["_first_test_revision"] = revision["id"]
     if new_path and not (is_local() and questions_skipped):
         from app.chat.build_path import startup_review_reply
         from app.ventures.startup_review import get as startup_context
         if not startup_context(venture_id)["complete"]:
             handoff = startup_review_reply(venture_id)
-            return {**handoff, "body_md": "Your idea is saved. " + handoff["body_md"]}
+            return {**handoff, **first_test, "body_md": "Your idea is saved. " + handoff["body_md"]}
     request = payload.get("experiment_request")
     if isinstance(request, dict):
         from app.chat.experiments import GATED_ACTIONS
@@ -1338,12 +1392,21 @@ def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str |
         if request.get("action") in GATED_ACTIONS and isinstance(request.get("payload"), dict):
             return {"kind": "text", "body_md": "Your idea is saved. I am preparing the test you requested.",
                 "actions": [], "citations": [], "experiment_request": request}
+    if is_local() and questions_skipped:
+        # Saving the idea can show a next step without requesting another model call.
+        from app.chat.next_moves import compose
+
+        try:
+            move = compose(venture_id)
+            return {**move, "body_md": "Your idea is saved.\n\n" + move["body_md"]}
+        except Exception as exc:
+            log_founder_exception(exc, venture_id, "idea.next_step")
     if new_path or questions_skipped:
         follow = {"label": "Choose my next step", "action": "whats_next", "style": "primary"}
     else:
         follow = {"label": "Build my landing page now", "action": "pagebuilder.build", "payload": {"prepare": True}, "style": "primary"}
     return {"kind": "navigation" if new_path else "text", "body_md": "Your idea is saved. " + ("Ask me what to do next." if new_path or questions_skipped else "Ask me to build your landing page."),
-            "actions": [follow], "citations": []}
+            "actions": [follow], "citations": [], **first_test}
 
 
 def _build_landing_page(venture_id: str, payload: dict[str, Any], actor_subject: str | None) -> dict[str, Any]:
@@ -1875,7 +1938,7 @@ def _confirm_idea_for_research(venture_id: str, actor_subject: str | None, *,
     reply when the idea cannot be confirmed yet, else None."""
     from sqlalchemy import select
 
-    from app.db.supymem_models import IdeaRevision, IdeaSession, ValidationRun
+    from app.db.supymem_models import IdeaRevision, ValidationRun
     from app.idea.service import _loads, _project_intent, confirm
     from app.idea.validation import METHODS, decide
 
@@ -1894,9 +1957,7 @@ def _confirm_idea_for_research(venture_id: str, actor_subject: str | None, *,
         return None
 
     with db()() as session:
-        idea = session.scalar(select(IdeaSession).where(
-            IdeaSession.venture_id == venture_id, IdeaSession.state != "abandoned",
-        ).order_by(IdeaSession.created_at.desc()).limit(1))
+        idea = current_session(session.get(Venture, venture_id), session)
         if idea is None:
             return _validation_first(venture_id)
         if idea.state == "confirmed":

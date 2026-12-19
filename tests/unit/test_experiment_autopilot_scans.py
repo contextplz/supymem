@@ -401,3 +401,64 @@ def test_adjacent_cooldown_tracks_reviewed_segments(research_snapshot, monkeypat
     changed = deepcopy(spec)
     changed["variants"][0]["params"]["who"] += " in another region"
     assert not engine.blocked_reason(changed, [done], utcnow())
+
+
+def test_retryable_scan_failure_is_neither_active_work_nor_a_result(research_snapshot, venture):
+    from app.db.supymem_models import Experiment
+    from app.experiments import engine, ledger
+    from app.state import db
+    from core.clock import utcnow
+
+    client, vid, wid = venture
+    direction = research_snapshot["direction"]
+    with db()() as session:
+        for name, extra in [("failed", {"error": "No sources retrieved", "retryable": True}),
+                            ("live", {}), ("queued", {}), ("later", {"result": {"outcome": "inconclusive"}})]:
+            spec = dict(id=name, runner="scan", scan="competitors", direction=direction, venture_id=vid)
+            context = dict(runner="system", spec=spec, claimed=True, **extra)
+            state = {"later": "concluded", "queued": "proposed"}.get(name, "running")
+            session.add(Experiment(id=name, workspace_id=wid, venture_id=vid, kind=ledger.KIND, state=state,
+                hypothesis="Identify alternatives", context=json.dumps(context)))
+        session.commit()
+    response = client.get(f"/ventures/{vid}/experiments")
+    assert response.status_code == 200, response.text
+    items = {item["id"]: item for item in response.json()["items"]}
+    assert items["failed"]["state"] == "blocked" and "No sources retrieved" not in str(items["failed"])
+    assert items["live"]["state"] == "running"
+    state = ledger.loop_state(vid)
+    assert {item["id"] for item in state["open"]} == {"queued", "live"}
+    assert [item["id"] for item in state["done"]] == ["later"]
+    assert not engine.blocked_reason({"venture_id": vid}, state["rows"], utcnow())
+    with db()() as session:
+        row = session.get(Experiment, "failed")
+        assert row.state == "running" and json.loads(row.context)["retryable"]
+        assert ledger._experiment(row, direction)["state"] == "blocked"
+        history = [ledger.planning_entry(session.get(Experiment, key)) for key in ("failed", "live", "queued")]
+        assert [entry["state"] for entry in history] == ["blocked", "running", "running"]
+        assert not engine.blocked_reason({"venture_id": vid}, history, utcnow())
+        for extra in ({"retryable": False}, {"pending_result": {"actual_micro": 1}}, {"error": None}):
+            row.context = json.dumps({**json.loads(row.context), **extra})
+            assert ledger._view(row)["state"] == "running"
+            session.refresh(row)
+
+
+def test_experiment_direction_follows_the_most_recently_edited_idea(venture):
+    from app.db.models import Venture
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+    from app.experiments import ledger
+    from app.state import db
+    from app.ventures.current_idea import current_revision
+    from core.clock import utcnow
+
+    _, vid, wid = venture
+    now = utcnow()
+    with db()() as session:
+        for key, created, updated in [("newest", 3, 3), ("edited-a", 1, 4), ("edited-z", 1, 4)]:
+            created_at = now + timedelta(minutes=created)
+            session.add(IdeaSession(id=key, workspace_id=wid, venture_id=vid, case="know",
+                current_revision_id=f"rev-{key}", created_at=created_at, updated_at=now + timedelta(minutes=updated)))
+            session.flush()
+            session.add(IdeaRevision(id=f"rev-{key}", workspace_id=wid, venture_id=vid, session_id=key, rev=1,
+                source="founder", created_at=created_at))
+        session.flush()
+        assert ledger.current_direction(session, vid) == current_revision(session.get(Venture, vid), session).id == "rev-edited-z"

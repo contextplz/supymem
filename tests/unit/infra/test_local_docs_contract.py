@@ -144,7 +144,7 @@ def test_stalled_desktop_and_browser_403_list_both_restarts(guide, heading):
     assert "printed loopback URL" in text or "exact URL it prints" in text
 
 
-@pytest.mark.parametrize("guide", ["RELEASING.md", "DESKTOP_RELEASE.md"])
+@pytest.mark.parametrize("guide", ["RELEASING.md", "DESKTOP_RELEASE.md", "PUBLIC_RELEASE_CHECKLIST.md"])
 def test_release_guides_reach_the_public_procedure_without_hiding_available_work(guide):
     directory = ROOT / "docs/self-hosting"
     path = directory / guide
@@ -156,7 +156,7 @@ def test_release_guides_reach_the_public_procedure_without_hiding_available_work
         text = path.read_text()
     procedure = path.parent / re.search(r"\[maintainer release procedure\]\(([^)#]+)", text)[1]
     procedure = procedure.read_text()
-    for step in ("make_public_tree.sh", "check_public.sh", "public-ci.yml", "git init", "desktop_version.py check", "SHA-256"):
+    for step in ("git archive", "check_public.sh", "public-ci.yml", "notarize", "desktop_version.py check", "SHA-256"):
         assert step in procedure
 
 

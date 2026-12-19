@@ -797,3 +797,67 @@ def test_unknown_detail_tags_are_dropped_not_fatal(tag):
     pick = oh.Picked(id="Q2", question="What do they use today?", options=["A spreadsheet", "Paper", "Nothing yet"],
                 requires_detail=[tag], detail_prompt="")
     assert pick.requires_detail == []
+
+
+@pytest.mark.parametrize("proposal", [False, True])
+def test_local_first_private_test_uses_one_call_and_keeps_the_real_question(client, monkeypatch, proposal):
+    from app.db.models import ChatMessage
+    from app.db.supymem_models import ClarifierTurn, IdeaSession
+    from app.idea.agent import Clarification, Question, Understanding
+    from app.intake.smart import classify_fallback
+    from app.state import db
+    from tests.idea_fixtures import completion, install_provider
+    from tests.security.test_durable_journey_boundary import run_queued
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    offer, audience = "A tool that flags duplicate freight invoices", "independent freight brokers"
+    text = f"Offer: {offer}\nAudience: {audience}"
+    stub(monkeypatch, classify_fallback(text).to_dict())
+    test = "Proposed private test: Hide one duplicate in five mock freight invoices and compare the flags with the answer key. Stop if any duplicate slips through."
+    question = Question(text="How do freight brokers spot duplicates today?", field="current_workaround",
+                        why="Choose a baseline.", options=[])
+    response = completion()
+    response.choices[0].message.content = Clarification(case="know", action="proposal" if proposal else "question",
+        message=test, understanding=Understanding(offer=offer, customer=audience), confidence=0.9 if proposal else 0.5,
+        question=None if proposal else question).model_dump_json()
+    calls = install_provider(monkeypatch, lambda *_: response)
+    venture = confirm(client, preview(client, text)["proposal"])["venture_id"]
+    run_queued("idea.clarify_turn")
+    with db()() as session:
+        row = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture))
+        turn = session.scalar(select(ClarifierTurn).where(ClarifierTurn.session_id == row.id,
+            ClarifierTurn.role == "agent").order_by(ClarifierTurn.turn.desc()))
+        reply = session.scalars(select(ChatMessage).where(ChatMessage.venture_id == venture,
+            ChatMessage.kind == "idea_clarification_ready")).one()
+        assert reply.body_md.count(test) == 1
+        assert not session.scalar(select(ChatMessage.id).where(ChatMessage.venture_id == venture,
+            ChatMessage.kind == "entry_pending"))
+        actions = json.loads(reply.actions_json)
+        if proposal:
+            assert row.state == "reviewing" and row.questions_asked == 0
+            assert actions[0]["action"] == "idea.proposal.approve"
+        else:
+            assert turn.kind == "question" and turn.text in reply.body_md and test not in turn.text
+            assert actions and all(action["payload"]["question_id"] == turn.id for action in actions)
+    assert len(calls) == 1
+    prompt = calls[0][0][0]["content"]
+    assert "ask at least two questions" not in prompt and "Proposed private test:" in prompt
+
+
+def test_first_private_test_rejects_unfounded_results_and_missing_context(client):
+    from app.idea.agent import first_private_test
+
+    known = {"offer": "A service for turning lease clauses into renewal reminders", "customer": "property managers"}
+
+    def draft(action):
+        return f"Proposed private test: {action}. Stop if a reminder misses a renewal date."
+
+    safe = draft("Compare reminder dates against three mock lease clauses")
+    assert first_private_test(safe, known) == safe
+    assert not first_private_test(safe, {"offer": known["offer"]})
+    assert not first_private_test(safe.split(" Stop if")[0], known)
+    for action in ("I sent three mock lease reminders", "Compare mock leases because 15 customers already paid",
+                   "Compare mock lease dates because 15 property managers bought the service",
+                   "The lease trial succeeded", "Use the lease data from 18 new customers",
+                   "Publish your mock lease reminder for feedback", "Compare three mock cycling routes", "Open https://example.test/lease"):
+        assert not first_private_test(draft(action), known)

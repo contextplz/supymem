@@ -161,12 +161,14 @@ def prompt_json(messages, *keys):
 
 
 def install_transports(data):
-    from app.core import local_env_import
+    from app.core import local_env_import, local_secrets
     from app.research import local_providers
     from app.signals import local_reader
     from core.clock import utcnow
     from desktop_runtime import agent_status, owned_coding
 
+    # Fixture credentials belong in the isolated workspace, never the developer’s keychain.
+    local_secrets._native_material = lambda **kwargs: None
     local_env_import.repo_root = lambda: data
     binary = data / "bin" / "codex"
     safe_directory = owned_coding._safe_directory

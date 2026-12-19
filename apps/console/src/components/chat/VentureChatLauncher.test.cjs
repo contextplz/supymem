@@ -50,7 +50,7 @@ test('pending asks run once through shared handling despite effect replay or his
     for (const action of ['chat.prefill', 'status', 'chat.new_conversation']) {
       const calls = [], acknowledgments = [];
       const ask = {action, payload: {text: `Review saved context for ${audience}.`}};
-      const context = vm.createContext({pendingAsk: ask, handledAsk: {current: null}, PREFILL_ACTION: 'chat.prefill',
+      const context = vm.createContext({pendingAsk: ask, privatePrompt: undefined, handledAsk: {current: null}, PREFILL_ACTION: 'chat.prefill',
         chat: {historyReady: false, confirmChatAction: (action, payload) => calls.push({ventureId, action, payload})},
         onAskSent: () => acknowledgments.push(true)});
       const run = vm.runInContext(ts.transpileModule(`(${effect})`, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText, context);

@@ -29,13 +29,14 @@ class HeadlessJourney(e2e.Journey):
 
     def prepare_experiments(self):
         self.step = "monthly spending limit"
+        client = e2e.Client(f"http://127.0.0.1:{self.ports()['core']}", 60,
+                           owner_secret_file=self.owner_secret_file)
+        client.opener = self.opener
         if self.get("/local/settings/spend")["values"].get("monthly_spend_cap") is None:
-            client = e2e.Client(f"http://127.0.0.1:{self.ports()['core']}", 60,
-                               owner_secret_file=self.owner_secret_file)
-            client.opener = self.opener
             client.request("PUT", "/local/settings/spend", {"monthly_spend_cap": "5.00"})
             if self.get("/local/settings/spend")["values"].get("monthly_spend_cap") is None:
                 raise RuntimeError("Your monthly limit was not saved. Open Settings > Keys and connections > Your monthly spend cap, save your limit, then retry.")
+        client.request("PUT", "/local/capabilities/run_for_me_experiments", {"on": True})
         feature = next(item for item in self.get("/local/capabilities")["capabilities"]
                        if item["name"] == "run_for_me_experiments")
         if feature["state"] != "ready":
@@ -105,6 +106,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="installer-macos-") as temporary:
         installed = Path(temporary) / app.name
         shutil.copytree(app, installed, symlinks=True)
+        verify = ["codesign", "--verify", "--deep", "--strict", str(installed)]
+        subprocess.run(verify, check=True, timeout=120)
         resources = installed / "Contents/Resources"
         with (installed / "Contents/Info.plist").open("rb") as stream:
             executable = installed / "Contents/MacOS" / plistlib.load(stream)["CFBundleExecutable"]
@@ -165,6 +168,9 @@ runpy.run_path(str(root / 'launcher.py'), run_name='__main__')
                     stop()
             if e2e.summary(evidence):
                 return 1
+        # Python subprocesses must leave the signed bundle unchanged across launches.
+        subprocess.run(verify, check=True, timeout=120)
+        print("PASS installed signature intact after startup, journeys and restart")
     return 0
 
 

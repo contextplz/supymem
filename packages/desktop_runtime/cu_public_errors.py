@@ -9,6 +9,9 @@ from __future__ import annotations
 import builtins
 import re
 import sys
+from typing import TypeGuard
+
+ExceptionDetails = dict[str, str | list[str]]
 
 PUBLIC_EXCEPTION_TYPES = frozenset(name for name, value in vars(builtins).items()
     if isinstance(value, type) and issubclass(value, BaseException)) | {
@@ -442,7 +445,7 @@ PUBLIC_FAILURE_CODES = frozenset({
 })
 
 
-def public_failure_code(value, fallback: str) -> str:
+def public_failure_code(value: object, fallback: str) -> str:
     return value if isinstance(value, str) and value in PUBLIC_FAILURE_CODES else fallback
 
 
@@ -459,10 +462,10 @@ def public_exception_type(error: BaseException) -> str:
     return name if name in PUBLIC_EXCEPTION_TYPES else "Exception"
 
 
-def safe_exception_details(value) -> dict:
+def safe_exception_details(value: object) -> ExceptionDetails:
     if not isinstance(value, dict):
         return {}
-    result = {}
+    result: ExceptionDetails = {}
     if isinstance(value.get("exception_type"), str) and value["exception_type"] in PUBLIC_EXCEPTION_TYPES:
         result["exception_type"] = value["exception_type"]
     location = value.get("exception_location")
@@ -479,7 +482,7 @@ def safe_exception_details(value) -> dict:
     return result
 
 
-def _safe_exception_frame(value) -> bool:
+def _safe_exception_frame(value: object) -> TypeGuard[str]:
     if not isinstance(value, str) or len(value) > 200 or not re.fullmatch(
             r"[a-zA-Z_][a-zA-Z_0-9]*(?:\.[a-zA-Z_][a-zA-Z_0-9]*)*:[1-9][0-9]{0,6}", value):
         return False
@@ -487,14 +490,14 @@ def _safe_exception_frame(value) -> bool:
     return module.partition(".")[0] in {"app", "desktop_runtime", "core", "llm_gateway", "coding_agents", "external"} | sys.stdlib_module_names
 
 
-def public_exception_details(error: BaseException) -> dict:
-    details = {"exception_type": public_exception_type(error)}
+def public_exception_details(error: BaseException) -> ExceptionDetails:
+    details: ExceptionDetails = {"exception_type": public_exception_type(error)}
     try:
         details["exception_code"] = public_failure_code(str(error).partition(":")[0], "native_execution_failed")
     except Exception:
         details["exception_code"] = "native_execution_failed"
     frames, seen = [], set()
-    current = error
+    current: BaseException | None = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         trace = current.__traceback__

@@ -7,6 +7,7 @@ mod cua_host;
 mod console_connection;
 mod local_stack;
 mod local_credentials;
+mod local_export;
 mod local_diagnostics;
 mod webview_diagnostics;
 #[cfg(feature = "local-stack")]
@@ -1102,6 +1103,23 @@ fn open_composio_connect_link(
 }
 
 #[tauri::command]
+async fn save_local_export(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    require_native_local_window(&window, &state)?;
+    if !local_stack::is_local() {
+        return Err("Open the Supymem desktop app to save this download.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = dirs::home_dir().ok_or("Your home folder is unavailable.")?;
+        local_export::save(&home, &filename, &content)
+    }).await.map_err(|_| "Could not finish saving your download.".to_string())?
+}
+
+#[tauri::command]
 fn store_passphrase(state: State<'_, AppState>, window: tauri::WebviewWindow, passphrase: String) -> Result<(), String> {
     require_native_local_window(&window, &state)?;
     let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())?;
@@ -1508,7 +1526,6 @@ fn spawn_coding_control(window: tauri::WebviewWindow,
     )?;
     state.stdio.spawn(
         app,
-        provider,
         argv,
         cwd,
         state.supervisor.shell_path(),
@@ -3277,6 +3294,7 @@ pub fn run() {
             desktop_auth_sign_out,
             desktop_auth_complete_code,
             desktop_api_request,
+            save_local_export,
             suggestions::suggestions_api_request,
             suggestions::suggestions_get_prefs,
             suggestions::suggestions_set_prefs,

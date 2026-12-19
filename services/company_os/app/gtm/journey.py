@@ -275,6 +275,10 @@ def _repeat_prepare(job, data: dict, icp: dict, note: str) -> bool:
 
 
 def _audience_location(who: str, context: dict | None = None) -> str:
+    from app.core.local_mode import is_local
+    from app.gtm.discovery import _CITY_REGION
+    if is_local() and (region := _CITY_REGION.search(who)):
+        return f"{region[1]}, {region[2]}"
     country = enrich._NAME_RE.search(who) or re.search(r"\b(?:(?-i:US|USA)|Australia|Britain|Pakistan|United Arab Emirates|UAE)\b", who, re.I)
     return country[0] if country else str((context or {}).get("location") or (context or {}).get("geography") or "")
 
@@ -1706,13 +1710,17 @@ def _post_results(wid: str, vid: str, run_id: str) -> bool:
     try:
         view = status(wid, vid, authorize=False)
         if (is_local() and view.get("discovery_started") and view.get("can_prepare")
+                and not (view.get("channels") or view.get("need_signals"))
                 and view.get("state") in {"ready", "needs_input"}
-                and view.get("error_code") in {None, "no_public_candidates", "search_engine_limited"}):
+                and view.get("error_code") in {None, "search_engine_limited"}):
             from app.research.local_providers import customer_search_notice
 
             found = len(view["reachable_leads"]) + len(view.get("industry_experts") or [])
             drafts = sum(draft.get("state") == "draft" and draft.get("channel") == "email" for draft in view["drafts"])
-            if customer_search_notice(found, view.get("search_target", {}).get("requested_count") or 3):
+            if any(lead.get("evidence_label") == "fit_only" for lead in view["reachable_leads"]):
+                next_step = "These are potential matches. Their interest is unconfirmed. Review the evidence before outreach."
+                action = {"label": "Review leads", "action": "gtm.status", "style": "primary"}
+            elif customer_search_notice(found, view.get("search_target", {}).get("requested_count") or 3):
                 next_step = "For more results, choose Tavily or Exa and save its API key in Settings > Keys and connections > Search."
                 action = {"label": "Open Search settings", "href": "/settings/local#search-title", "style": "primary"}
             else:

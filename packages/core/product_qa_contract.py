@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from typing import Literal, TypedDict, cast
 
 _NAME = re.compile(r"[a-z][a-z0-9_]{2,63}\Z")
 _FIELD = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
@@ -18,7 +19,12 @@ _OPTIONAL = frozenset({"body", "origin", "expect", "contains", "excludes", "capt
 _REQUIRED = frozenset({"name", "actor", "method", "path", "status"})
 
 
-def validate_product_journey(raw: bytes) -> tuple[dict, bytes, str]:
+class ProductJourney(TypedDict):
+    schema: Literal["local_product_journey_v1"]
+    steps: list[dict[str, object]]
+
+
+def validate_product_journey(raw: bytes) -> tuple[ProductJourney, bytes, str]:
     """Return validated contract, canonical bytes and SHA-256 identity."""
     if not isinstance(raw, bytes) or not 0 < len(raw) <= 65536:
         raise ValueError("qa_contract_too_large")
@@ -55,4 +61,4 @@ def validate_product_journey(raw: bytes) -> tuple[dict, bytes, str]:
     canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     if len(canonical) > 65536:
         raise ValueError("qa_contract_too_large")
-    return value, canonical, hashlib.sha256(canonical).hexdigest()
+    return cast(ProductJourney, value), canonical, hashlib.sha256(canonical).hexdigest()

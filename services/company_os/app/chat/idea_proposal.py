@@ -19,6 +19,7 @@ from sqlalchemy import select
 from app.db.models import Job, Venture
 from app.db.supymem_models import ClarifierTurn, IdeaRevision, IdeaSession
 from app.state import db
+from app.ventures.current_idea import current_session
 from core.clock import utcnow
 from core.ids import new_id
 
@@ -46,9 +47,7 @@ def requested_saved_review(venture_id: str, text: str) -> bool:
         venture = session.get(Venture, venture_id)
         if not venture or not venture.workspace_id:
             return False
-        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1))
+        idea = current_session(venture, session)
         if not idea or not idea.current_revision_id:
             return False
         return True
@@ -66,6 +65,7 @@ _IDEA_OK = re.compile(r"(?:(?:yes|yeah|yep)[,\s]+)?(?:this|that|it|(?:this|that|
                       r"(?:the|my|our|this)\s+idea[.!]*", re.I)
 _IDEA_COMMAND = re.compile(r"\b(?:confirm|approve|accept)(?:\s+(?:(?:(?:my|the|this|our)\s+)?"
                           r"(?:idea|summary)|this|that|it|now|yet)\b|\s*(?:[.!;]|$))", re.I)
+CONDITIONAL = re.compile(r"\b(?:unless|if|when|once|after|before|until|assuming|provided|as\s+long\s+as)\b", re.I)
 # "Confirm my idea, and do not search" limits what follows the confirmation; it does not take it back.
 _LIMIT_AFTER = re.compile(r",?\s*(?:(?:and|but)\s+(?:please\s+)?(?:do\s+not|don['’]t|never)\b|without\b)[^.!;\n]*[.!;]?\s*$", re.I)
 
@@ -83,7 +83,7 @@ def clear_approval(text: str, *, question_showing: bool = False) -> bool:
         return True
     approved = False
     for sentence in re.split(r"(?<=[.!;\n])\s*", text):
-        conditional = re.search(r"\b(?:unless|if|when|once|after|before|until|assuming|provided|as\s+long\s+as)\b", sentence, re.I)
+        conditional = CONDITIONAL.search(sentence)
         limitation = _LIMIT_AFTER.search(sentence)
         if limitation and _IDEA_COMMAND.search(limitation.group()):
             return False
@@ -111,9 +111,7 @@ def typed_confirm(venture_id: str, actor_subject: str | None) -> dict[str, Any]:
 
     with db()() as session:
         venture = session.get(Venture, venture_id)
-        row = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
-            IdeaSession.workspace_id == venture.workspace_id, IdeaSession.state != "abandoned")
-            .order_by(IdeaSession.created_at.desc()).limit(1)) if venture else None
+        row = current_session(venture, session)
         saved = get_session(row.id) if row and row.current_revision_id else None
         working = row and any(loads(job.payload_json).get("session_id") == row.id
             and (job.kind == "idea.clarify_turn" or loads(job.payload_json).get("revision_id") == row.current_revision_id)
@@ -195,9 +193,7 @@ def review(venture_id: str) -> dict[str, Any]:
 
     with db()() as session:
         venture = session.get(Venture, venture_id)
-        row = session.scalar(select(IdeaSession).where(
-            IdeaSession.venture_id == venture_id, IdeaSession.workspace_id == venture.workspace_id,
-            IdeaSession.state != "abandoned").order_by(IdeaSession.created_at.desc()).limit(1)) if venture else None
+        row = current_session(venture, session)
         if row is None:
             return _reply("Tell me the customer, problem or offer you have in mind. I will help you fill in your idea.")
         saved = get_session(row.id)
@@ -207,6 +203,13 @@ def review(venture_id: str) -> dict[str, Any]:
     latest = (saved.get("turns") or [])[-1:]
     turn = latest[0] if latest else None
     if question_open(turn, saved["state"]):
+        if (saved["state"] == "reviewing" and turn["text"] == EDIT_QUESTION
+                and turn.get("revision_id") and turn["revision_id"] == revision.get("id")):
+            previous = saved["turns"][-2] if len(saved["turns"]) > 1 else None
+            if previous and previous["kind"] == "proposal" and previous.get("revision_id") == revision["id"]:
+                lines.append(founder_copy(previous["text"]))
+            lines.append("Type a correction, or keep this proposal and start the review. Nothing has started yet.")
+            return _edit_reply(saved["id"], revision["id"], turn["id"], "\n\n".join(lines))
         if (turn.get("options") or {}).get("phase") == "gstack":
             from app.gstack.office_hours import question_reply
             body, actions = question_reply(turn["id"])
@@ -293,6 +296,61 @@ def _is_open_proposal(row: IdeaSession, rid: str, latest: ClarifierTurn | None) 
             and latest.role == "agent" and latest.kind == "proposal" and latest.revision_id == rid)
 
 
+def _editing(row, rid, latest):
+    return (row.state == "reviewing" and row.current_revision_id == rid and latest is not None
+            and latest.revision_id == rid and latest.role == "agent" and latest.kind == "question"
+            and latest.text == EDIT_QUESTION)
+
+
+def _edit_reply(sid, rid, turn_id, body=EDIT_QUESTION):
+    return _reply(body, "idea_clarification_ready", [
+        {"label": "Keep original and start review", "action": "idea.proposal.approve",
+         "payload": {"session_id": sid, "revision_id": rid, "edit_turn_id": turn_id}, "style": "secondary"}])
+
+
+KEEP_ORIGINAL = re.compile(
+    r"(?:please\s+)?keep (?:the )?original(?: proposal)?(?P<review> and start (?:the )?review)?[.!]?", re.I)
+
+
+def current_edit_action(venture_id: str, waiting: tuple[str, str] | None, question_id: str | None):
+    """Only the edit prompt shown in this chat can be accepted by typing its label."""
+    from app.chat.store import list_messages
+
+    if not waiting or (question_id and question_id != waiting[1]):
+        return None
+    latest = next((m for m in reversed(list_messages(venture_id)) if m["role"] == "assistant"
+                   and m["kind"] != "venture_renamed"), None)
+    for action in (latest or {}).get("actions") or []:
+        payload = action.get("payload") or {}
+        if (action.get("action") == "idea.proposal.approve" and payload.get("session_id") == waiting[0]
+                and payload.get("edit_turn_id") == waiting[1]):
+            with db()() as session:
+                row, rid, turn = _locked(session, venture_id, payload)
+                if _editing(row, rid, turn) and turn.id == waiting[1]:
+                    return action
+    return None
+
+
+def restore_edit(venture_id: str, waiting: tuple[str, str] | None, question_id: str | None):
+    """A legacy question proves this chat saw the edit, never that the founder approved it."""
+    from app.chat.store import list_messages
+
+    if not waiting or (question_id and question_id != waiting[1]):
+        return None
+    shown = next((m for m in reversed(list_messages(venture_id)) if m["role"] == "assistant"
+                  and m["kind"] == "idea_clarification_ready"), None)
+    if not any(a.get("action") == "chat.reply" and (a.get("payload") or {}).get("question_id") == waiting[1]
+               for a in (shown or {}).get("actions") or []):
+        return None
+    preview = review(venture_id)
+    for action in preview["actions"]:
+        payload = action.get("payload") or {}
+        if (action.get("action") == "idea.proposal.approve"
+                and (payload.get("session_id"), payload.get("edit_turn_id")) == waiting):
+            return preview
+    return None
+
+
 def approve(venture_id: str, payload: dict) -> dict[str, Any]:
     from app.core.fsm import advance
     from app.core.jobs import enqueue
@@ -304,8 +362,11 @@ def approve(venture_id: str, payload: dict) -> dict[str, Any]:
             session.commit()
             return _reply("You already approved this proposal, so I did not start it again. "
                           "The idea review continues in this chat.", "idea_clarification_pending")
-        if not _is_open_proposal(row, rid, latest):
-            session.commit()
+        if _editing(row, rid, latest):
+            if payload.get("edit_turn_id") != latest.id:
+                return _edit_reply(row.id, rid, latest.id,
+                    "You’re editing this proposal. Send a correction or keep the original. Nothing has started.")
+        elif "edit_turn_id" in payload or not _is_open_proposal(row, rid, latest):
             return _STALE
         advance(session, row, "clarifying")
         advance(session, row, "validating")
@@ -321,7 +382,9 @@ def approve(venture_id: str, payload: dict) -> dict[str, Any]:
 
     reply = _reply("Thanks. I'm starting the review of this proposal. I'll ask a few questions "
                   "here in chat; you can answer or skip them. Nothing was built or sent.", "idea_clarification_pending")
-    reply["citations"] = idea_references(structured)
+    reply["citations"] = [*idea_references(structured), {"approved_revision_id": rid}]
+    if structured.get("_test_requested") is True and structured.get("_selected_test") and not structured.get("_questions_skipped"):
+        reply["_first_test_revision"] = rid
     return reply
 
 
@@ -330,17 +393,16 @@ def edit(venture_id: str, payload: dict) -> dict[str, Any]:
 
     with db()() as session:
         row, rid, latest = _locked(session, venture_id, payload)
-        if (latest is not None and latest.role == "agent" and latest.kind == "question"
-                and latest.text == EDIT_QUESTION and latest.revision_id == rid and row.current_revision_id == rid):
-            session.commit()
-            return _reply(EDIT_QUESTION, "idea_clarification_ready")  # replayed Edit: same saved question
+        if _editing(row, rid, latest):
+            return _edit_reply(row.id, rid, latest.id)
         if not _is_open_proposal(row, rid, latest):
             session.commit()
             return _STALE
         # A saved agent question makes the founder's next chat message the
         # correction (chat.idea_bridge.pending_question -> idea.service.post_message).
-        session.add(ClarifierTurn(id=new_id("ict"), session_id=row.id, workspace_id=row.workspace_id,
+        turn_id, sid = new_id("ict"), row.id
+        session.add(ClarifierTurn(id=turn_id, session_id=sid, workspace_id=row.workspace_id,
                                   venture_id=row.venture_id, turn=_next_turn_number(session, row.id),
                                   role="agent", kind="question", text=EDIT_QUESTION, revision_id=rid, created_at=utcnow()))
         session.commit()
-    return _reply(EDIT_QUESTION, "idea_clarification_ready")
+    return _edit_reply(sid, rid, turn_id)

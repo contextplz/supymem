@@ -86,7 +86,7 @@ test("hover keeps the mascot visible without a microphone glyph", () => {
   assert.doesNotMatch(html, /#mic|id="mic"/);
 });
 
-test("Charlie shows a static fallback without artwork, JavaScript or WebGL2", async () => {
+test("Charlie shows a fallback without JavaScript or WebGL2", async () => {
   for (const file of [path.join(root, "splashscreen/swing/poster.png"), path.join(__dirname, "../../../public/charlie/poster.png")]) {
     if (!fs.existsSync(file)) continue;
     const png = fs.readFileSync(file);
@@ -95,7 +95,7 @@ test("Charlie shows a static fallback without artwork, JavaScript or WebGL2", as
     assert.ok(png.readUInt32BE(20) > 0);
   }
   assert.match(html, /<html[^>]+class="fallback"/);
-  assert.match(html, /<div id="poster" aria-hidden="true">\s*<span>C<\/span>/);
+  assert.match(html, /<div id="poster" aria-hidden="true">\s*<img src="\.\/poster\.png"/);
   assert.match(html, /#poster \{[^}]*z-index: 1; display: block/);
   assert.match(html, /html:not\(\.fallback\) #poster \{ display: none/);
   assert.match(html, /html\.fallback #swing \{ visibility: hidden/);
@@ -104,9 +104,6 @@ test("Charlie shows a static fallback without artwork, JavaScript or WebGL2", as
   const state = await page({ supported: false });
   state.window.__mascotHover(true);
   assert.ok(state.classes.has("fallback"));
-  assert.ok(!state.classes.has("has-image"));
-  const withPoster = await page({ supported: false, posterLoaded: true });
-  assert.ok(withPoster.classes.has("has-image"));
 });
 
 test("the zero-dependency player loads the real clips and loops Swing_Joy", async () => {
@@ -171,7 +168,7 @@ test("both surfaces share the same player and any shipped art contains all eight
   assert.ok(fs.readFileSync(path.join(desktop, "mascot-player.js")).equals(fs.readFileSync(path.join(__dirname, "../../lib/mascotPlayer.js"))));
   assert.ok(!fs.existsSync(path.join(consolePublic, "mascot-swing.glb")));
   const assets = [desktop, consolePublic].flatMap(dir => ["mascot_animations.glb", "poster.png"].map(name => path.join(dir, name)));
-  if (!assets.some(file => fs.existsSync(file))) return;
+  assert.ok(assets.every(file => fs.existsSync(file)));
   const [asset, poster, consoleAsset, consolePoster] = assets.map(file => fs.readFileSync(file));
   assert.equal(asset.subarray(0, 4).toString(), "glTF");
   assert.equal(asset.readUInt32LE(4), 2);
@@ -267,6 +264,13 @@ test("reduced motion and context loss pause the player and keep the poster", asy
   state.events.webglcontextlost();
   assert.ok(state.classes.has("fallback"));
   assert.equal(state.player.playing, false);
+  assert.ok(state.classes.has("sway"));
+  state.window.__mascotVisible = false;
+  assert.ok(!state.classes.has("sway"));
+  state.window.__mascotVisible = true;
+  state.motion.matches = true;
+  state.events["motion:change"]();
+  assert.ok(!state.classes.has("sway"));
 });
 
 test("an action received before the GLB loads is applied after loading", async () => {

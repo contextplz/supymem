@@ -98,7 +98,6 @@ COPY --chown=appuser:appuser config /workspace/config
 # Vendored GStack skill text (MIT); app/gstack/methodology.py loads it at import.
 COPY --chown=appuser:appuser third_party /workspace/third_party
 COPY LICENSE NOTICE /workspace/
-COPY --chown=appuser:appuser scripts/seed_local.py /workspace/scripts/seed_local.py
 COPY docker/entrypoint.sh /docker-entrypoint.sh
 COPY docker/python-healthcheck.py /docker/python-healthcheck.py
 RUN chmod 755 /docker-entrypoint.sh

@@ -451,6 +451,12 @@ def reconcile_usage(limit=100):
                     live_ids = {identifier for identifier in (
                         evaluation.get("job_id") if evaluation.get("state") == "calling" else None,
                         step.job_id if step else None, getattr(run, "control_job_id", None)) if identifier}
+                    # The chat request owns an immediate review. There is no
+                    # worker lease to check until the provider returns.
+                    if (not live_ids and step and step.skill == "tasks.founder_review"
+                            and step.state == "admitting" and task.state == "working"
+                            and run.deadline_at and naive_utc(run.deadline_at) > naive_utc()):
+                        continue
                     live = False
                     for job_id in live_ids:
                         job = session.get(Job, job_id)

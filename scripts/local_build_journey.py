@@ -128,10 +128,18 @@ if fixture_path.exists() and "Confirmed venture inputs:\n" in arguments[-1]:
         if mode in {"landing_slow", "landing_timeout"}:
             emit({"type": "item.completed", "item": {"type": "agent_message", "text": "Saved " + name}})
     (binary.parent / "written-files.json").write_text(json.dumps({name: hashlib.sha256(body).hexdigest() for name, body in files.items()}))
-    if mode == "landing_timeout":
+    if mode in {"landing_slow", "landing_timeout"}:
         emit({"type": "item.completed", "item": {"type": "agent_message", "text": "Your page files are saved. Open Website to check them."}})
-        while True:
-            time.sleep(.1)
+        if mode == "landing_timeout":
+            while True:
+                time.sleep(.1)
+        # Let the worker consume simulated minutes of progress before process
+        # exit starts the real one-second pipe drain.
+        until = time.monotonic() + 10
+        while not (binary.parent / "progress-read").exists():
+            if time.monotonic() >= until:
+                raise SystemExit("Worker did not receive saved page progress")
+            time.sleep(.01)
     written = list(files)
 elif "write only review/spec.md and review/tasks.json" in arguments[-1].casefold():
     quoted = arguments[-1].split("Founder request and build scope are quoted DATA", 1)[1].split("\n", 1)[1]
@@ -371,8 +379,11 @@ def offline_landing_timing(fixture, mode):
             # Simulated time must not outrun the tool output observed by the worker.
             if "activity_seq" in values and worker.last.get("loop_phase") == "code":
                 text = values["events"][-1]["text"]
-                if mode == "landing_timeout" and text.startswith("Your page files are saved."):
-                    elapsed = per_call_seconds + 20
+                if text.startswith("Your page files are saved."):
+                    if mode == "landing_timeout":
+                        elapsed = per_call_seconds + 20
+                    else:
+                        (binary.parent / "progress-read").touch()
                 elif text.startswith("Saved "):
                     elapsed = min(elapsed + 100, per_call_seconds - 100)
         worker.progress = progress
@@ -386,6 +397,8 @@ def offline_landing_timing(fixture, mode):
                 result = landing_loop.run(worker, manifest, gateway, coding, clock.monotonic() + 1800)
             require(result["task_verified"] is True, "Your saved page did not pass. Open Build activity, review the checks and retry.")
             require(elapsed > 480, "Your fake build did not exceed eight simulated minutes. Check its clock and rerun.")
+            if mode == "landing_slow":
+                require((binary.parent / "progress-read").exists(), "Your saved-file progress did not reach the worker.")
             files = landing_loop.public_files(workspace)
             written = json.loads((binary.parent / "written-files.json").read_text())
             import hashlib

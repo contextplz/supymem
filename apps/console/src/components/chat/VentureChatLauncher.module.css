@@ -66,7 +66,7 @@
   justify-items: center;
   min-height: 0;
   gap: 0;
-  padding: 8px 12px 4px;
+  padding: 36px 12px 8px;
   border-bottom: 0;
   background: #fff;
   color: #000;
@@ -132,7 +132,5 @@
 @media (prefers-reduced-motion: reduce) { .homePanel { animation: none; } }
 
 .homePanel { position: relative; border-radius: 0; }
-.homePanel .header { position: absolute; inset: 0 0 auto; z-index: 6; padding: 36px 12px 8px; background: #fff; pointer-events: none; }
-.homePanel .content { --im-header-pad: 128px; }
 .homePanel .who { position: relative; z-index: 1; pointer-events: auto; }
 .minimize { pointer-events: auto; }

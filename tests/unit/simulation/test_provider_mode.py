@@ -12,7 +12,7 @@ from tests.unit.simulation.test_rehearse import env as env, lease, start  # noqa
 
 
 @pytest.fixture
-def sdk(monkeypatch):
+def sdk(monkeypatch, standalone_gateway):
     from llm_gateway import sole
     calls = []
 

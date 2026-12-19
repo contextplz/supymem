@@ -996,7 +996,7 @@ test('both ventures have no edit or video header buttons, while settings and com
   for (const [venture, audience, instruction] of domains) {
     const h = harness({'./useVentureChat': {useVentureChat: () => ({managerName: 'Guide', historyReady: true,
       messages: [{id: venture, role: 'assistant', body_md: instruction}], conversationItems: [], archivedConversationItems: []})},
-      './useChatHistory': {useChatHistory() {}}, './CharlieDock': {CharlieMascot: 'face'}, './ChatDock': {ChatDock: 'dock'},
+      './useChatHistory': {useChatHistory() {}}, './CharlieDock': {CharlieFace: 'face'}, './ChatDock': {ChatDock: 'dock'},
       '@/lib/founderUI': {FounderUIContext: {}}, '@/lib/chatPrefill': {PREFILL_ACTION: 'prefill'}});
     const rendered = nodes(h.render(h.load('VentureChatLauncher.tsx').VentureChatLauncher, {ventureId: venture, size: {}, onSizeChange() {}}));
     assert.equal(rendered.some(node => ['New chat', 'Talk to Charlie live'].includes(node.props?.['aria-label'])), false);
@@ -1338,4 +1338,85 @@ test('resolved failures disappear from saved tray state even when success finish
     assert.equal([...storage.values()][0], '[]');
     trayHarness.cleanup();
   }
+});
+
+test('local scheduled routine refreshes when due without an open settings panel and clears on pause', async context => {
+  const previous = {window: global.window, document: global.document};
+  context.after(() => Object.assign(global, previous));
+  context.mock.timers.enable({apis: ['setInterval', 'Date'], now: Date.now()});
+  global.window = {setInterval, clearInterval, addEventListener() {}, removeEventListener() {}};
+  global.document = {hidden: false, addEventListener() {}, removeEventListener() {}};
+  const venture = 'print', due = Date.now()+60000;
+  const scheduled = { ...job(venture, 'routines.fire', 0, 'scheduled'), scheduled_for: new Date(due).toISOString() };
+  let active = [scheduled], reads = 0;
+  const page = harness({'@/lib/localMode': {isLocalConsole: () => true}, '@/lib/client': {
+    verifiedSessionSubject: () => 'founder', verifiedSessionEpoch: () => 1,
+    api: async path => {
+      if (path.includes('/jobs?')) { reads++; return {ok:true, data:{items:active}}; }
+      if (path.endsWith('/device-work-orders')) return {ok:true, data:{orders:[]}};
+      if (path.endsWith('/jobs/print_2')) return {ok:true, data:job(venture, 'tasks.execute', 2, 'succeeded')};
+      if (path.endsWith('/jobs/print_3')) return {ok:true, data:job(venture, 'routines.report', 3, 'succeeded')};
+      if (path.endsWith('/jobs/print_0')) return {ok:true, data:{...scheduled, status:'done'}};
+      if (path.endsWith('/jobs/print_1')) return {ok:true, data:{...scheduled, id:'print_1', status:'cancelled'}};
+      return {ok:true, data:{workspace_id:'wsp_print'}};
+    }
+  }});
+  const {ActivityRefreshContext, createActivityRefresh} = page.load('../../lib/activityRefresh.ts');
+  const feed = createActivityRefresh(venture);
+  ActivityRefreshContext.testValue = feed;
+  feed.setConnected(true);
+  const update = () => { const state = page.hook(venture, true); page.start(); return state; };
+  update(); await tick();
+  assert.equal(update().jobs[0].scheduled_for, scheduled.scheduled_for);
+  context.mock.timers.tick(30000); await tick();
+  assert.equal(reads, 1);
+  const tomorrow = { ...scheduled, id:'print_1', scheduled_for:new Date(due+86400000).toISOString() };
+  active = [tomorrow, job(venture, 'tasks.execute', 2),
+    { ...scheduled, id:'print_3', kind:'routines.report', scheduled_for:new Date(due+15000).toISOString() }];
+  context.mock.timers.tick(30000); await tick();
+  const running = update();
+  assert.equal(running.jobs.find(j => j.status === 'scheduled')?.id, 'print_1');
+  // The connected activity feed missed both the execution and delivery finishing.
+  active = [tomorrow];
+  context.mock.timers.tick(30000); await tick();
+  const delivered = update();
+  assert.deepEqual(delivered.jobs.map(j => j.status), ['scheduled', 'succeeded']);
+  const tray = harness(), render = state => text(tray.render(tray.exports.AgentsTray, {...state, onDismiss() {}}));
+  assert.match(render(running), /1 running · 1 scheduled/);
+  assert.doesNotMatch(render(running), /2 scheduled/);
+  assert.match(render(delivered), /1 scheduled · 1 done/);
+  const report = running.jobs.find(item => item.kind === 'routines.report');
+  assert.match(render({jobs: [report], now: due+180000}), /1 delayed/);
+  assert.match(render({jobs: [{...report, status:'failed'}], now: due+180000}), /1 needs you/);
+  assert.equal(reads, 3);
+  context.mock.timers.tick(30000); await tick();
+  assert.equal(reads, 3, 'stop polling when only tomorrow’s schedule remains');
+  active = []; feed.changed(); await tick();
+  const state = update();
+  assert.equal(state.error, '');
+  assert.doesNotMatch(render(state), /scheduled|stopped/i);
+  page.cleanup();
+});
+
+test('routine changes refresh only the matching tray without a shared activity feed', async context => {
+  const previous = {window:global.window, document:global.document};
+  context.after(() => Object.assign(global, previous));
+  context.mock.timers.enable({apis: ['setInterval']});
+  global.window = Object.assign(new EventTarget(), {setInterval, clearInterval});
+  global.document = Object.assign(new EventTarget(), {hidden:false});
+  let reads = 0;
+  const page = harness({'@/lib/localMode': {isLocalConsole: () => true}, '@/lib/client': {
+    verifiedSessionSubject: () => 'founder', verifiedSessionEpoch: () => 1,
+    api: async path => {
+      if (path.includes('/jobs?')) { reads++; return {ok:true, data:{items:[]}}; }
+      if (path.endsWith('/device-work-orders')) return {ok:true, data:{orders:[]}};
+      return {ok:true, data:{workspace_id:'wsp_print'}};
+    }
+  }});
+  const notify = ventureId => window.dispatchEvent(new CustomEvent('supymem:routines-changed', {detail:{ventureId}}));
+  page.hook('print', true); page.start(); await tick();
+  notify('other'); await tick(); assert.equal(reads, 1);
+  notify('print'); await tick(); assert.equal(reads, 2);
+  page.cleanup();
+  notify('print'); await tick(); assert.equal(reads, 2);
 });

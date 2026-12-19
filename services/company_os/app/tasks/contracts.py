@@ -190,6 +190,13 @@ def blocker(error: str) -> dict:
     page_code = bool(re.fullmatch(r"(?:pagebuilder|qa|subscription_static)_[a-z_]{1,80}", code))
     if page_code and any(x in code for x in ("scope", "authority", "forbidden", "integrity", "binding", "admission_revoked", "approved_inputs_changed")):
         kind, reason, action = "policy", "The saved page or checks no longer match this approved request.", "Refresh the saved page and review its current approval."
+    elif code in {"founder_review_invalid", "founder_review_incomplete", "founder_review_source_invalid", "founder_review_empty_draft"}:
+        kind = "impossible"
+        reason = {
+            "founder_review_invalid": "I withheld the draft because it failed the private text checks.",
+            "founder_review_source_invalid": "I couldn't match the recommendation to a saved source.",
+        }.get(code, "The model returned an incomplete private review.")
+        action = 'Your evidence is saved. Say “Run a founder review now” to try again.'
     elif code == "qa_checks_failed":
         kind, reason, action = "needs_input", "The page did not pass its checks and stays private.", "Review the recorded failed checks, then build a new version."
     elif code in {"pagebuilder_qa_failed", "pagebuilder_social_metadata_qa_failed"}:

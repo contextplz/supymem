@@ -154,7 +154,8 @@ test('empty chat explains Charlie and offers one first action and your guide', (
 
 test('How to use Supymem prompts open new conversations as drafts and never replace saved writing', () => {
   const guide = require('../../lib/capabilityGuide.ts');
-  const items = [...guide.GUIDE_QUICK_START, ...guide.GUIDE_USE_CASES, ...guide.GUIDE_TIPS];
+  const items = guide.GUIDE_CAPABILITIES.filter(card => card.destination === "new");
+  assert.deepEqual(items.map(card => card.id), ["clarify"]);
   for (const item of [...items, {id: 'forged-prompt', prompt: ''}]) for (const saved of ['', 'My own unsent idea']) {
     setup();
     window.location.search = `?guide_prompt=${item.id}`;
@@ -436,7 +437,7 @@ test('company chat never follows a navigation reply in chat-first, but classic s
     const h = harness('components/chat/VentureChatLauncher.tsx', {
       '@/lib/founderUI': {FounderUIContext: {value: layout}},
       './useVentureChat': {useVentureChat: (_venture, next) => { options = next; return {messages: [], conversationItems: [], managerName: 'Charlie'}; }},
-      './ChatDock': {ChatDock: 'chat'}, './CharlieDock': {CharlieMascot: 'face'},
+      './ChatDock': {ChatDock: 'chat'}, './CharlieDock': {CharlieFace: 'face'},
     });
     h.render(h.exports.VentureChatLauncher, {ventureId: 'idea-stage', size: {}, onSizeChange() {}});
     assert.equal(options.navigateOnResponse, layout === 'classic');
@@ -471,7 +472,7 @@ test('missing idea fields offer one-tap chat prefill, never send or navigate', (
 });
 
 test('U49 committed conversation keeps its known name while the saved venture read is pending', async () => {
-  setup(); let finish; const statuses = [], chat = { messages: [], contextCurrent: () => true };
+  setup(); let finish; const statuses = [], chat = { messages: [], contextCurrent: () => true, initialSuggestion: 'Run a founder review now.' };
   const h = harness('app/new/ConfirmedConversation.tsx', {
     '@/lib/client': { api: () => new Promise(resolve => { finish = resolve; }) },
     '@/components/chat/useVentureChat': { useVentureChat: () => chat },
@@ -481,6 +482,7 @@ test('U49 committed conversation keeps its known name while the saved venture re
   const render = () => nodes(h.render(h.exports.ConfirmedConversation, props));
   const first = render();
   assert.equal(label(first.find(node => node.type === 'h2')), 'Supymem');
+  assert.equal(first.find(node => node.type === 'chat').props.initialSuggestion, chat.initialSuggestion);
   h.effects.forEach(effect => effect());
   finish({ ok: true, data: { name: 'Supymem Console' } });
   await new Promise(resolve => setImmediate(resolve));
@@ -629,7 +631,7 @@ test('PR iMessage stacks preserve saved messages, attachments, voice, stop and r
   for (const audience of ['Warehouse dispatch teams', 'Home vegetable gardeners']) {
     const conversation = nodes(h.render(h.exports.ChatDock, {...props, messages: props.messages.map(message => ({...message, body_md: `${message.body_md} ${audience}`}))}));
     assert.ok(conversation.some(node => node.props?.className === 'imName' && label(node) === 'Charlie'), audience);
-    assert.ok(conversation.filter(node => node.type?.name === 'ChatMessageRow').some(node => node.props.portrait?.type?.name === 'CharlieMascot'), audience);
+    assert.ok(conversation.filter(node => node.type?.name === 'ChatMessageRow').some(node => node.props.portrait?.type?.name === 'CharlieFace'), audience);
   }
   assert.ok(all.some(node => node.props?.className === 'imName' && label(node) === 'Researcher'));
   assert.ok(all.some(node => node.props?.dangerouslySetInnerHTML?.__html.includes('Your real plan')));
@@ -684,15 +686,13 @@ test('Charlie outside a venture has real choose/start/dock actions and classic s
   assert.equal(h.render(h.exports.CharlieDock, {...props, open: false}).props.className, 'dock');
 });
 
-test('production chat chrome keeps its original face while local chat uses your animated mascot across domains', () => {
+test('chat uses the same portrait across domains', () => {
   const h = harness('components/chat/CharlieDock.tsx');
   for (const domain of ['procurement teams', 'home gardeners']) for (const local of [false, true]) for (const open of [false, true]) {
     const shown = nodes(h.render(h.exports.CharlieDock, {managerName: domain, local, open, chatAvailable: false, onOpen() {}, onClose() {}}));
-    const expected = local ? h.exports.CharlieMascot : h.exports.CharlieFace;
-    const excluded = local ? h.exports.CharlieFace : h.exports.CharlieMascot;
+    const expected = h.exports.CharlieFace;
     assert.ok(expected, domain);
     assert.equal(shown.filter(node => node.type === expected).length, open ? 2 : 1, domain);
-    assert.equal(shown.some(node => node.type === excluded), false, domain);
     if (!open) assert.equal(shown[0].props.className, local ? 'dock localDock' : 'dock', domain);
   }
 });
@@ -703,9 +703,10 @@ test('Charlie module CSS matches the PR dimensions, colors and motion without ch
   assert.match(launcher, /\.who > span \{ width: var\(--im-profile, 64px\); height: var\(--im-profile, 64px\);/);
   assert.match(launcher, /\.who strong \{ font: 600 var\(--im-text, 16px\)\/1\.15[^}]*letter-spacing: -0\.01em/);
   assert.doesNotMatch(launcher, /\.toolbar|\.toolRound|\.tool\s*\{/);
-  assert.match(launcher, /\.homePanel \.header \{ position: absolute;[^}]*padding: 36px 12px 8px/);
+  assert.match(launcher, /\.homePanel \.header \{[^}]*padding: 36px 12px 8px/);
+  assert.doesNotMatch(launcher, /\.homePanel \.header \{[^}]*position: absolute/, "An overlay would obscure the first lines of a long reply");
   assert.match(launcher, /\.minimize \{ position: absolute; top: 12px; right: 12px;/);
-  assert.match(launcher, /padding: 8px 12px 4px/);
+  assert.doesNotMatch(launcher + chat, /--im-header-pad/);
   assert.match(launcher, /translateX\(26px\)/);
   assert.match(launcher, /prefers-reduced-motion: reduce/);
   assert.match(chat, /\.homePanel \.imStack \{[^}]*max-width: 78%/);
@@ -2583,5 +2584,83 @@ test('completed validation names idea confirmation on the pinned new path', asyn
     assert.equal(label(primary), newPath ? 'Confirm your idea' : 'Continue to research');
     assert.equal(all.some(node => node.props?.['data-usage-control'] === 'idea_confirm_for_website'), !newPath);
     if (newPath) assert.equal(tree.props.ideaStatus.activity, 'Review your startup and priorities');
+  }
+});
+
+test('chat prefills preserve typing without combining instructions across history load', () => {
+  setup();
+  const scope = 'founder:venture', chat = scope + ':private';
+  const values = new Map([[chat, 'My original notes']]);
+  window.localStorage = {getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key)};
+  let prefill;
+  window.addEventListener = (type, listener) => {
+    if (type === 'supymem-chat-prefill') prefill = text => listener({detail: {text}});
+  };
+  document.querySelector = () => null;
+  const h = harness('components/chat/useChatComposer.ts');
+  const render = (key = chat) => h.render(() => h.exports.useChatComposer(() => assert.fail('must not send'), key, key === scope), {});
+  const change = key => { render(key); for (const effect of h.layouts) effect(); };
+  render(scope); for (const effect of h.effects) effect();
+  prefill('Find leads'); prefill('Find leads');
+  assert.equal(render(scope).draft, 'Find leads');
+  assert.equal(values.has(scope), false);
+  prefill('Compare plans');
+  assert.equal(render(scope).draft, 'Compare plans');
+  change(chat);
+  assert.equal(render().draft, 'My original notes');
+  assert.match(render().error, /Compare plans/);
+  const edited = 'Review my numbers';
+  render().setDraft(edited);
+  prefill('Build a calculator'); prefill('Build a calculator');
+  assert.equal(render().draft, edited);
+  assert.match(render().error, /Build a calculator/);
+  assert.equal(values.get(chat), edited);
+  change('another:venture');
+  assert.equal(render('another:venture').draft, '');
+  assert.equal(render('another:venture').error, '');
+  prefill('Compare tools');
+  assert.equal(render('another:venture').draft, 'Compare tools');
+});
+
+test('guide review drafts wait for chat history, keep prior drafts and never answer a questionnaire', () => {
+  const question = {id: 'q', role: 'assistant', body_md: 'Who buys this?', actions: [
+    {label: 'Finance teams', action: 'chat.reply', payload: {question_id: 'q'}}]};
+  const prompt = 'Run a founder review now.';
+  for (const [id, messages, typed, needsNew] of [
+    [null, [], 'Shared notes', true], ['private', [question], '', true], ['private', [], 'My numbers', true],
+    ['private', [question, {id: 'reply', role: 'user', body_md: 'Finance teams'}], '', false],
+  ]) {
+    setup();
+    const calls = [], values = new Map();
+    const key = require('../../lib/chatComposer.ts').chatDraftKey('founder', 'ven_one', id);
+    if (typed) values.set(key, typed);
+    window.localStorage = {getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k)};
+    const chat = {managerName: 'Charlie', messages, conversationDraftId: id, contextCurrent: () => true,
+      newConversation: text => calls.push(text), confirmChatAction: () => assert.fail('unexpected action'), sendChat: () => assert.fail('unexpected send')};
+    const launcher = harness('components/chat/VentureChatLauncher.tsx', {
+      './useVentureChat': {useVentureChat: () => chat}, './useChatHistory': {useChatHistory() {}}, './ChatDock': {ChatDock: 'dock'}});
+    const props = {subject: 'founder', ventureId: 'ven_one', pendingAsk: {action: 'chat.prefill', payload: {privatePrompt: prompt}},
+      onAskSent: () => calls.push('consumed')};
+    const dock = harness('components/chat/ChatDock.tsx');
+    const render = ready => {
+      chat.historyReady = ready;
+      const panel = nodes(launcher.render(launcher.exports.VentureChatLauncher, props)).find(n => n.type === 'dock');
+      launcher.effects.forEach(run => run());
+      const tree = nodes(dock.render(dock.exports.ChatDock, panel.props));
+      const apply = dock.effects.find(effect => effect.toString().includes('takePrivatePrompt'));
+      apply(); apply();
+      return tree.find(n => n.type === 'textarea').props.value;
+    };
+    render(false); assert.deepEqual(calls, []);
+    render(true);
+    assert.deepEqual(calls, needsNew ? ['consumed', prompt] : ['consumed']);
+    assert.equal(render(true), needsNew ? typed : prompt);
+    assert.equal(values.get(key) || '', typed);
+    if (needsNew) {
+      const fresh = harness('components/chat/ChatDock.tsx');
+      const tree = nodes(fresh.render(fresh.exports.ChatDock, {messages: [], ventureId: 'ven_one', subject: 'founder',
+        conversationId: 'new', initialSuggestion: calls[1], onSend: () => assert.fail('unexpected send')}));
+      assert.equal(tree.find(n => n.type === 'textarea').props.value, prompt);
+    }
   }
 });

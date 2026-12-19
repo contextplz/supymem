@@ -5,13 +5,10 @@ const vm = require("node:vm");
 const ts = require("typescript");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
-const { createHash } = require("node:crypto");
 
 const DOMAINS = [
-  { ventureId: "ven_fleet_planning", workspaceId: "wsp_fleet", email: "owner@fleet.example", purpose: "Compare your delivery planning results.",
-    legacyHtmlSha256: "cd6afa9fd6ad4841ac5336a56de7978ee2a6d7e950ea1192f2d658836aeed18c" },
-  { ventureId: "ven_cooking_classes", workspaceId: "wsp_cooking", email: "owner@cooking.example", purpose: "Review your cooking class bookings.",
-    legacyHtmlSha256: "831aec5e99feebae24046ac1b8c0fa0d6e5f3b79877a2c4c9dab415cc6edafac" },
+  { ventureId: "ven_fleet_planning", workspaceId: "wsp_fleet", email: "owner@fleet.example", purpose: "Compare your delivery planning results." },
+  { ventureId: "ven_cooking_classes", workspaceId: "wsp_cooking", email: "owner@cooking.example", purpose: "Review your cooking class bookings." },
 ];
 const PROVIDERS = [
   ["gmail", "Gmail"], ["google_calendar", "Google Calendar"], ["linkedin", "LinkedIn"], ["reddit", "Reddit"],
@@ -51,7 +48,6 @@ async function fixture(domain, inboxes = null, briefingEnabled = false, uiConfig
   };
   const context = {
     exports: {}, React, URL, URLSearchParams, crypto: require("node:crypto").webcrypto, ...copy,
-    NAV_ICONS: { connections: () => React.createElement("svg", { "aria-hidden": true }) },
     setTimeout: callback => {timers.push(callback); return callback;}, clearTimeout: callback => {const index = timers.indexOf(callback); if (index >= 0) timers.splice(index, 1);},
     useOperationsScope: () => scope, useIsOperator: () => false, isLocalConsole: () => local,
     useFeatureVisibility: () => (_surface, id) => !local || !["gmail", "unipile", "linkedin", "google_ads", "meta_ads"].includes(id),
@@ -118,7 +114,7 @@ test('local connections show allowed apps without logos and link to mail setting
     const app = cards.find(card => card.props['aria-label'] === domain.purpose);
     const mail = renderToStaticMarkup(cards.find(card => card.props['aria-label'] === 'Email'));
     assert.ok(app);
-    assert.match(renderToStaticMarkup(app), /<svg[^>]+aria-hidden="true"/);
+    assert.equal(nodes(app).find(node => node.type === "h3").props.children, domain.purpose);
     assert.match(renderToStaticMarkup(app), /href="\/settings\/local#composio-title"/);
     assert.match(mail, /href="\/settings\/local#smtp-title"/);
     assert.doesNotMatch(mail, /data-usage-control="connections_action"/);
@@ -195,22 +191,23 @@ test('09: an unknown connection error shows plain recovery copy rather than a te
   }
 });
 
-test("coding tiles mount only for an enabled current owner and flag-off HTML matches the pre-feature bytes across unrelated domains", async () => {
+test("coding tiles mount only for an enabled current owner and missing or invalid flags preserve the default view across unrelated domains", async () => {
   for (const domain of DOMAINS) {
-    const assertLegacy = hub => {
+    const baseline = renderToStaticMarkup((await fixture(domain)).render());
+    const assertDefault = hub => {
       const tree = hub.render();
       assert.equal(nodes(tree).filter(node => node.type?.name === "CodingAgentTiles").length, 0);
-      assert.equal(createHash("sha256").update(renderToStaticMarkup(tree)).digest("hex"), domain.legacyHtmlSha256);
+      assert.equal(renderToStaticMarkup(tree), baseline);
     };
     for (const data of [null, { founder_ui: "chat" }, ...[false, "true", 1].map(coding_agents_v1 => ({ coding_agents_v1 }))]) {
       const hub = await fixture(domain, null, false, async () => ({ ok: true, data }));
-      assertLegacy(hub);
+      assertDefault(hub);
     }
-    assertLegacy(await fixture(domain, null, false, async () => ({ ok: false, data: { coding_agents_v1: true } })));
-    assertLegacy(await fixture(domain, null, false, async () => { throw new Error("Config unavailable"); }));
+    assertDefault(await fixture(domain, null, false, async () => ({ ok: false, data: { coding_agents_v1: true } })));
+    assertDefault(await fixture(domain, null, false, async () => { throw new Error("Config unavailable"); }));
     let resolveConfig;
     const pending = await fixture(domain, null, false, () => new Promise(resolve => { resolveConfig = resolve; }));
-    assertLegacy(pending);
+    assertDefault(pending);
     resolveConfig({ ok: true, data: { coding_agents_v1: true } }); await flush();
     const enabled = nodes(pending.render()).filter(node => node.type?.name === "CodingAgentTiles");
     assert.equal(enabled.length, 1);
@@ -299,7 +296,7 @@ test("briefing consent is present on every per-inbox tile and both disabled flag
   }
 });
 
-test("Connections page renders every configured provider, logos, account identity and status groups across unrelated ventures", async () => {
+test("Connections page renders every configured provider, account identity and status groups across unrelated ventures", async () => {
   for (const domain of DOMAINS) {
     const hub = await fixture(domain);
     const rendered = hub.render(), articles = nodes(rendered).filter(node => node.type === "article");
@@ -315,12 +312,6 @@ test("Connections page renders every configured provider, logos, account identit
     assert.match(html, /Not connected/);
     assert.doesNotMatch(html, /Ready to connect|unconfigured|More services|NeedsYou/);
     assert.equal(nodes(rendered).filter(node => node.type === "button" && node.props.className === "btn ").length, 1);
-    for (const [id, name] of PROVIDERS) {
-      const tile = articles.find(node => node.props["aria-label"] === name);
-      const image = nodes(tile).find(node => node.type === "img");
-      const slug = id === "google_calendar" ? "googlecalendar" : id;
-      assert.equal(image.props.src, `/connections/${slug}.svg`);
-    }
     const connect = nodes(rendered).find(node => node.type === "article" && node.props["aria-label"] === "Notion");
     await nodes(connect).find(node => node.type === "button").props.onClick();
     await flush();
@@ -335,16 +326,15 @@ test("Connections page renders every configured provider, logos, account identit
   assert.match(readFileSync(`${__dirname}/../../app/connections/page.tsx`, "utf8"), /<ConnectionsHub/);
 });
 
-test("Connections provider logos ship with your hosted console across unrelated ventures", {
-  skip: process.env.SUPYMEM_MODE === "local" && "Hosted-only artwork. Run this test in your hosted checkout.",
-}, async () => {
-  for (const domain of DOMAINS) {
-    const hub = await fixture(domain);
+test("Each provider has a visible name matching its accessible label and no placeholder image", async () => {
+  for (const domain of DOMAINS) for (const local of [true, false]) {
+    const hub = await fixture(domain, null, false, undefined, local);
     const articles = nodes(hub.render()).filter(node => node.type === "article");
-    for (const [, name] of PROVIDERS) {
+    for (const [id, name] of PROVIDERS) {
+      if (local && ["gmail", "linkedin"].includes(id)) continue;
       const tile = articles.find(node => node.props["aria-label"] === name);
-      const image = nodes(tile).find(node => node.type === "img");
-      assert.match(readFileSync(`${__dirname}/../../../public${image.props.src}`, "utf8"), /<svg/);
+      assert.equal(nodes(tile).find(node => node.type === "h3").props.children, name);
+      assert.ok(!nodes(tile).some(node => node.type === "img"));
     }
   }
 });

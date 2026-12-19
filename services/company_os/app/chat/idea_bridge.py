@@ -56,13 +56,13 @@ _WORK_REQUEST = re.compile(
 )
 _WRITTEN_REQUEST = re.compile(
     _WORK_PREFIX +
-    r"(?:(?:write|compose|draft)\b(?!\s+(?:(?:me|some|the|my|our|a|an)\s+)*(?:code|software|app(?:lication)?|program)\b)|"
+    r"(?:(?:write|compose|draft|produce)\b(?!\s+(?:(?:me|some|the|my|our|a|an)\s+)*(?:code|software|app(?:lication)?|program)\b)|"
     r"i\s+(?:need|want|would\s+like)\s+(?:a|an|the|my|our)\s+(?:[\w-]+\s+){0,3}"
     r"(?:checklist|brief|document|worksheet|agenda|outline|handout)\b|"
     r"(?:give\s+me|outline|list|design|create|make|prepare|generate)\b"
     r"[^.!?\n]*\b(?:plan|scripts?|questions?|schedule|checklist|outline|list|proposal|documents?|text|agenda|handout|worksheet|guide|brief|summary)\b|"
-    r"(?:shorten|revise|rewrite|edit|condense|tighten|simplify)\b[^.!?\n]*\b"
-    r"(?:guide|worksheet|documents?|text|plan|checklist|outline|brief|summary|scripts?|questions?|agenda|handout|proposal)\b|"
+    r"(?:shorten|revise|rewrite|edit|correct|fix|condense|tighten|simplify)\b[^.!?\n]*\b"
+    r"(?:guide|worksheet|csv|spreadsheet|documents?|text|plan|checklist|outline|brief|summary|scripts?|questions?|agenda|handout|proposal)\b|"
     r"(?:design|create|make|prepare|generate)\b[^!?\n]*\b(?:as|in)\s+(?:a\s+)?(?:document|text)\b|"
     r"(?:design|create|prepare)\b[^.!?\n]*\bmarket\s+test\b|"
     r"continue\b[^.!?\n]*\b(?:guide|worksheet|document|text|plan|checklist|outline)\b|"
@@ -221,6 +221,8 @@ def direct_request(text: str, *, revise: bool = False, question: ClarifierTurn |
 
     text = answer_metadata(text)["founder_text"]
     command = request_text(text)
+    if re.match(r"^(?:record|log|save)\b", command, re.I) and classify_intent(command) == "experiment_record":
+        return True
     first_clause = next(iter(_split_clauses(_CONVERSATIONAL_LEAD.sub("", _command_evidence(text).strip()), question_reply=True)), "")
     outreach = re.sub(_WORK_PREFIX, "", command, flags=re.I)
     clause = next(iter(_split_clauses(text, question_reply=True)), text) if question is not None else text

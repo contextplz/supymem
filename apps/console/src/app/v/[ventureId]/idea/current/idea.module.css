@@ -1,0 +1,48 @@
+.page {
+  color: var(--fg-0);
+  font: var(--t-body);
+  gap: 26px;
+  overflow-wrap: anywhere;
+  padding: 2px 0 48px;
+}
+.page :is(h2,h3,p,ol,ul,dd,dl) { margin: 0; }
+.page :is(h2,h3) { font: var(--t-title); }
+.page ul { padding-left: 18px; }
+.page li + li { margin-top: 4px; }
+.page button {
+  font: inherit;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.page button:is(:hover,:focus-visible), .page a { text-decoration: underline; text-underline-offset: 3px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; color: var(--fg-2); font-size: 12px; }
+.meta :is(h2,h3,strong) { color: var(--fg-0); }
+.meta :is(a,button) { margin-left: auto; color: var(--accent); }
+.tag { color: var(--accent); background: var(--accent-dim); border-radius: 20px; padding: 2px 9px; font-weight: 600; }
+.page .summary { font-size: clamp(18px, 2vw, 24px); font-weight: 550; line-height: 1.4; letter-spacing: -.02em; margin-top: 10px; white-space: pre-line; }
+.market { display: grid; gap: 12px; border: 1px solid var(--line); background: var(--bg-subtle); border-radius: 16px; padding: clamp(14px, 3vw, 22px); }
+.plan { font-size: 16px; line-height: 1.45; font-weight: 550; }
+.reasons { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 8px 16px; }
+.reasons dt { font-weight: 600; }
+.reasons dd { color: var(--fg-1); }
+.page .sources { list-style: none; padding: 0; font-size: 13px; }
+.sources a { color: var(--accent); }
+.page .timeline { list-style: none; padding: 0; margin-top: 16px; }
+.timeline > li { display: grid; position: relative; gap: 6px; padding-left: 24px; }
+.timeline > li + li { margin-top: 18px; }
+.timeline > li::before {
+  content: ""; position: absolute; top: 5px; left: 2px;
+  border: 2px solid var(--line-strong); border-radius: 50%; width: 10px; height: 10px; box-sizing: border-box;
+}
+.timeline > li[aria-current]::before { background: var(--accent); border-color: var(--accent); }
+.timeline > li:not(:last-child)::after { content: ""; position: absolute; width: 1px; background: var(--line); top: 18px; bottom: -20px; left: 6px; }
+.timeline li ul, .timeline li p { color: var(--fg-1); }
+.timeline > li .previous { color: var(--fg-0); font-size: 15px; font-weight: 550; }
+.details { border-top: 1px solid var(--line); }
+.details summary { font: var(--t-title); padding: 16px 0; cursor: pointer; }
+.fields { display: grid; gap: 20px 28px; grid-template-columns: repeat(auto-fit,minmax(min(100%,270px),1fr)); }
+.field { display: grid; align-content: start; gap: 6px; }
+.field h3 { font-size: 13px; }

@@ -82,7 +82,7 @@ def _lookup_model_row(model: str | None) -> dict[str, Any] | None:
 
 
 def _context_row(row: dict[str, Any], prompt_tokens: int) -> dict[str, Any]:
-    threshold = row.get("long_context_threshold_tokens")
+    threshold = row.get("long_context_threshold", row.get("long_context_threshold_tokens"))
     if threshold is None:
         return row
     if type(threshold) is not int or threshold < 0:
@@ -91,10 +91,10 @@ def _context_row(row: dict[str, Any], prompt_tokens: int) -> dict[str, Any]:
         return row
     effective = dict(row)
     for field in ("input_per_mtok", "output_per_mtok"):
-        effective[field] = row.get("long_context_" + field, row.get(field))
+        effective[field] = row.get("long_" + field, row.get("long_context_" + field, row.get(field)))
     # A short-context cache discount does not establish a long-context rate.
     effective["cached_input_per_mtok"] = row.get(
-        "long_context_cached_input_per_mtok", effective["input_per_mtok"])
+        "long_cached_input_per_mtok", row.get("long_context_cached_input_per_mtok", effective["input_per_mtok"]))
     return effective
 
 
@@ -206,6 +206,8 @@ def count_prompt_tokens(messages: list[dict[str, Any]]) -> int:
                 if isinstance(part, str):
                     chars += len(part)
                 elif isinstance(part, dict):
+                    if part.get("type") == "image_url":
+                        chars += 8192  # Reserve space for vision input before the usage receipt arrives.
                     text = part.get("text")
                     if isinstance(text, str):
                         chars += len(text)

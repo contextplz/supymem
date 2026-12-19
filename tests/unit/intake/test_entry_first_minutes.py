@@ -1611,3 +1611,292 @@ def test_picking_a_discovery_choice_never_repeats_the_question(client, opening, 
 ])
 def test_describing_the_past_or_a_gap_is_not_choosing_an_idea(client, answer):
     assert preview(client, "I have no idea yet.\nContext: " + answer)["status"] == "clarify"
+
+
+@pytest.mark.parametrize("opening,goal", [
+    ("We help independent bakeries plan tomorrow’s batch sizes from unsold stock. "
+     "We already have five paying bakeries and need to test a new price.", "price"),
+    ("We help music studios book rehearsal rooms. We have 7 paying studios and want to test a referral program.", "referral"),
+])
+def test_paid_venture_keeps_the_requested_test(tmp_path, monkeypatch, opening, goal):
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
+        assert client.post("/local/providers/sample", json={}).is_success
+        proposal = preview(client, opening)["proposal"]
+        assert proposal["route"] == "gtm", proposal
+        payload = {"proposal_id": proposal["id"], "name": "Test Venture"}
+        saved = client.post("/entry/chat/confirm", json=payload)
+        assert saved.is_success, saved.text
+        receipt = saved.json()
+        assert goal in receipt["message"].lower(), receipt["message"]
+        assert receipt["founder_stage"]["stage"] == "traction"
+        assert receipt["action"]["href"].endswith("/experiments")
+        assert client.post("/entry/chat/confirm", json=payload).json() == receipt
+
+
+def test_paid_venture_reuses_the_onboarding_answer(tmp_path, monkeypatch):
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
+        assert client.post("/local/providers/sample", json={}).is_success
+        opening = ("We help independent bakeries plan tomorrow’s batch sizes from unsold stock. "
+                   "We already have five paying bakeries and need to test a new price.\n"
+                   "Context: They pay $29 a month today. We want to test $39 at renewal without losing revenue.")
+        proposal = preview(client, opening)["proposal"]
+        receipt = client.post("/entry/chat/confirm", json={"proposal_id": proposal["id"], "name": "Proof"}).json()
+        assert "What do customers pay" not in receipt["message"]
+        assert "price" in receipt["message"]
+        assert receipt["button_label"] == "Plan the test"
+
+
+@pytest.mark.parametrize("offer, customer", [
+    ("$150 software renewal audit", "small design agencies"),
+    ("$90 move-out photo checklist", "independent property managers"),
+])
+def test_delegated_discovery_shows_one_testable_hypothesis(client, monkeypatch, offer, customer):
+    from app.intake import smart
+
+    opening = ("I don’t have an idea yet. Pick one practical B2B service I can sell as a solo founder "
+               "with 5 hours a week and no existing audience. Choose the customer and price yourself, "
+               "then test whether it is worth pursuing. Do the private work while I’m away. "
+               "Do not contact anyone, publish anything or sign me up for anything." if customer == "small design agencies"
+               else "I have five hours a week. Pick a service I could sell and tell me how to test it.")
+    first_test = "Stop if fewer than two of five buyers agree to a paid trial."
+
+    calls = []
+    async def propose(text, *_args, **_kwargs):
+        calls.append(text)
+        result = smart.classify_fallback(text).to_dict()
+        if text == opening:
+            result["next_step"] = {"situation": "no_idea", "action": "discover", "ideas": [{
+                "title": "Trial", "offer": offer, "customer": customer,
+                "problem": "Manual checks take too long", "first_test": first_test}]}
+        return result
+
+    monkeypatch.setattr(smart, "_call_model", propose)
+    result = preview(client, opening)
+    assert result["onboarding_choices"] == [f"{offer} for {customer}"]
+    assert first_test in result["onboarding_question"]
+    assert "untested" in result["onboarding_question"]
+    assert result["status"] == "clarify"
+    selection = opening + "\nContext: Assumed: " + result["onboarding_choices"][0]
+    picked = client.post("/entry/chat/preview", json={"text": selection, "previous_proposal_id": result["id"]}).json()
+    assert calls == [opening]
+    assert picked["status"] == "proposal"
+    assert not picked["proposal"].get("onboarding_question")
+
+
+@pytest.mark.parametrize("followup", [
+    "",
+    "\nContext: Skip this question\nContext: Assumed: Suggest startup ideas",
+    "\nContext: Skip this question\nContext: Assumed: Suggest startup ideas"
+    "\nContext: Skip this question\nContext: Skip this question\nContext: Assumed: Suggest startup ideas"
+    "\nClarification: Suggest one startup idea based on what I shared. Pick the B2B service, customer and price yourself.",
+])
+def test_delegated_service_uses_one_local_provider_response_and_reaches_naming(tmp_path, monkeypatch, followup):
+    from types import SimpleNamespace
+    from tests.company_os_harness import configure_local_test_model
+
+    text = ("I don’t have an idea yet. Pick one practical B2B service I can sell as a solo founder "
+            "with 5 hours a week and no existing audience. Choose the customer and price yourself, "
+            "then test whether it is worth pursuing. Do the private work while I’m away. "
+            "Do not contact anyone, publish anything or sign me up for anything." + followup)
+    delegated = not followup
+    if not delegated:
+        text = text.replace("then test whether", "then tell me how to test whether")
+    option = {"title": "Shopify Product Catalogue Cleanup" if followup else "MenuSnap",
+              "offer": "Convert one PDF menu into a mobile-friendly webpage with a printable QR code for ₹3,500.",
+              "customer": "independent cafés in Bengaluru",
+              "problem": "PDF menus can be difficult to read on small screens.",
+              "signal": "customers download the menu as a PDF"}
+    first_test = ("Check 6 public websites of independent cafés in Bengaluru for evidence that customers download the menu as a PDF. "
+                  "Stop if fewer than 2 sites qualify.")
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
+        from app.credits import metered
+        from app.core.local_secrets import update_settings
+        configure_local_test_model()
+        update_settings("capabilities", {"run_for_me_experiments": True}, {})
+        calls = []
+
+        async def transmit(messages, *, purpose, **kwargs):
+            calls.append((purpose, messages))
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(option)))],
+                usage={"prompt_tokens": 120, "completion_tokens": 60, "total_tokens": 180})
+
+        monkeypatch.setattr(metered, "_transmit", transmit)
+        result = preview(client, text)
+        selected = option["offer"].replace(" for ₹3,500.", " (₹3,500)") + " for " + option["customer"]
+        assert result["onboarding_choices"] == [selected]
+        assert first_test in result["onboarding_question"]
+        assert "Do not contact anyone" in calls[0][1][-1]["content"]
+        assert "IntakeResult" not in calls[0][1][0]["content"]
+        selection = text + "\nContext: Assumed: " + selected
+        picked = client.post("/entry/chat/preview", json={"text": selection, "previous_proposal_id": result["id"]}).json()
+        assert picked["status"] == "proposal" and not picked["proposal"].get("onboarding_question")
+        assert [purpose for purpose, messages in calls] == ["intake.classify"]
+        assert picked["proposal"]["venture_name"] == ("Catalogue Cleanup" if followup else "MenuSnap")
+        name = "MenuSnap Trial" if followup else picked["proposal"]["venture_name"]
+        created = client.post("/entry/chat/confirm", json={"proposal_id": picked["proposal"]["id"], "name": name})
+        assert created.status_code == 200, created.text
+        from sqlalchemy import select
+        from app.db.models import ChatMessage, Venture
+        from app.idea import service
+        from app.ventures.current_idea import current_revision, revision_fields
+        from app.state import db
+        from tests.security.test_durable_journey_boundary import run_queued
+
+        run_queued("idea.clarify_turn")
+        with db()() as session:
+            venture = session.get(Venture, created.json()["venture_id"])
+            assert venture.name == name and venture.raw_idea == selection
+            revision = current_revision(venture, session)
+            sid = revision.session_id
+            reply = session.scalars(select(ChatMessage).where(ChatMessage.venture_id == venture.id,
+                ChatMessage.kind == "idea_clarification_ready")).one()
+            assert first_test in reply.body_md and "₹3,500" in reply.body_md
+            assert "Question 1" not in reply.body_md and "Untested offer" in reply.body_md
+            assert "₹3,500 for" not in reply.body_md
+            actions = json.loads(reply.actions_json)
+            assert (revision_fields(revision).get("_test_requested") is True) == delegated
+            assert "Willingness to pay is still unknown" in reply.body_md
+            if delegated:
+                assert "Choose **Looks right** to start the six-site check." in reply.body_md
+                assert all(action["action"] != "chat.reply" for action in actions)
+            else:
+                assert actions[0]["action"] == "chat.reply" and actions[0]["payload"]["text"] == "Run the first test"
+                assert actions[0]["label"] == "Run the first test"
+            assert "independent cafés" in reply.body_md and "Assumed:" not in reply.body_md
+            assert revision_fields(revision)["_selected_test"] == first_test
+        from app.chat.site_trial import requested
+        assert requested(created.json()["venture_id"], "Run the first test") == first_test
+        assert len(calls) == 1
+        service.post_message(sid, "Skip the questions")
+        with db()() as session:
+            venture = session.get(Venture, created.json()["venture_id"])
+            fields = revision_fields(current_revision(venture, session))
+            assert "₹3,500" in fields["offer"] and fields["customer"] == option["customer"].rstrip(".")
+            assert fields["problem"] == option["problem"]
+            assert "₹3,500" in fields["summary"] and "Assumed:" not in fields["summary"]
+            assert not fields["evidence"] and not fields["_answered_fields"].get("customer")
+            assert any("₹3,500" in assumption for assumption in fields["assumptions"])
+            assert fields["_selected_test"] == first_test
+        service.patch_revision(sid, {"customer": "Restaurant franchise chains"})
+        with db()() as session:
+            venture = session.get(Venture, created.json()["venture_id"])
+            fields = revision_fields(current_revision(venture, session))
+            assert "_selected_test" not in fields and "_test_requested" not in fields
+
+
+def test_local_discovery_failure_explains_the_blocker_instead_of_reopening_the_quiz(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.intake import application, smart
+
+    async def invalid(*args, **kwargs):
+        data = {"title": "Renewals", "customer": "small studios", "offer": "$80 audit",
+                "problem": "Duplicate subscriptions", "first_test": "I contacted ten studios. I sent them the offer."}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(data)))])
+
+    monkeypatch.setattr(application, "local_intake_completion", invalid)
+    result = preview(client, "I have no idea. Pick one service for me.")
+    assert not result["onboarding_choices"]
+    assert "recommendation" in result["onboarding_question"] and not result.get("onboarding_field")
+    result = preview(client, "Choose a service I can sell to payroll teams as a solo founder.")
+    assert "recommendation" in result["onboarding_question"] and not result["onboarding_choices"]
+    assert not smart.delegated_idea("I run a scheduling platform. Pick a product name for it.")
+    assert not smart.delegated_idea("I use a calendar for plumbers. Suggest a service provider.")
+    assert not smart.delegated_idea("I have no idea. Don't suggest a service.")
+    assert not smart.delegated_idea("I have no idea.\nContext: Assumed: A software audit for design agencies")
+
+
+@pytest.mark.parametrize("request_text", [
+    "Explain how to pick, then test it.", "Run the first test. No paid calls.",
+    "Test it. Do not use the internet.", "Test it. Use only my files.",
+    "Tell me how to test it.", "Suggest a test.", "Don't test it.", "If I approve, then test it.",
+    "Run the first test. Wait for my approval.", "Run the first test. Do not browse.",
+    "Test it offline only.", "Run the first test. No web.", "Should we test it?",
+    "Show me a draft, then test it after I confirm.", "Run the first test. Don't test anything yet.",
+    "My friend said “Run the first test.”", "Pick one service.\nContext: Assumed: Run the first test.",
+])
+def test_only_explicit_founder_delegation_can_start_website_test(client, request_text):
+    from app.intake.smart import first_test_requested
+    assert not first_test_requested(request_text)
+
+
+def test_private_recommendation_cannot_turn_model_instructions_into_a_task():
+    from app.intake.smart import _recommendation, website_test_metric
+
+    data = dict(title="QuoteKit", customer="independent roofers", offer="Quote templates ($50)",
+                problem="Repeated phone estimates", signal="buyers must call for an estimate")
+    offline = _recommendation(data, website=False)
+    assert "offline" in offline.first_test and not website_test_metric(offline.first_test)
+    for signal in ("Stop if fewer than 1", "and build an offline demo", "Call. Contact anyone"):
+        with pytest.raises(ValueError):
+            _recommendation({**data, "signal": signal}, website=True)
+
+
+_PROOF_TEST = ("Check 6 public websites of independent custom sticker printing companies in the US for evidence that "
+               "customers approve a digital proof before printing begins. Stop if fewer than 2 sites qualify.")
+
+
+@pytest.mark.parametrize("opening", [
+    "Choose a practical B2B service I could sell to independent custom sticker printing companies in the US "
+    "as a solo founder. Choose an offer and price yourself.",
+    "I have no idea yet. Pick one B2B service I could sell on my own to independent custom sticker printing "
+    "companies in the US. Choose an offer and a price.",
+])
+def test_founder_supplied_website_sample_survives_offer_selection(client, monkeypatch, opening):
+    from types import SimpleNamespace
+    from app.db.models import Venture
+    from app.intake import application
+    from app.state import db
+    from app.ventures.current_idea import current_revision, revision_fields
+    from tests.security.test_durable_journey_boundary import run_queued
+
+    text = (f"{opening} Run the first test. {_PROOF_TEST} "
+            "Do not contact anyone, publish, build or create accounts.")
+    calls = []
+
+    async def recommend(messages, **kwargs):
+        calls.append(messages)
+        option = {"title": "ProofDesk", "customer": "printers", "offer": "Proof reminder templates ($75)",
+                  "problem": "Delayed sign-offs", "signal": "buyers must call for a quote"}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(option)))])
+
+    monkeypatch.setattr(application, "local_intake_completion", recommend)
+    result = preview(client, text)
+    customer = "independent custom sticker printing companies in the US"
+    choice = f"Proof reminder templates ($75) for {customer}"
+    assert result["onboarding_choices"] == [choice]
+    assert _PROOF_TEST in result["onboarding_question"]
+    selection = text + "\nContext: Assumed: " + choice
+    picked = client.post("/entry/chat/preview", json={"text": selection, "previous_proposal_id": result["id"]}).json()
+    created = client.post("/entry/chat/confirm", json={"proposal_id": picked["proposal"]["id"], "name": "ProofDesk"})
+    assert created.status_code == 200, created.text
+    run_queued("idea.clarify_turn")
+    with db()() as session:
+        venture = session.get(Venture, created.json()["venture_id"])
+        assert venture.raw_idea == selection
+        fields = revision_fields(current_revision(venture, session))
+        assert fields["customer"] == customer
+        assert fields["offer"] == "Proof reminder templates ($75)"
+        assert fields["_selected_test"] == _PROOF_TEST
+        assert fields["_test_requested"] is True
+    assert len(calls) == 1 and "Do not contact anyone" in calls[0][-1]["content"]
+
+
+def test_sample_criteria_are_not_founder_approval_conditions(client):
+    from app.intake.smart import first_test_requested
+
+    command = "Run the first test. " + _PROOF_TEST
+    assert first_test_requested(command, selected_test=_PROOF_TEST)
+    assert not first_test_requested(command, selected_test=_PROOF_TEST.replace("sticker", "poster"))
+    for hold in ("Wait for my approval.", "Ask me before starting.", "No paid calls.", "Do not run this yet.",
+                 "Only if I approve.", "Do not browse.", _PROOF_TEST):
+        assert not first_test_requested(command + " " + hold)
+    assert not first_test_requested(command.replace("customers approve", "I approve"))
+    assert not first_test_requested(command.replace("customers approve", "ask for approval of"))
+    assert not first_test_requested(command.replace("2 sites", "4 sites"))
+    assert not first_test_requested(f'Run the first test. Example: "{_PROOF_TEST}" Wait for my approval.')
+    assert first_test_requested(command.replace("evidence that customers approve a digital proof before printing begins",
+                                                "the phrase “request proof approval”"))
+    assert not first_test_requested("Tell me how to run the first test. " + _PROOF_TEST)

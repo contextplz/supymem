@@ -101,3 +101,34 @@ test("an unchanged poll returns the same list and bubble objects", () => {
   assert.notEqual(changed, shown);
   assert.equal(changed[0], shown[0]);
 });
+
+test("one approval keeps both the website check and review question in either arrival order", () => {
+  const result = {id: "result", role: "assistant" as const, kind: "experiment_result", client_request_id: "approve",
+    body_md: "0 matching sites · 1 of 6 assessed", citations: [{label: "Print shop", href: "https://print.example"}]};
+  const question = {id: "question", role: "assistant" as const, kind: "idea_clarification_ready", client_request_id: "approve",
+    body_md: "What evidence do you have?", actions: [{label: "None", action: "chat.reply", payload: {question_id: "q"}}]};
+  for (const [first, second] of [[result, question], [question, result]]) {
+    const merged = mergeChat([first], [second]);
+    for (const thread of [merged, mergeChat(merged, [first, second], true)]) {
+      assert.equal(thread.length, 1);
+      assert.match(thread[0].body_md || "", /1 of 6 assessed/);
+      assert.match(thread[0].body_md || "", /What evidence/);
+      assert.deepEqual(thread[0].actions, question.actions);
+      assert.deepEqual(thread[0].citations, result.citations);
+    }
+  }
+});
+
+test("a new action result stays after founder instructions that followed its card", () => {
+  const card = { id: "sample", role: "assistant" as const, kind: "experiment_result", created_at: "2026-12-19T01:55:44Z" };
+  const pivot = { id: "pivot", role: "user" as const, body_md: "Pivot our audience to independent estate agencies", created_at: "2026-12-19T01:58:08Z" };
+  const plan = { id: "plan", role: "assistant" as const, body_md: "Explore viewing requests", created_at: "2026-12-19T01:59:53Z" };
+  const review = { id: "review", role: "assistant" as const, kind: "founder_review", client_request_id: "review-click",
+    reply_to_message_id: card.id, body_md: "Compare five agencies", created_at: "2026-12-19T02:02:07Z" };
+  const saved = [card, pivot, plan, review];
+  const live = mergeChat([{...card, reply_request_ids: ["review-click"]}, {...pivot, role: "founder"}, plan], [review]);
+  for (const messages of [live, mergeChat(live, saved, true), mergeChat([], saved)]) {
+    assert.deepEqual(ids(messages), ids(saved));
+    assert.equal(messages.at(-1)?.reply_to_message_id, card.id);
+  }
+});

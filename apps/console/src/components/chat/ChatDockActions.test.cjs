@@ -570,3 +570,96 @@ test('a reply retry with a question ID stays a button, not an answer choice', as
   }
   assert.match(source, /function questionOptionsFor\(message: ChatMessage\) \{\s*if \(message.kind === "error"/);
 });
+
+test('market plan requests do not close a pressure-test question', async () => {
+  const {liveActions, isMarketPlanRequest} = await import('./chatActionPolicy.ts');
+  const actions = [{action: 'chat.reply', label: 'No evidence', payload: {question_id: 'q'}}];
+  const question = {role: 'assistant', actions};
+  const plan = {role: 'user', kind: 'market_plan_request', body_md: 'Show our current market plan'};
+  assert.deepEqual(liveActions(question, [question, plan], 0, false, actions), actions);
+  for (const query of [plan.body_md, 'What’s our plan?', 'Why did we pivot?']) assert.ok(isMarketPlanRequest(query));
+  for (const answer of ['My plan is to talk to buyers', 'Show our current market plan to buyers']) assert.ok(!isMarketPlanRequest(answer));
+});
+
+test('restoring a first website result and Q1 closes the proposal but keeps Q1 through plan lookups', async () => {
+  const {liveActions} = await import('./chatActionPolicy.ts');
+  const {mergeChat} = await import('../../lib/chatMerge.ts');
+  const founder = {id: 'pick', role: 'user', kind: 'text'};
+  const proposal = {id: 'proposal', role: 'assistant', kind: 'idea_clarification_ready',
+    actions: ['approve', 'edit'].map(name => ({action: 'idea.proposal.' + name, payload: {session_id: 'intake', revision_id: 'first'}}))};
+  const question = {id: 'question', role: 'assistant', kind: 'idea_clarification_ready', client_request_id: 'approval',
+    actions: [{action: 'chat.reply', label: 'Skip the questions', payload: {question_id: 'q1'}}]};
+  const result = {id: 'result', role: 'assistant', kind: 'experiment_result', client_request_id: 'approval', reply_to_message_id: founder.id};
+  const lookup = [{id: 'plan', role: 'user', kind: 'market_plan_request'}, {id: 'details', role: 'assistant', kind: 'text'}];
+  for (const replies of [[question, result], [result, question]]) {
+    const saved = [founder, proposal, ...replies, ...lookup].map((m, i) => ({...m, created_at: '2026-12-19T01:00:0' + i + 'Z'}));
+    const restored = mergeChat([], saved, true);
+    for (const thread of [restored, mergeChat(restored, saved, true)]) {
+      const actions = thread.flatMap((m, i) => liveActions(m, thread, i, false, m.actions || []));
+      assert.deepEqual(actions, question.actions);
+    }
+  }
+});
+
+test('only the current controls for a proposal survive an edit or revision', async () => {
+  const {liveActions} = await import('./chatActionPolicy.ts');
+  const payload = {session_id: 'intake', revision_id: 'first'};
+  const approve = {label: 'Looks right', action: 'idea.proposal.approve', payload};
+  const edit = {label: 'Edit', action: 'idea.proposal.edit', payload};
+  const link = {label: 'View idea', href: '/v/example/idea/current'};
+  const proposal = {id: 'proposal', role: 'assistant', kind: 'idea_clarification_ready', actions: [approve, edit, link]};
+  const keep = {...approve, label: 'Keep original and start review', payload: {...payload, edit_turn_id: 'turn'}};
+  const editing = {...proposal, id: 'editing', actions: [keep]};
+  const unrelated = {...proposal, id: 'other', actions: [{...approve, payload: {...payload, session_id: 'separate'}}]};
+  const revised = {...proposal, id: 'revised', actions: [{...approve, payload: {...payload, revision_id: 'second'}}]};
+  const live = (message, ...later) => liveActions(message, [message, ...later], 0, false, message.actions);
+  assert.deepEqual(live(proposal, unrelated), proposal.actions);
+  assert.deepEqual(live(proposal, editing), [link]);
+  assert.deepEqual(live(editing, revised), []);
+  assert.deepEqual(live(revised), revised.actions);
+  assert.deepEqual(live(editing, {role: 'user', kind: 'market_plan_request'}, {role: 'assistant', kind: 'text', actions: [link]}), [keep]);
+  assert.deepEqual(live(editing, {role: 'assistant', kind: 'error'}), [keep]);
+  for (const kind of ['idea_clarification_pending', 'idea_clarification_ready', 'question', 'startup_review']) {
+    const result = {role: 'assistant', kind};
+    assert.deepEqual(live(proposal, result), [link], kind);
+    assert.deepEqual(live(editing, result), [], kind);
+  }
+  assert.deepEqual(live(editing, {role: 'assistant', kind: 'question', reply_to_message_id: 'another-request'}), [keep]);
+  const result = {role: 'assistant', kind: 'experiment_result'};
+  assert.deepEqual(live(editing, result), [keep], 'a separate website test cannot approve the proposal');
+  assert.deepEqual(live(editing, {...result, reply_to_message_id: 'other'}), [keep]);
+  assert.deepEqual(live(editing, {...result, reply_to_message_id: editing.id}), []);
+  const approved = {...result, approved_revision_id: 'first'};
+  assert.deepEqual(live(editing, approved), []);
+  assert.deepEqual(live(proposal, approved), [link]);
+  assert.deepEqual(live(revised, {...approved, reply_to_message_id: revised.id}), revised.actions);
+  const receipt = {action: 'idea.proposal.approve', message_id: editing.id, state: 'started'};
+  assert.deepEqual(live(editing, {...result, confirmed_action: receipt}), []);
+  assert.deepEqual(live(proposal, {...result, confirmed_action: receipt}), proposal.actions);
+  for (const partial of [{state: 'not_started'}, {state: 'starting'}, {action: 'experiment.start'}]) {
+    assert.deepEqual(live(editing, {...result, reply_to_message_id: editing.id, confirmed_action: {...receipt, ...partial}}), [keep]);
+  }
+});
+
+test('a first test request alongside a market lookup leaves question controls ready for the real answer', async () => {
+  const {liveActions, questionRequestKind} = await import('./chatActionPolicy.ts');
+  const {answeredState} = await import('../../lib/chatAnswered.ts');
+  const actions = [{action: 'chat.reply', label: 'No evidence', payload: {question_id: 'q'}}];
+  const question = {role: 'assistant', actions};
+  const request = {role: 'user', kind: 'questionnaire_request', body_md: 'Run the first test.'};
+  const lookup = {role: 'user', kind: 'market_plan_request', body_md: 'What’s our plan and why?'};
+  const results = {role: 'assistant', kind: 'experiment_result', body_md: '1 matching site'};
+  const thread = [question, request, results, lookup];
+  assert.equal(answeredState(thread, 0, []), null);
+  assert.deepEqual(liveActions(question, thread, 0, false, actions), actions);
+  thread.push({role: 'founder', body_md: 'No evidence'});
+  assert.equal(answeredState(thread, 0, ['No evidence']).chosen, 'No evidence');
+  assert.deepEqual(liveActions(question, thread, 0, false, actions), []);
+  assert.equal(questionRequestKind(lookup.body_md), lookup.kind);
+  for (const text of [request.body_md, 'Please start our first test!', 'Do a private test']) {
+    assert.equal(questionRequestKind(text), request.kind);
+  }
+  for (const text of ['I cannot run the first test.', 'Run the first test if buyers pay.', 'My plan is to talk to buyers']) {
+    assert.equal(questionRequestKind(text), undefined);
+  }
+});

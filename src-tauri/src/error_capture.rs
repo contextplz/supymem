@@ -38,6 +38,7 @@ pub struct RuntimeDiagnostic {
 }
 
 impl RuntimeDiagnostic {
+    #[cfg(test)]
     pub fn sidecar(phase: &str, reason: &str, elapsed: Duration) -> Option<Self> {
         Self::sidecar_timed(phase, reason, elapsed, elapsed)
     }

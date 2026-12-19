@@ -99,6 +99,9 @@ export function mergeChat(current: ChatMessage[], saved: ChatMessage[], refresh 
       .find(id => id && id !== reply.id && earlier(id));
     if (!anchor) continue;
     const position = ordered.findIndex(message => message.id === reply.id);
+    // Reviews use the current direction even when launched from an old result.
+    // A clarification, by contrast, belongs beside the question that opened it.
+    if (reply.kind === "founder_review" && ordered.some(message => message.id === anchor && message.role === "assistant")) continue;
     ordered.splice(position, 1);
     ordered.splice(ordered.findIndex(message => message.id === anchor) + 1, 0, reply);
   }

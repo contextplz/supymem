@@ -75,7 +75,7 @@ import { DetailToggle } from "@/components/primitives/DetailToggle";
 import { resumeAppRoute } from "@/lib/appResume";
 import { FounderUIContext, useFounderUIState } from "@/lib/founderUI";
 import { CompanyOffice } from "@/components/office/CompanyOffice";
-import { CharlieDock, CharlieFace, CharlieMascot } from "@/components/chat/CharlieDock";
+import { CharlieDock, CharlieFace } from "@/components/chat/CharlieDock";
 import { CompanySettingsDialog } from "@/components/office/CompanySettingsDialog";
 import chatPanelStyles from "@/components/chat/VentureChatLauncher.module.css";
 import chatDockStyles from "@/components/chat/ChatDock.module.css";
@@ -1067,7 +1067,7 @@ function AppShellInner({
         <AppShellErrorBoundary>
           <ChatOpenContext.Provider value={chatShown}>
             <ClarificationSkipContext.Provider value={clarificationSkip || null}>
-              {effectiveVentureId && chatAvailable && !chatShown && !localBuildActivity && !localSubpage && pathname !== "/connections" && <button ref={chatToggleRef} type="button" className="charlie-buddy" onClick={() => setChatPanelOpen(true)} aria-label={`Open chat with ${managerName}`} aria-expanded={false} aria-controls="supymem-chat-panel">{local ? <CharlieMascot /> : <CharlieFace />}</button>}
+              {effectiveVentureId && chatAvailable && !chatShown && !localBuildActivity && !localSubpage && pathname !== "/connections" && <button ref={chatToggleRef} type="button" className="charlie-buddy" onClick={() => setChatPanelOpen(true)} aria-label={`Open chat with ${managerName}`} aria-expanded={false} aria-controls="supymem-chat-panel"><CharlieFace /></button>}
               {!(bare || pathname === "/") && <div className="shell-titlebar" data-tauri-drag-region onMouseDown={event => { if (nativeDesktop && event.button === 0 && event.target === event.currentTarget) void desktopInvokeQuiet("plugin:window|start_dragging"); }}>
                 <div className="shell-titlebar-leading" aria-hidden="true"><div className="shell-titlebar-traffic" /><div className="shell-titlebar-slot" /></div>
                 <div className="shell-titlebar-main" data-tauri-drag-region onMouseDown={event => { if (nativeDesktop && event.button === 0 && event.target === event.currentTarget) void desktopInvokeQuiet("plugin:window|start_dragging"); }} />

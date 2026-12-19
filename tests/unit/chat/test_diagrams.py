@@ -772,3 +772,51 @@ def test_sync_save_without_a_loop_skips_with_a_reason(env, monkeypatch, caplog):
     with caplog.at_level("INFO"):
         store.append_message(venture_id, role="assistant", kind="text", body_md=LONG_ANSWER)
     assert "chat_diagram_step decision=skip reason=no_event_loop" in caplog.text
+
+
+def test_local_reasoning_chat_has_room_for_visible_work(checks, monkeypatch):
+    from app.chat.assistant import _assistant_output_cap
+    from app.chat.link_context import reference_request as _source_request
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    config = SimpleNamespace(api_mode="chat_completions", deployment_flash="gpt-6.3-astra")
+    assert _assistant_output_cap(config) >= 2048
+    assert _assistant_output_cap(config, tools=[{}]) >= 2048
+    assert _source_request("Produce six cards and cite https://example.com/update")
+    assert not _source_request("Write an invitation with this link https://example.com")
+    assert not _source_request("Write a guide. Don't read https://example.com")
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_cited_draft_reads_source_once_then_writes_without_tools(checks, monkeypatch, readable):
+    from app.chat import assistant, link_context
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    url = "https://example.com/release"
+    question = f"Write the decision guide and cite {url}"
+    calls = []
+
+    async def empty(*args, **kwargs):
+        return None
+
+    async def messages(*args, **kwargs):
+        return [{"role": "system", "content": kwargs["guidance"]}, {"role": "user", "content": question}]
+
+    def read(text, **kwargs):
+        calls.append(text)
+        return [(url, "Reference pending" if readable else "Read failed: timeout")]
+
+    async def complete(messages, **kwargs):
+        assert not kwargs.get("tools")
+        assert ("Reference pending" in str(messages)) == readable
+        calls.append("write")
+        return "Decision guide"
+
+    monkeypatch.setattr(assistant, "context_answer", empty)
+    monkeypatch.setattr(assistant, "get_venture_state_brief", lambda *a, **kw: {})
+    monkeypatch.setattr(assistant, "question_messages", messages)
+    monkeypatch.setattr(link_context, "read_links", read)
+    monkeypatch.setattr(assistant, "_complete", complete)
+    result = asyncio.run(assistant.answer_question("v", question, workspace_id="w"))
+    assert calls == [question, "write"]
+    assert result["citations"] == ([{"label": "example.com", "href": url}] if readable else [])
+    assert ("could not verify" in result["body_md"]) != readable

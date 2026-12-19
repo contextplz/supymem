@@ -20,6 +20,6 @@
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>You can transcribe your speech when you choose Dictate.</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>You can open your coding tool on your venture folder when you start a local build.</string>
+  <string>Supymem opens your selected coding tool and checks new drafts in Numbers, Pages or TextEdit when you request them.</string>
 </dict>
 </plist>

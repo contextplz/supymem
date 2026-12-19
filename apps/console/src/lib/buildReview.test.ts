@@ -27,20 +27,6 @@ test("Website review accepts only its scoped landing build, never a product run"
   assert.equal(buildReceiptRoute({...route, search: "?app=app1&run=foreign"}, build), null);
 });
 
-test("the actual Builds formatter cannot throw on missing cleanup or malformed error metadata", () => {
-  const source = fs.readFileSync(new URL("../app/v/[ventureId]/builds/page.tsx", import.meta.url), "utf8");
-  const tree = ts.createSourceFile("page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let initializer = "";
-  function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "human" && node.initializer) initializer = node.initializer.getText(tree);
-    ts.forEachChild(node, visit);
-  }
-  visit(tree);
-  const human = vm.runInNewContext(ts.transpile(`(${initializer})`, {target: ts.ScriptTarget.ES2022}));
-  for (const value of [null, undefined, 1, {}]) assert.equal(human(value), "Not recorded");
-  assert.equal(human("qa_checks.failed"), "qa checks failed");
-});
-
 function fixture() {
   const report: QaReport = { schema_version: 1, qa_run_id: "qa1", build_run_id: "build1", source_artifact_id: "artifact1",
     source_sha256: "a".repeat(64), contract_digest: "c".repeat(64), outcome: "passed", exclusions: ["Static site only"],

@@ -447,6 +447,11 @@ class _PreviewProcesses(OwnedProcesses):
                         continue
                     owned = group is not None and os.getpgid(process.pid) == group
                     if not owned and workspaces and process.uids().real == os.getuid():
+                        # As in OwnedProcesses, a pre-existing app cannot be a
+                        # detached preview child. Never inspect or adopt its cwd.
+                        identity = process.pid, process.create_time()
+                        if identity in self.baseline or identity[1] < self.started_at - .1:
+                            continue
                         cwd = Path(process.cwd()).resolve()
                         owned = any(cwd == root or root in cwd.parents for root in workspaces)
                     if owned:

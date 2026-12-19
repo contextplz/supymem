@@ -54,6 +54,9 @@ SKILLS = MappingProxyType({skill.name: skill for skill in (
 
 
 def get_skill(name: str) -> Skill | None:
+    if name == "tasks.founder_review":
+        # Scheduled directly by the owner. Keep it out of generic planner choices.
+        return Skill(name, "Private founder review", (), ("task_report",), "metered", frozenset())
     if name in SKILLS:
         return SKILLS[name]
     from app.tasks import goals

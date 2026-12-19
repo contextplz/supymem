@@ -29,6 +29,7 @@ import { ContentGenerationPanel } from "./ContentGenerationPanel";
 import { useOperationsScope } from "@/components/ops/OpsWorkspaceGate";
 import { operationsHref } from "@/lib/operationsScope";
 import { api } from "@/lib/client";
+import { saveBlob } from "@/lib/saveBlob";
 import { contentBriefFromCompany } from "@/lib/contentCompanyBrief";
 import { diagnosisClient, type GtmVenture } from "@/lib/gtmDiagnosisApi";
 import { opsErrorMessage } from "@/lib/errorCopy";
@@ -106,10 +107,16 @@ export function ContentStudio() {
   const companyPlanAttempt = useRef("");
   const [editingPost, setEditingPost] = useState<{ id: string; body: string; title: string; digest: string } | null>(null);
 
+  const downloadFlight = useRef<symbol | null>(null);
+  const [downloading, setDownloading] = useState("");
   const refreshFence = useRef(contentRefreshFence());
   const refreshOwner = JSON.stringify([operationsScope?.actorId, operationsScope?.workspaceId, operationsScope?.ventureId]);
   useEffect(() => {
-    const changed = () => refreshFence.current.invalidate();
+    const changed = () => {
+      refreshFence.current.invalidate();
+      downloadFlight.current = null;
+      setDownloading("");
+    };
     window.addEventListener("supymem-session-changed", changed);
     return () => { changed(); window.removeEventListener("supymem-session-changed", changed); };
   }, [refreshOwner]);
@@ -327,20 +334,25 @@ export function ContentStudio() {
     }
   }
 
-  function downloadPost(post: ContentPost) {
-    let url = "";
+  async function downloadPost(post: ContentPost) {
+    if (downloadFlight.current) return;
+    const flight = Symbol();
+    downloadFlight.current = flight;
+    const current = () => downloadFlight.current === flight;
+    setDownloading(post.id);
+    setError("");
     try {
       const markdown = post.handoff?.markdown ?? (post.title ? `# ${post.title}\n\n${post.body}\n` : `${post.body}\n`);
-      url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = post.handoff?.filename ?? `${post.id}.md`;
-      document.body.appendChild(anchor);
-      try { anchor.click(); } finally { anchor.remove(); }
+      const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+      const saved = await saveBlob(blob, post.handoff?.filename ?? `${post.id}.md`, current);
+      if (!saved) throw new Error("Download failed");
     } catch {
-      setError("Your draft could not download. Use Copy draft in Content and save the text in your editor instead.");
+      if (current()) setError("Your draft could not download. Use Copy draft in Content and save the text in your editor instead.");
     } finally {
-      if (url) window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (current()) {
+        downloadFlight.current = null;
+        setDownloading("");
+      }
     }
   }
 
@@ -678,8 +690,8 @@ export function ContentStudio() {
                     {copied === post.id ? "Copied" : "Copy draft"}
                   </button>
                   <button type="button" data-usage-control="content_draft_download" className={styles.btn}
-                    onClick={() => downloadPost(post)}>
-                    Download Markdown
+                    disabled={Boolean(downloading)} onClick={() => void downloadPost(post)}>
+                    {downloading === post.id ? "Saving…" : "Download Markdown"}
                   </button>
                   {posting && !publishOffer(post.platform, accounts).canPublish && (
                     <span className={styles.muted}>{publishOffer(post.platform, accounts).hint}</span>

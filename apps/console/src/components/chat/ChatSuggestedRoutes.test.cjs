@@ -16,7 +16,7 @@ test('local work links open the right venture and saved result', () => {
   local = true;
   try {
     for (const venture of ['ven_stock', 'ven_walk']) {
-      for (const path of ['builds', 'research?dossier=saved-report#sources', 'experiments']) {
+      for (const path of ['builds', 'research?dossier=saved-report#sources', 'experiments', 'experiments?experiment_id=exp_saved']) {
         const href = `/v/${venture}/${path}`;
         const action = {label: 'Open', href};
         assert.equal(exportsObject.inChatActions([action], true, venture)[0], action);
@@ -26,7 +26,6 @@ test('local work links open the right venture and saved result', () => {
       assert.equal(exportsObject.homeRouteAction(`/v/${venture}/builds?run=dwo_saved`, venture)?.href, activity);
       const invalidRun = `/v/${venture}/builds?run=dwo_%2Felsewhere`;
       assert.equal(exportsObject.homeRouteAction(invalidRun, venture)?.href, invalidRun);
-      assert.equal(exportsObject.homeRouteAction(`/v/${venture}/experiments?experiment_id=saved`, venture)?.payload.experiment_id, 'saved');
       const report = `/v/${venture}/research?dossier=saved-report#sources`;
       assert.equal(exportsObject.chatRouteAction({role: 'assistant', body_md: `[Open report](${report})`}, venture)[0]?.href, report);
       assert.equal(exportsObject.chatRouteAction({role: 'assistant', body_md: report}, `${venture}_other`).length, 0);

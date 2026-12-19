@@ -18,17 +18,25 @@ Ask a narrow audience or problem question. Built-in search and reading need no k
 
 Ask for a small experiment with a measurable result. Your request authorizes that work; saving credentials or enabling a switch authorizes no unrelated work. **Settings > Capabilities** opens **Your capabilities** and names missing fields to complete on Keys and connections.
 
+## Review the results
+
+1. Open **Idea** to compare the current plan with earlier ideas. Ask “Why did we pivot?” in chat to see what influenced the change.
+2. For a one-time review, enable **Routines**, **Background work** and **Draft content** in **Settings > Capabilities**. Choose **New chat** and ask “Run a founder review now.” Check the recommendation against the original target. Use **Add pilot result** to record what happened. Label simulations clearly.
+3. For daily reviews, choose a time and time zone in **Company controls > Your routines**. Keep the computer awake and the app open. Reviews use your model budget and prepare private drafts. Pause them there or ask “Pause my daily founder review.”
+
+## Practice filling a form
+
+With Chrome and a vision model, ask in private chat “Fill the practice YC application. Facts: ParcelLens checks freight bills for duplicate charges.” Check that unknown details stay blank. The draft stays unsubmitted.
+
 ## Known issues
 
 You can ask Charlie to find customers or run a scan. Partial leads, failed page builds, and proposed scans are not completed work. See [what to check before retrying](../../README.md#known-issues).
 
-## Build when it is your next step
+## Try the smallest useful prototype
 
-Charlie decides when a build is the right next step and offers it. In **Settings > Keys and connections > Coding tools**, follow the [coding-tool setup and supported builds](../../README.md#build-with-your-own-coding-tool) using your own login.
+Open **Builds** and describe one thing a customer could test. For example, “Let me paste invoice numbers and highlight duplicates.” Choose **Build with my model**. Download the source and try both a repeated number and a list with no duplicates.
 
-When you ask, Charlie writes the brief, starts your tool, watches it, checks the result and shows it. Your tool builds your landing pages, product, fixes and small tools on your laptop using your own subscription. Supymem does not write your code. Start with a static page or small local web app; ask Charlie to split a larger product into smaller steps.
-
-Keep your app open. Watch or stop the build in **Build activity** and choose **Open result folder** in your desktop app. Without a connected tool, Charlie offers [the setup step](keys.md#coding-tools) instead. Nothing is published unless you ask.
+For a landing page or a larger project, [build with a connected coding tool](QUICKSTART.md#choose-a-build-method). Nothing publishes automatically.
 
 ## Use only the accounts you need
 

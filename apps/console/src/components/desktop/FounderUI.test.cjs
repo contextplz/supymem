@@ -76,7 +76,7 @@ function renderFrame(expression, context = {}) {
     GuideNavLink: () => React.createElement('a', {href: '/guide'}, 'How to use Supymem'),
     VentureChatLauncher: ({ open = true }) => React.createElement('div', { hidden: !open, inert: !open }, 'chat'),
     CharlieFace: () => React.createElement('img', {src: '/charlie/charlie-mark.png', alt: ''}),
-    CharlieMascot: () => React.createElement('img', {src: '/charlie/poster.png', alt: ''}), DesktopAccountConnection: () => null, CharlieDock: () => React.createElement('button', null, 'Charlie'),
+    DesktopAccountConnection: () => null, CharlieDock: () => React.createElement('button', null, 'Charlie'),
     CompanyOffice: props => React.createElement('div', { 'data-home-rail': true }, React.createElement('a', {href: `/v/${props.ventureId}`}, 'Back to company'), React.createElement('h1', null, props.title), props.children),
     CompanySettingsDialog: () => null, local: false,
     CompanyHome: passthrough, HOME_TABS: {home: 'Home'}, searchParams: new URLSearchParams(),
@@ -173,7 +173,7 @@ test('venture history stays published on every page while the closed chat is hid
       conversationId: 'saved', conversationItems: [{ id: 'saved', title: 'Saved discussion' }], archivedConversationItems: [], messages: [],
       reloadConversations: () => loaded.push(ventureId) }) };
     if (id === './ChatDock') return { ChatDock: () => null };
-    if (id === './CharlieDock') return { CharlieMascot: () => null };
+    if (id === './CharlieDock') return { CharlieFace: () => null };
     if (id === '@/lib/chatPrefill') return { PREFILL_ACTION: 'prefill' };
     if (id === '@/components/primitives/ErrorNotice') return { ErrorNotice: () => null };
     return { default: {} };
@@ -330,8 +330,8 @@ test('inside venture uses PR buddy and outside uses lane C corner dock', () => {
   assert.match(closed, /class="charlie-buddy"/);
   for (const domain of ['procurement teams', 'home gardeners']) for (const local of [false, true]) {
     const buddy = renderFrame(home.getText(tree), {local, managerName: domain});
-    assert.match(buddy, local ? /\/charlie\/poster\.png/ : /\/charlie\/charlie-mark\.png/);
-    assert.doesNotMatch(buddy, local ? /\/charlie\/charlie-mark\.png/ : /\/charlie\/poster\.png/);
+    assert.match(buddy, /\/charlie\/charlie-mark\.png/);
+    assert.doesNotMatch(buddy, /\/charlie\/poster\.png/);
   }
   assert.match(closed, /hidden="" inert="">chat</);
   assert.doesNotMatch(closed, />Charlie</);

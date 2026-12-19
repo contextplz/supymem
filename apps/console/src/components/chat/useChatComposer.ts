@@ -17,9 +17,16 @@ function sendFailed(result: SendResult): boolean {
  * Shared send/clear/restore/pending for every chat composer.
  * Clears optimistically; restores the failed text only if the founder has not typed something new.
  */
-export function useChatComposer(onSend: (body: string) => void | Promise<SendResult>, draftKey: string | null = null, loading = false, inputRef?: RefObject<HTMLInputElement | HTMLTextAreaElement | null>, messages?: ChatMessage[]) {
+export function useChatComposer(onSend: (body: string) => void | Promise<SendResult>, draftKey: string | null = null, loading = false, inputRef?: RefObject<HTMLInputElement | HTMLTextAreaElement | null>, messages?: ChatMessage[], initialSuggestion = "") {
   const storage = draftStorage();
-  const [draft, setDraft] = useState(() => readChatDraft(storage, draftKey));
+  const [typed, setTyped] = useState(() => readChatDraft(storage, draftKey));
+  // Suggestions are ephemeral until edited. A saved draft always owns the input.
+  const [suggestion, setSuggestion] = useState(initialSuggestion);
+  const draft = typed || suggestion;
+  const setDraft = useCallback((value: string) => {
+    setSuggestion("");
+    setTyped(value);
+  }, []);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const draftRef = useRef(draft);
@@ -41,7 +48,9 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
     previousKeyRef.current = draftKey;
     // If identity arrives after the founder began typing, retain that text.
     // A venture/account switch instead loads only the new scope's draft.
-    const keep = previousKey === null || (wasLoading && editedRef.current && !!draftKey?.startsWith(`${previousKey}:`));
+    const resolvingChat = wasLoading && !!draftKey?.startsWith(`${previousKey}:`);
+    const keep = previousKey === null || (resolvingChat && editedRef.current);
+    if (previousKey !== null && !resolvingChat) setSuggestion("");
     if (!keep) {
       restoredDraftRef.current = null;
       sendEpoch.current++;
@@ -49,15 +58,15 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
       setPending(false);
       setError("");
     }
-    const next = keep && draftRef.current ? draftRef.current : readChatDraft(storage, draftKey);
+    const next = keep && typed ? typed : readChatDraft(storage, draftKey);
     editedRef.current = keep && editedRef.current;
-    draftRef.current = next;
-    setDraft(next);
+    draftRef.current = next || (previousKey === null || resolvingChat ? suggestion : "");
+    setTyped(next);
     if (keep && next) {
       writeChatDraft(storage, draftKey, next);
       if (previousKey && readChatDraft(storage, draftKey) === next) clearChatDraftIfMatches(storage, previousKey, next);
     }
-  }, [draftKey, storage, loading]);
+  }, [draftKey, storage, loading, typed, suggestion]);
 
   useLayoutEffect(() => {
     const restored = restoredDraftRef.current;
@@ -69,16 +78,13 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
   useEffect(() => {
     function onPrefill(event: Event) {
       const text = String((event as CustomEvent<{ text?: string }>).detail?.text || "");
-      if (!text) return;
-      editedRef.current = true;
-      draftRef.current = text;
-      setDraft(text);
-      writeChatDraft(storage, activeKeyRef.current, text);
-      document.querySelector<HTMLElement>(`[aria-label="Message the team"]`)?.focus();
+      if (!text.trim() || pendingRef.current) return;
+      setSuggestion(text);
+      inputRef?.current?.focus();
     }
     window.addEventListener("supymem-chat-prefill", onPrefill);
     return () => window.removeEventListener("supymem-chat-prefill", onPrefill);
-  }, [storage]);
+  }, [inputRef]);
 
   const submit = useCallback(
     async (raw?: string) => {
@@ -136,13 +142,14 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
         }
       }
     },
-    [onSend, draftKey, storage],
+    [onSend, draftKey, storage, setDraft],
   );
 
   const latest = messages?.at(-1);
   const refusal = latest?.id.startsWith("local-err-") ? latest : messages?.findLast(message => message.id.startsWith("local-uncertain-"));
   return {
     draft,
+    suggest: setSuggestion,
     acknowledgeDraft: (sent: string) => {
       if (activeKeyRef.current !== draftKey || draftRef.current.trim() !== sent.trim()) return;
       clearChatDraftIfMatches(storage, draftKey, draftRef.current);
@@ -164,7 +171,7 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
       setError("");
       writeChatDraft(storage, draftKey, draftRef.current);
     },
-    error,
+    error: error || (typed && suggestion ? `Your draft is unchanged. Suggested prompt: ${suggestion}` : ""),
     refusal: pending ? undefined : refusal,
     clearError: () => setError(""),
     submit,

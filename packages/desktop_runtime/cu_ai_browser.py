@@ -610,7 +610,20 @@ class BrowserMac:
         if form_before is not None:
             from desktop_runtime.cu_browser.dom import format_form_state
             fields = format_form_state(self._form_history[-1]["fields"]) if self._form_history[-1]["fields_qualified"] else ""
-        self._log_done(action, obs, fields)
+        outcome = f"{payload['action']} ok ({result.get('seconds')}s)"
+        if op == "scroll":
+            distance = result.get("data")
+            if type(distance) not in (int, float):
+                outcome = "Scroll movement unverified. Check the current view."
+            elif distance == 0:
+                outcome = "The page did not move. Check the current view before scrolling again."
+            else:
+                negative, positive = ("left", "right") if action.direction in {"left", "right"} else ("up", "down")
+                outcome = f"scrolled {positive if distance > 0 else negative} {abs(distance):g} pixels"
+            self.did.append(outcome)
+            del self.did[:-16]
+        else:
+            self._log_done(action, obs, fields)
         note = ""
         if op == "extract":
             self._extract = bounded_text(str(result.get("data")), 1500, "extract result")
@@ -628,7 +641,7 @@ class BrowserMac:
                     "dismissed because the task did not clearly authorize it: use needs_you if it is required") for d in dialogs)
             self.did.append("dialog " + note[:100])
             del self.did[:-16]
-        return f"{payload['action']} ok ({result.get('seconds')}s)" + (cu_ai_tools.PRIVATE + note if note else "")
+        return outcome + (cu_ai_tools.PRIVATE + note if note else "")
 
     def _record_sums(self, url, columns):
         """Exact decimal sum of every numeric table column on this page (re-observing a page replaces its entry)."""

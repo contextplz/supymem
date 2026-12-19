@@ -145,7 +145,7 @@ test('your narrow local workspace keeps chat beside a collapsible sidebar and wr
   assert.match(css, /\.local-sample-workspace > p\s*\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere/);
   const narrow = css.slice(css.lastIndexOf('@media (max-width: 980px)'));
   assert.match(narrow, /\.app-shell\.home-shell\.chat-first-home:has\(\.local-office\)\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
-  assert.match(narrow, /\.app-shell\.home-shell\.chat-first-home:has\(\.local-office\) \.workspace\s*\{[^}]*grid-column: 1;[^}]*grid-row: 1 \/ -1;[^}]*display: grid;[^}]*pointer-events: none/);
+  assert.match(narrow, /\.app-shell\.home-shell\.chat-first-home:has\(\.local-office\) \.workspace\s*\{[^}]*background: transparent;[^}]*grid-column: 1;[^}]*grid-row: 1 \/ -1;[^}]*display: grid;[^}]*pointer-events: none/);
   assert.match(narrow, /\.app-shell\.home-shell\.chat-first-home:has\(\.local-office\) #supymem-chat-panel\s*\{[^}]*grid-column: 1;[^}]*grid-row: 2/);
   assert.match(narrow, /\.local-office:is\(\.office-chat-first, \.office-standalone\) > \.cos-rail\s*\{[^}]*display: none;[^}]*pointer-events: auto/);
   assert.match(narrow, /\.local-office\.local-sidebar-open > \.cos-rail\s*\{[^}]*display: flex/);

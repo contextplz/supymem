@@ -1,6 +1,19 @@
 # Local architecture
 
-Your Tauri desktop owns the Python API, worker, and Next.js standalone server. The source browser launcher starts the same API and worker with a Next.js development server. Both use SQLite, local files, and saved connections. See [the architecture diagram](../../README.md#how-it-runs).
+Your Tauri desktop owns the Python API, worker, and Next.js standalone server. The source browser launcher starts the same API and worker with a Next.js development server. Both use SQLite, local files, and saved connections.
+
+```mermaid
+flowchart LR
+  subgraph Local["Your computer"]
+    UI["Desktop window"] --> API["Local API"]
+    API <--> Data[("SQLite and files")]
+    Worker["Background worker"] <--> Data
+  end
+  API & Worker --> Model["Your local or cloud model"]
+  API & Worker --> Tools["Search and connected services"]
+```
+
+[Desktop setup](DESKTOP.md) covers the installer and local services.
 
 ## Startup and shutdown
 
@@ -20,6 +33,8 @@ Desktop data lives outside the bundle; source browser data defaults to `data/run
 
 Built-in reading requests public sites; built-in search sends queries to DuckDuckGo. Optional models, search, mail, publishing, and Composio receive their requested inputs. Your public page host is separate from your local console.
 
-Your connected coding tool builds your landing pages, product, fixes and small tools on your laptop using your own subscription. Charlie writes the brief, starts the work you ask for, watches it, checks the result and shows it. Supymem does not write your code. In **Settings > Keys and connections > Coding tools**, follow the [coding-tool setup and supported builds](../../README.md#build-with-your-own-coding-tool) using your own login. Watch or stop work in **Build activity** and choose **Open result folder** in your desktop app. Nothing is published unless you ask.
+**Build with my model** sends your request and saved idea to the configured model. Supymem saves the source in your local workspace. The exported browser prototype runs without a server and loses in-memory data on reload.
+
+**Build with your coding tool** runs an approved tool on your computer. Charlie prepares the brief, monitors the build and checks the result. See [build methods](QUICKSTART.md#choose-a-build-method) and [tool permissions](SECURITY_MODEL.md#connected-coding-tools).
 
 See [Known issues](../../README.md#known-issues) for customer search and scan results and how to retry a failed page build. See [backup recovery](backups-security.md) before moving your data.

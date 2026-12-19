@@ -75,12 +75,32 @@ def save_search(monkeypatch, provider=None, **fields):
     monkeypatch.setattr(local_secrets, "get_secret", lambda section, name: secrets.get(name) if section == "search" else None)
 
 
-def test_local_search_works_without_extra_configuration(local_page, monkeypatch):
+@pytest.fixture
+def builtin_search(local_page, monkeypatch, tmp_path):
+    """Exercise the local adapter independently of the owner's cache, cooldowns and clock."""
+    from types import SimpleNamespace
+    from app.gtm import email_learning
+    from app.research import local_providers
+
+    monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(email_learning, "cached", lambda key: None)
+    monkeypatch.setattr(email_learning, "cache_save", lambda key, value: None)
+    monkeypatch.setattr(local_providers, "_builtin_cooldowns", {})
+    monkeypatch.setattr(local_providers, "_builtin_next_at", 0.0)
+    monkeypatch.setattr(local_providers, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda delay: None))
+    return local_providers
+
+
+def test_local_search_works_without_extra_configuration(local_page, builtin_search, monkeypatch):
+    from unittest.mock import Mock
+
     research, url, query = local_page
-    monkeypatch.setattr(research, "_ddgs_text", lambda text, **kwargs: [{"href": url, "title": query}])
+    search = Mock(return_value=[{"href": url, "title": query}])
+    monkeypatch.setattr(research, "_ddgs_text", search)
     provider = research._provider_from_env()
     assert provider.name == "duckduckgo"
     assert [source["url"] for source in asyncio.run(provider.search(query))] == [url]
+    assert search.call_args.args == (query,) and search.call_args.kwargs["backend"]
 
 
 @pytest.mark.parametrize("provider", ["reader", "search"])
@@ -523,16 +543,9 @@ def test_local_existing_adapters_use_your_configured_search(local_io, monkeypatc
     assert rows[0]["url"] == url and [request.url.path for request in requests] == ["/search"]
 
 
-def test_local_keyless_adapter_uses_builtin_search(local_io, monkeypatch, tmp_path):
-    from types import SimpleNamespace
-    from app.research import local_providers
-
-    monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
+def test_local_keyless_adapter_uses_builtin_search(local_io, builtin_search, monkeypatch):
     research, _, query, requests, install = local_io
     install(lambda request: httpx.Response(200))
-    monkeypatch.setattr(local_providers, "_builtin_next_at", 0.0)
-    monkeypatch.setattr(local_providers, "_builtin_cooldowns", {})
-    monkeypatch.setattr(local_providers, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda delay: None))
     monkeypatch.setattr(research, "_ddgs_text", lambda text, **kwargs: [])
     assert asyncio.run(research._search_one(research.DuckDuckGoProvider(), query)) == (query, [], None)
     assert not requests
@@ -624,20 +637,12 @@ def test_local_dns_change_cannot_use_search_to_bypass_guard(local_io, monkeypatc
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_local_builtin_recovers_after_refusals_for_successive_queries(local_page, monkeypatch, tmp_path, empty):
-    from types import SimpleNamespace
+def test_local_builtin_recovers_after_refusals_for_successive_queries(local_page, builtin_search, monkeypatch, empty):
     from ddgs.exceptions import DDGSException
-    from app.gtm import email_learning
-    from app.research import local_providers
     from core.clock import utcnow
 
+    local_providers = builtin_search
     research, url, query = local_page
-    monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(email_learning, "cached", lambda key: None)
-    monkeypatch.setattr(email_learning, "cache_save", lambda key, value: None)
-    monkeypatch.setattr(local_providers, "_builtin_cooldowns", {})
-    monkeypatch.setattr(local_providers, "_builtin_next_at", 0.0)
-    monkeypatch.setattr(local_providers, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda delay: None))
     now = utcnow()
     monkeypatch.setattr(local_providers, "utcnow", lambda: now)
     attempts = []

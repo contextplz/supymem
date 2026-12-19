@@ -1,0 +1,5 @@
+{
+  "team": [{"ref": "team_eng", "display": "Engineering"}],
+  "issue": [{"ref": "issue_1", "display": "Review first release", "state": "Todo"}],
+  "content": {"issue_1": "Review first release"}
+}

@@ -1071,7 +1071,8 @@ async def run(spec, payload):
         for previous in session.scalars(select(Experiment).where(Experiment.venture_id == spec["venture_id"], Experiment.id != spec["id"], Experiment.kind == ledger.KIND)):
             previous_context = json.loads(previous.context)
             history.append({**previous_context.get("spec", {}), "venture_id": previous.venture_id,
-                "state": previous_context.get("outreach_state") or previous.state, "ended_at": previous.ended_at})
+                "state": previous_context.get("outreach_state") or ledger.display_state(previous, previous_context),
+                "ended_at": previous.ended_at})
         reason = engine.blocked_reason(spec, history, utcnow())
         if reason:
             return autonomous._reply(reason, kind="experiment_blocked")

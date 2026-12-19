@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
 import json
+import time
 from datetime import date
 from typing import Any
 
@@ -205,16 +207,31 @@ def add_expense(
         }
 
 
+def _valid_stripe_signature(payload: bytes, header: str, secret: str) -> bool:
+    fields = [part.strip().partition("=") for part in header.split(",")]
+    timestamps = [value for key, _, value in fields if key == "t"]
+    if len(timestamps) != 1:
+        return False
+    timestamp = timestamps[0]
+    if not timestamp.isascii() or not timestamp.isdecimal() or len(timestamp) > 12:
+        return False
+    if abs(time.time() - int(timestamp)) > 300:
+        return False
+    signed = timestamp.encode() + b"." + payload
+    expected = hmac.digest(secret.encode(), signed, "sha256").hex()
+    # Stripe can send multiple v1 signatures while a signing secret rotates.
+    return any(key == "v1" and value.isascii() and hmac.compare_digest(expected, value)
+               for key, _, value in fields)
+
+
 def process_stripe_webhook(
     payload: bytes,
     sig_header: str | None,
 ) -> dict[str, Any]:
-    from app.payments.stripe import verify_stripe_signature
-
     secret = ops_config.stripe_webhook_secret()
     if not secret:
         raise WebhookError("Stripe webhook secret is not configured", status=503)
-    if not sig_header or not verify_stripe_signature(payload, sig_header, secret):
+    if not sig_header or not _valid_stripe_signature(payload, sig_header, secret):
         raise WebhookError("Invalid Stripe signature", status=400)
     try:
         body = json.loads(payload.decode("utf-8") or "{}")

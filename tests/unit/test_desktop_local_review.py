@@ -42,7 +42,8 @@ def test_payload_copies_bundled_coaching_packs_and_fingerprints_them(tmp_path, d
     knowledge.mkdir(parents=True)
     names = ("startup_pmf.json.gz", "yc_video_advice.json.gz")
     for name in names:
-        shutil.copy2(ROOT / "services/company_os/app/knowledge" / name, knowledge / name)
+        # Exercise the optional pack allowlist without requiring private datasets.
+        (knowledge / name).write_bytes(f"{domain}/{name}".encode())
     (knowledge / "corpus.json.gz").write_bytes(b"private data")
     destination = tmp_path / "payload/services/company_os/app"
     builder.copy_source(source, destination)
@@ -507,9 +508,11 @@ def test_local_desktop_installers_use_hashed_runtime_and_keychain_dependencies(t
     public_workflow = (ROOT / ".github/workflows/public-ci.yml").read_text()
     assert "'./packages/desktop_runtime[local-stack]'" not in public_workflow
     jobs = yaml.safe_load(public_workflow)["jobs"]
-    for name in ("python", "offline-value-journey"):
+    for name, target in (("python", "python-tests"), ("offline-value-journey", "runtime")):
         steps = jobs[name]["steps"]
-        assert sum(step.get("run", "").count(install) for step in steps) == 1, name
+        assert sum(step.get("run", "").startswith(f"make {target} ") for step in steps) == 1, name
+        dry_run = subprocess.check_output(["make", "-n", target], cwd=ROOT, text=True)
+        assert dry_run.count(install) == 1
 
 
 @pytest.mark.parametrize("domain", ["procurement.example", "gardening.example"])
@@ -517,8 +520,9 @@ def test_local_splash_marks_need_no_private_artwork(domain):
     screen = ROOT / "src-tauri/splashscreen"
     for name in ("local-starting.html", "local-error.html"):
         html = (screen / name).read_text()
-        assert 'role="img" aria-label="Charlie"' in html, name
-        assert "url(" not in html and "<img" not in html, name
+        assert 'role="img" aria-label="Supymem"' in html, name
+        assert 'url("./logo.png")' in html and "https://" not in html, name
+        assert (screen / "logo.png").read_bytes() == (ROOT / "src-tauri/icons/128x128@2x.png").read_bytes()
         assert domain not in html
 
 
@@ -528,7 +532,7 @@ def test_bundled_backend_entrypoint_loads_dependencies_before_every_role(tmp_pat
     import sys
 
     source = (ROOT / "src-tauri/src/local_stack.rs").read_text()
-    bootstrap = re.search(r'command.args\(\["-I", "-c", r#"(.*?)"#\]\)', source, re.S).group(1)
+    bootstrap = re.search(r'command.args\(\["-I", "-B", "-c", r#"(.*?)"#\]\)', source, re.S).group(1)
     root = tmp_path / domain
     runtime = root / "runtime"
     executable = runtime / ("python.exe" if sys.platform == "win32" else "bin/python3")
@@ -552,11 +556,12 @@ def test_bundled_backend_entrypoint_loads_dependencies_before_every_role(tmp_pat
         arguments = ["--role", "core" if role == "maintenance" else role, "--host", "127.0.0.1", "--port", "3500", "--data-dir", str(root)]
         if role == "maintenance":
             arguments.append("--maintenance")
-        result = subprocess.run([sys.executable, "-I", "-c",
+        result = subprocess.run([sys.executable, "-I", "-B", "-c",
                                  f"import sys\nsys.executable = {str(executable)!r}\n" + bootstrap,
                                  str(root), *arguments], env={}, capture_output=True, text=True, timeout=15)
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == [domain, arguments]
+        assert not list(root.rglob("*.pyc"))
 
 
 @pytest.mark.parametrize("domain", ["procurement.example", "gardening.example"])
@@ -905,7 +910,7 @@ def test_local_release_uses_app_version_and_separate_startup_splash(domain):
     assert "if local_stack::is_local()" in lifecycle[splash - 350:splash]
     assert splash < lifecycle.index("let started = sup.start_all();")
     html = (ROOT / "src-tauri/splashscreen/local-starting.html").read_text()
-    assert 'role="img" aria-label="Charlie"' in html and 'role="status"' in html
+    assert 'role="img" aria-label="Supymem"' in html and 'role="status"' in html
     assert "prefers-reduced-motion" in html
     assert domain not in html
 
@@ -2496,3 +2501,17 @@ const context = {document: {getElementById: name => elements[name]}, URLSearchPa
 })().catch(error => {console.error(error); process.exitCode = 1;});
 """, str(screen / "local-error.js"), domain], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_website_signing_plan_uses_local_keychain_without_printing_identity(tmp_path, monkeypatch, capsys):
+    release = load("website_signing", ROOT / "scripts/desktop/prepare_local_release.py")
+    app = tmp_path / "Website.app"
+    app.mkdir()
+    for key in release.APPLE_VARIABLES:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("APPLE_SIGNING_IDENTITY", "Developer ID Application: private-fixture")
+    monkeypatch.setenv("APPLE_NOTARY_PROFILE", "private-fixture-notary")
+    release.sign_mac(app, tmp_path / "Website.dmg", plan=True)
+    output = capsys.readouterr().out
+    assert output.count("--keychain-profile") == 2
+    assert "private-fixture" not in output and "--password" not in output

@@ -236,10 +236,10 @@ def append_message(
                     raise ValueError("chat_idempotency_conflict")
                 return _ser(existing, scope.id)
         if role == "assistant" and (kind in {"experiments", "experiment_result"} or parse_speaker(body_md)[1].startswith("Your experiments:")):
-            previous = session.scalar(select(ChatMessage).where(ChatMessage.venture_id == venture_id,
-                ChatMessage.role == "assistant", _partition(scope))
+            # Collapse duplicate notifications only. A new request owns a new reply.
+            previous = session.scalar(select(ChatMessage).where(ChatMessage.venture_id == venture_id, _partition(scope))
                 .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
-            if previous and previous.body_md == clean(body_md):
+            if previous and previous.role == "assistant" and previous.body_md == clean(body_md):
                 if actions is not None:
                     previous.actions_json = json.dumps(actions)
                 if citations is not None:
@@ -645,7 +645,7 @@ def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample:
         "body_md": body,
         "content": prose,
         "parts": parts or [{"type": "text", "text": prose}],
-        "citations": [c for c in cites if "job_started" not in c and "next_moves" not in c and "_proactive" not in c and "confirmed_action" not in c and _RID not in c and _REPLY_TO not in c and _INTERPRETED not in c and _PARTS not in c and _IDEA_REVISION not in c and "founder_references" not in c and "gtm_search_progress" not in c and "exploration_options" not in c and "numbers_input" not in c and _LOCAL_RECOMMENDATION_STAGE not in c
+        "citations": [c for c in cites if "job_started" not in c and "next_moves" not in c and "_proactive" not in c and "confirmed_action" not in c and "approved_revision_id" not in c and _RID not in c and _REPLY_TO not in c and _INTERPRETED not in c and _PARTS not in c and _IDEA_REVISION not in c and "founder_references" not in c and "gtm_search_progress" not in c and "exploration_options" not in c and "numbers_input" not in c and _LOCAL_RECOMMENDATION_STAGE not in c
             and _RECOMMENDATION not in c and not (c.get("source") == "yc_video_quote" and c.get("href") and c["href"] in r.body_md)],
         **({"numbers_input": state} if r.role == "assistant" and (state := next(
             (c["numbers_input"] for c in cites if "numbers_input" in c), None)) else {}),
@@ -659,6 +659,7 @@ def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample:
             (c["founder_references"] for c in cites if "founder_references" in c), None)) else {}),
         **({_RID: rid} if (rid := next((c[_RID] for c in cites if _RID in c), None)) else {}),
         **({_REPLY_TO: anchor} if (anchor := next((c[_REPLY_TO] for c in cites if _REPLY_TO in c), None)) else {}),
+        **({"approved_revision_id": approved} if (approved := next((c["approved_revision_id"] for c in cites if "approved_revision_id" in c), None)) else {}),
         **({"confirmed_action": receipt} if (receipt := next((c["confirmed_action"] for c in cites if "confirmed_action" in c), None)) else {}),
         "actions": actions,
         "created_at": (r.created_at.isoformat().replace("+00:00", "Z") + ("Z" if r.created_at.tzinfo is None else "")) if r.created_at else None,
@@ -666,7 +667,7 @@ def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample:
     from app.core.local_mode import is_sample_workspace
     if r.role == "assistant" and (sample if sample is not None else is_sample_workspace(r.workspace_id)):
         label = "Sample answer, not market evidence.\n\n"
-        reply.update(sample=True, body_md=label + reply["body_md"], content=label + reply["content"],
+        reply.update(sample=True, body_md=label + prose, content=label + prose,
             parts=[{"type": "text", "text": label.strip()}, *reply["parts"]])
     if r.role == "assistant":
         from app.chat.navigation_map import in_chat_reply

@@ -1371,7 +1371,6 @@ html[data-office-tab] {
 
 .local-sample-workspace { height: 100vh; height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 .local-sample-workspace > p { margin: 0; padding: 4px 12px; white-space: normal; overflow-wrap: anywhere; }
-.local-sample-workspace .app-shell { height: 100%; min-height: 0; }
 
 .local-office-menu { display: none; }
 .app-shell.home-shell.local-settings-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
@@ -1380,7 +1379,7 @@ html[data-office-tab] {
 .local-settings-shell .cos-rail { padding-top: 48px; }
 @media (max-width: 980px) {
   .app-shell.home-shell.chat-first-home:has(.local-office) { grid-template-columns: minmax(0, 1fr); }
-  .app-shell.home-shell.chat-first-home:has(.local-office) .workspace { grid-column: 1; grid-row: 1 / -1; display: grid; z-index: 2; pointer-events: none; }
+  html .app-shell.home-shell.chat-first-home:has(.local-office) .workspace { background: transparent; grid-column: 1; grid-row: 1 / -1; display: grid; z-index: 2; pointer-events: none; }
   .app-shell.home-shell.chat-first-home:has(.local-office) #supymem-chat-panel { grid-column: 1; grid-row: 2; }
   .app-shell .local-office.office-chat-first { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--h-titlebar) minmax(0, 1fr); min-width: 0; background: transparent; }
   .local-office-menu { display: block; grid-row: 1; justify-self: end; margin: 4px 12px; pointer-events: auto; }
@@ -1392,5 +1391,7 @@ html[data-office-tab] {
 
 body.local-app-frame { position: fixed; inset: 40px 0 0; height: auto; min-height: 0; overflow: auto; transform: translateZ(0); background: #fff; color: #241e2c; color-scheme: light; }
 .local-app-frame .app-shell { height: calc(100dvh - 40px); min-height: calc(100dvh - 40px); }
+.local-app-frame .local-sample-workspace { height: 100%; }
+.local-sample-workspace .app-shell { height: 100%; min-height: 0; }
 .page-loading { display: grid; place-content: center; min-height: 240px; padding: 48px 24px; text-align: center; background: #fff; color: #554c60; }
 .local-app-frame > .page-loading { min-height: 100%; }

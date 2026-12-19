@@ -697,3 +697,57 @@ def test_deterministic_routes_still_win(env, mods, monkeypatch, idea):
     assert "memory" in reply["body_md"].lower()  # memory command handler, not the loop
     reply = asyncio.run(handle_message(vid, "stop everything and look at competitor news", actor_subject=actor))
     assert reply["kind"] != "assistant", reply  # stop still takes its own route, never the agent loop
+
+
+def test_local_tool_budget_defaults_preserve_explicit_limits(mods, monkeypatch):
+    monkeypatch.delenv("CHAT_AGENT_TURN_BUDGET_MICRO", raising=False)
+    monkeypatch.delenv("SUPYMEM_MODE", raising=False)
+    assert mods.agent._turn_budget_micro() == 50_000
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    assert mods.agent._turn_budget_micro() == 500_000
+    for limit in (0, 7_500, 600_000):
+        monkeypatch.setenv("CHAT_AGENT_TURN_BUDGET_MICRO", str(limit))
+        assert mods.agent._turn_budget_micro() == limit
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_local_documentation_citation_keeps_requested_work_in_tool_turn(mods, monkeypatch, available):
+    from app.chat import router
+    from app.tools import reader
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    monkeypatch.delenv("CHAT_AGENT_TURN_BUDGET_MICRO", raising=False)
+    monkeypatch.setattr(mods.agent, "TURN_BUDGET_MICRO", mods.agent._turn_budget_micro())
+    monkeypatch.setattr(mods.agent, "_estimate", lambda *args, **kwargs: 135_000)
+    url = "https://docs.stripe.com/changelog/endive/2026-11-18/refund-destination-details-bizum-upi"
+    question = ("Produce the usable support decision cards here. Test six fictional cases crossing Bizum and UPI "
+                "with reference_status pending, available and unavailable. Only available has a fictional reference. "
+                "Include a failed refund with a reference. Separate refund status from reference status, cite "
+                f"{url} and flag anything you cannot verify. Choose the next experiment. No external action.")
+    assert mods.agent.wants_tools(question)
+    assert _run(mods.lc.source_reply(question)) is None
+    assert _run(mods.lc.source_reply(f"Read {url} and write support decision cards.")) is None
+    assert not mods.lc.reference_request(url)
+    if available:
+        _mock_page(mods, monkeypatch, "The reference_status property indicates whether the reference is pending, "
+                   "available or unavailable. Share the reference even when the refund fails.", "Stripe Documentation")
+    else:
+        def unreadable(*args, **kwargs):
+            raise reader.ReaderError("page_unavailable")
+        monkeypatch.setattr(reader, "read_page", unreadable)
+    answer = ("According to docs.stripe.com" if available else "I could not verify the linked source.") + (
+        "\nFictional support cards\nBizum, failed refund, available reference B-1.\n"
+        "Next experiment: check whether agents distinguish reference status from refund status.")
+    sent = _fake_model(monkeypatch, [_resp(calls=[("read_url", {"url": url})]), _resp(answer)])
+    token = router.INPUT.set({"venture_id": "v1", "original": question})
+    try:
+        result = _run(mods.agent.answer([{"role": "system", "content": "Answer the founder."},
+            {"role": "user", "content": question}], venture_id="v1", workspace_id="w1", request_id="docs"))
+    finally:
+        router.INPUT.reset(token)
+    assert result["body"] == answer and not result["partial"] and result["actions"] == []
+    assert result["citations"] == ([{"label": "docs.stripe.com", "href": url}] if available else [])
+    assert len(sent) == 2 and sent[1][1]["content"] == question
+    assert "complete all parts supported" in sent[1][0]["content"]
+    assert sent[1][-1]["role"] == "tool"
+    assert ("even when the refund fails" if available else "error:") in sent[1][-1]["content"]

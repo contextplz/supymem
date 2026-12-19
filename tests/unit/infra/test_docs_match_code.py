@@ -103,8 +103,10 @@ def test_capability_names_titles_and_defaults_match_code():
 def test_readme_preserves_live_failures_and_offers_connected_tool_page_builds():
     text = (ROOT / "README.md").read_text()
     issues = text.split("## Known issues", 1)[1].split("\n## ", 1)[0]
-    assert "November 15, 2026" in issues
-    assert "customer searches and requested scans did not complete in live checks" in issues
+    assert "incomplete samples" in issues and "troubleshooting.md#customer-search" in issues
+    recovery = (ROOT / "docs/self-hosting/troubleshooting.md").read_text()
+    assert "live checks on November 15, 2026" in recovery
+    assert "partial leads" in recovery and "demand scan returned a plan" in recovery
     assert "A failed page build cannot be published" in issues
     assert "Settings > Keys and connections > Coding tools" in issues
     assert "request a new page" in issues

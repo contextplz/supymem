@@ -215,3 +215,10 @@ def test_lifetime_backfills_from_month_only_ledger(tmp_path, monkeypatch):
     machine = pricing.global_usage_summary()
     assert machine["prompt_tokens_total"] == 150
     assert machine["calls"] == 6
+
+
+def test_astra_standard_text_prices():
+    from app.credits.estimate import actual_llm_micro
+
+    assert actual_llm_micro("gpt-6.3-astra", prompt_tokens=1000, completion_tokens=100, cached_tokens=500) == 8200
+    assert actual_llm_micro("gpt-6.3-astra", prompt_tokens=273000, completion_tokens=100) == 4374000

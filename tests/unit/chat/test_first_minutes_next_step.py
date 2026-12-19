@@ -343,8 +343,12 @@ def test_failed_clarification_offers_steps_that_move_on(client, idea, state):
     assert "idea.confirm" in _names(review)
     confirmed = _click(client, venture_id, review, "idea.confirm")
     if is_local():
-        assert confirmed["kind"] == "navigation"
-        assert "whats_next" in _names(confirmed)
+        assert confirmed["kind"] == "next_moves"
+        assert "Your idea is saved." in confirmed["body_md"]
+        assert "whats_next" not in _names(confirmed)
+        assert confirmed["actions"][0]["label"] == "Connect your coding tool"
+        assert confirmed["actions"][0]["href"] == "/settings/local#coding-tools"
+        assert not any(action.get("confirmation") for action in confirmed["actions"])
         saved_review = client.get(f"/ventures/{venture_id}/context")
         assert saved_review.status_code == 200, saved_review.text
         assert saved_review.json()["revision"] and not saved_review.json()["complete"]

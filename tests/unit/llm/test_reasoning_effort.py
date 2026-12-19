@@ -33,7 +33,7 @@ def test_effort_escalates_one_supported_level_and_tool_loops_always_stay_low(dom
 @pytest.mark.asyncio
 @pytest.mark.parametrize("domain", ["industrial valve procurement", "family meal planning"])
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
-async def test_captured_effort_survives_actual_offline_sol_dispatch(monkeypatch, domain, effort):
+async def test_captured_effort_survives_actual_offline_sol_dispatch(monkeypatch, standalone_gateway, domain, effort):
     monkeypatch.setenv("LLM_API_KEY", "offline")
     seen = []
     config = ProviderConfig(provider="azure_foundry", base_url="https://offline.invalid/openai/v1", api_key="offline",

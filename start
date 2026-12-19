@@ -64,7 +64,9 @@ esac
 node_version=22.23.4
 node_cache="${HOME:-}/.local/share/node-v${node_version}-${node_platform}-${architecture}"
 detected_node=$(node --version 2>/dev/null || true)
-if { [[ ! "$detected_node" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] || (( BASH_REMATCH[1] < 22 )); } && [[ -x "$node_cache/bin/node" ]]; then
+# Mac product checks run with access to the selected executable and system
+# libraries. Prefer the verified standalone runtime over a linked Homebrew build.
+if { [[ "$system" == Darwin && "$mode" == desktop ]] || [[ ! "$detected_node" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] || (( BASH_REMATCH[1] < 22 )); } && [[ -x "$node_cache/bin/node" ]]; then
   export PATH="$node_cache/bin:$PATH"
 fi
 
@@ -275,7 +277,11 @@ check_prerequisites() {
   fi
   detected_node=$(node --version 2>/dev/null || true)
   node_missing=0
-  if [[ ! "$detected_node" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] || (( BASH_REMATCH[1] < 22 )); then
+  if [[ "$system" == Darwin && "$mode" == desktop && -n "$detected_node" &&
+        "$(otool -L "$(command -v node)" 2>/dev/null || true)" == *libnode*.dylib* ]]; then
+    node_missing=1
+    need 'standalone Node for private app checks' install_node "Download Node $node_version from nodejs.org, verify its SHA-256, and install it in $node_cache (no sudo)"
+  elif [[ ! "$detected_node" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] || (( BASH_REMATCH[1] < 22 )); then
     node_missing=1
     need 'Node 22 or newer' install_node "Download Node $node_version from nodejs.org, verify its SHA-256, and install it in $node_cache (no sudo)"
   fi

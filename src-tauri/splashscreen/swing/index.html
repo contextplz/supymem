@@ -12,13 +12,13 @@
       transform-origin: 50% 6%; transition: transform 90ms ease-out; }
     #swing { position: absolute; inset: 0; display: block; width: 48px; height: 62px; }
     #poster { position: absolute; inset: 0; z-index: 1; display: block; width: 48px; height: 62px; }
-    #poster span { position: absolute; inset: 0; margin: auto; width: 30px; height: 30px; display: grid;
-      place-items: center; border-radius: 50%; background: #edf2f8; color: #162033; font: 600 16px system-ui, sans-serif; }
-    #poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; visibility: hidden; }
-    #poster.has-image img { visibility: visible; }
-    #poster.has-image span { visibility: hidden; }
+    #poster img { display: block; width: 100%; height: 100%; object-fit: contain; }
     html:not(.fallback) #poster { display: none; }
     html.fallback #swing { visibility: hidden; }
+    @media (prefers-reduced-motion: no-preference) {
+      html.sway #poster { transform-origin: top center; animation: sway 1.2s ease-in-out infinite alternate; }
+      @keyframes sway { from { transform: rotate(-9deg); } to { transform: rotate(9deg); } }
+    }
     @media (prefers-reduced-motion: reduce) {
       #spin { transition: none; }
     }
@@ -27,17 +27,12 @@
 <body>
   <div id="stage"><div id="spin">
     <canvas id="swing" width="96" height="124" aria-hidden="true"></canvas>
-    <div id="poster" aria-hidden="true"><span>C</span><img src="./poster.png" alt="" /></div>
+    <div id="poster" aria-hidden="true"><img src="./poster.png" alt="" /></div>
   </div></div>
   <script type="module">
     import { createMascotPlayer, setMascotState } from "./mascot-player.js";
 
     const spin = document.getElementById("spin");
-    const poster = document.getElementById("poster");
-    const preview = poster.querySelector("img");
-    const showPreview = () => { if (preview.naturalWidth) poster.classList.add("has-image"); };
-    preview.addEventListener("load", showPreview);
-    showPreview();
     window.__mascotLean = (rad) => {
       const r = motion.matches ? 0 : Math.max(-0.28, Math.min(0.28, Number(rad) || 0));
       spin.style.transform = "rotate(" + r + "rad)";
@@ -52,7 +47,9 @@
     let level = null;
     let visible = window.__mascotVisible;
     const updateVisibility = () => {
-      const paused = failed || motion.matches || !(visible ?? !document.hidden);
+      const active = !motion.matches && (visible ?? !document.hidden);
+      const paused = failed || !active;
+      root.toggle("sway", failed && active);
       root.toggle("paused", paused);
       root.toggle("fallback", failed || motion.matches || !player);
       if (player) { if (paused) player.pause(); else player.play(); }

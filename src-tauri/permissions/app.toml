@@ -17,6 +17,7 @@ commands.allow = [
   "desktop_auth_reconnect",
   "desktop_auth_sign_out",
   "desktop_api_request",
+  "save_local_export",
   "suggestions_api_request",
   "suggestions_get_prefs",
   "suggestions_set_prefs",

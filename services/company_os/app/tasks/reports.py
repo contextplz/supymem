@@ -168,6 +168,13 @@ def verify_report(session, *, task_id, run_id, workspace_id, venture_id):
         if row is None:
             raise ValueError("task_report_missing")
         data = _json(row.provenance_json)
+        if data.get("skill") == "tasks.founder_review":
+            from app.tasks.founder_review import receipt
+            if ((row.kind, row.venture_id) != (KIND, venture_id)
+                    or (data["task_id"], data["run_id"], data["workspace_id"], data["venture_id"])
+                    != (task_id, run_id, workspace_id, venture_id)):
+                raise ValueError("founder_review_scope_invalid")
+            return receipt(task, row, data)
         if ((row.kind, row.venture_id) != (KIND, venture_id)
                 or type(data.get("schema_version")) is not int or data["schema_version"] != 1
                 or any(data.get(key) != value for key, value in {"skill": SKILL, "task_id": task_id,

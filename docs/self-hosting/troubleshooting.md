@@ -48,7 +48,9 @@ Under **Your search and page reader**, choose **Built-in**, save, test, and chec
 
 ## Customer search stops, page QA fails, or a requested scan never runs
 
-In live checks on November 15, 2026, customer search stopped around 75% with partial leads, a page failed its action checks, and a requested demand scan returned a plan instead of running. See [Known issues](../../README.md#known-issues) for newer offline results and the settings to check before retrying. Keep your reviewed page text and existing files until a new build passes its checks.
+In live checks on November 15, 2026, customer search stopped around 75% with partial leads, a page failed its action checks, and a requested demand scan returned a plan instead of running. Search and scan checks passed offline on November 18. A later Mac search found one of three requested matches.
+
+Open the experiment and check how many pages were read, how many qualified and which matched. A printer’s site might show a quote form without stating its headcount. Use a buyer description that a public page can verify. A visible workflow alone cannot tell you who will pay. Keep your reviewed page text and existing files until a new build passes its checks.
 
 ## Email does not send or replies are missing
 
@@ -65,6 +67,10 @@ Under **Your page publishing account**, select Vercel, Netlify, or S3 and correc
 Open **Settings > Keys and connections > Coding tools** and follow the [setup and recovery steps for your tool](../../README.md#build-with-your-own-coding-tool). On **Settings > Capabilities**, turn on **Build with your coding tool**, and **Draft landing pages** for a page, then request your build again. Supymem does not switch to another builder.
 
 Keep your app open and watch the saved request in **Build activity** before retrying an uncertain start. You can stop it there and choose **Open result folder** in your desktop app. Charlie checks your tool's result; a failed check does not replace your saved page. Ask for the named fix, or ask Charlie to split a larger product into smaller steps. Nothing is published unless you ask.
+
+## Where did my download go?
+
+The desktop app saves files in **Supymem Exports** in your home folder. If Finder or File Explorer did not open, check that folder before trying again. Check free space and folder permissions if the file is missing. For a large workspace, see [Export your data](backups-security.md#export-your-data).
 
 ## Import or restore fails or your data seems missing
 

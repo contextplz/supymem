@@ -73,15 +73,22 @@ def test_win32_probe_and_runner_do_not_import_selectors(monkeypatch, tmp_path, d
     install.mkdir()
     workspace.mkdir()
     binary = install / "codex.exe"
-    shutil.copy2(sys.executable, binary)
-    shutil.copy2("/usr/bin/git", install / "git.exe")
+    shutil.copy(sys.executable, binary)
     monkeypatch.setenv("PATH", str(install))
-    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delattr(os, "killpg", raising=False)
     with monkeypatch.context() as scoped:
+        scoped.setattr(sys, "platform", "win32")
         scoped.setattr(builtins, "__import__", import_without_selectors)
         runtime = runpy.run_path(owned_coding.__file__)
         probe = runpy.run_path(agent_status.__file__)
+    # Windows pipe and launch behavior, with Git and file handles on the real host.
+    windows = SimpleNamespace(platform="win32")
+    monkeypatch.setitem(runtime["launch_identity"].__globals__, "sys", windows)
+    monkeypatch.setitem(probe["_probe"].__globals__, "sys", windows)
+    # run_path loads the probe separately. Its imports would otherwise use host OS launch rules.
+    for name in ("launch_identity", "verified_launch"):
+        monkeypatch.setitem(probe["_probe"].__globals__, name, runtime[name])
+    monkeypatch.setitem(runtime["launch_identity"].__globals__, "_trusted_git", owned_coding._trusted_git)
     agent_status.atexit.unregister(probe["stop_probes"])
     monkeypatch.setattr(owned_coding, "_windows_acl_safe", lambda _: True)
     monkeypatch.setitem(runtime["launch_identity"].__globals__, "_windows_acl_safe", lambda _: True)
@@ -105,7 +112,8 @@ def test_win32_probe_and_runner_do_not_import_selectors(monkeypatch, tmp_path, d
 
     def first_read_times_out_after_tool_exit(reader, timeout):
         monkeypatch.setattr(runtime["PipeReader"], "read", read_pipe)
-        (_, process), = tracker._values()
+        # The workspace watcher can also observe short-lived Git helpers.
+        process, = (child for _, child in tracker._values() if isinstance(child, owned_coding.psutil.Popen))
         process.wait(timeout=2)
         return None
 
@@ -694,8 +702,11 @@ def test_detection_uses_guarded_cli_fallback_without_claiming_subscription(monke
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(agent_status, "_probe", lambda *args, **kwargs: pytest.fail("Unapproved probe"))
-    found = detect(path_env="/missing")
-    row = next(item for item in found if item.name == "codex")
+    monkeypatch.setenv("PATH", "/missing")
+    monkeypatch.setattr(agent_status, "_provider_fallbacks", lambda provider:
+        owned_coding._provider_fallbacks(provider, applications=tmp_path / "Applications"))
+    assert not any(item.name == "codex" for item in detect(path_env="/missing"))
+    row = next(item for item in detect() if item.name == "codex")
     assert row.binary == str(binary) and row.version == "unknown", domain
     assert row.auth_mode == "unknown"
 

@@ -32,12 +32,6 @@ pub fn record(kind: &str, id: &str, outcome: Option<&str>) {
     }
 }
 
-pub fn record_runtime(id: &str, diagnostic: &crate::error_capture::RuntimeDiagnostic) {
-    if let Some(dir) = DIR.get() {
-        append_inner(dir, "error", id, None, None, Some(diagnostic));
-    }
-}
-
 pub fn record_failure(id: &str, reason: &str, diagnostic: Option<&crate::error_capture::RuntimeDiagnostic>) {
     if let Some(dir) = DIR.get() {
         append_inner(dir, "error", id, None, Some(reason), diagnostic);

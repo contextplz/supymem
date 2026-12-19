@@ -78,7 +78,6 @@ _PRIVATE_FIXTURE_INPUTS = {
     "tests/security/test_admin_boundary.py": {"gw": _PRIVATE_GATEWAY},
     "tests/security/test_legacy_execution_quarantine.py": {"legacy_builder": ("tests/builder_harness.py", "tests/warden_harness.py")},
     "tests/security/test_warden_assertion_boundary.py": {"warden": ("tests/warden_harness.py",)},
-    "tests/unit/billing/test_subscription_lifecycle.py": {"billing_env": _PRIVATE_HOSTED_CORE},
     "tests/unit/credits/conftest.py": {"credits_env": _PRIVATE_HOSTED_CORE},
     "tests/unit/firstlook/test_copy_paid_outcome.py": {"legacy_model": _PRIVATE_HOSTED_CORE},
     "tests/unit/lead_library/test_reclassify.py": {"reclassifier": ("scripts/leads/reclassify.py",)},
@@ -144,14 +143,8 @@ _PRIVATE_INPUTS = {
         "test_build_my_landing_page_never_offers_a_template_page",
     ), _PRIVATE_HOSTED_CORE),
     "tests/unit/knowledge/test_founder_coaching.py": {
-        "test_real_cards_have_why_do_avoid_metric_sources_and_refresh": _PRIVATE_PMF_PACK,
-        "test_yc_mode_switch_and_real_excerpt": _PRIVATE_COACHING_PACKS[1:],
         "test_compact_runtime_manifest_and_planning_context": _PRIVATE_COACHING_PACKS[1:],
-        "test_idea_references_mode_switch_personal_and_incidental_requirements": _PRIVATE_COACHING_PACKS,
-        "test_local_data_directory_preserves_retrieval_and_hosted_loading": _PRIVATE_COACHING_PACKS,
-        "test_local_integrity_lists_pinned_files_and_detects_damage": _PRIVATE_COACHING_PACKS,
-        "test_local_founder_questions_return_cited_coaching": _PRIVATE_COACHING_PACKS,
-        "test_local_relevance_review_uses_cited_ranking_without_a_provider": _PRIVATE_PMF_PACK,
+        "test_local_integrity_matches_bundled_inventory": _PRIVATE_COACHING_PACKS,
     },
     "tests/unit/local_flows/test_knowledge_flow.py": {
         "test_pmf_retrieval_and_source_record_work_without_a_search_key": _PRIVATE_COACHING_PACKS,
@@ -246,22 +239,12 @@ _PRIVATE_INPUTS = {
             "services/company_os/app/api/consumer_api.py",
         ),
     },
-    "tests/security/test_strix_core_api.py": {
-        "test_hosted_live_checkout_does_not_activate_until_payment": (
-            "services/company_os/app/payments/base.py",
-        ),
-    },
     "tests/unit/chat/test_durable_memory.py": dict.fromkeys((
         "test_memory_api_boundary_and_forget",
         "test_preference_never_truncated_in_context_pack",
     ), ("services/company_os/app/gbrain/verbs.py",)),
     "tests/unit/chat/test_idea_review.py": {
         "test_rejected_review_saves_confirmable_summary": ("services/company_os/app/gbrain/__init__.py",),
-    },
-    "tests/unit/chat/test_production_batch_handoffs.py": {
-        "test_credit_request_does_not_claim_exhaustion_or_purchase": (
-            "services/company_os/app/api/payments_api.py",
-        ),
     },
     "tests/unit/credits/test_paid_paths.py": {
         "test_gbrain_and_localization_reach_metered_llm": ("services/company_os/app/gbrain/__init__.py",),
@@ -327,9 +310,6 @@ _PRIVATE_INPUTS = {
     "tests/unit/email/test_theme.py": {
         "test_email_tokens_match_console": ("apps/console/public/email/supymem-logo.png",),
         "test_gateway_adds_branded_html_without_changing_plain_text": ("services/gateway/app/mail.py",),
-    },
-    "tests/unit/infra/test_ci_budget_guard.py": {
-        "test_reservation_covers_workflow_timeout_cost_bound": (_PRIVATE_WORKFLOW,),
     },
     "tests/integration/test_postgres_planning.py": {
         "test_operator_probe_reads_the_failed_context_without_changing_its_hold_or_result": ("scripts/infra/probe_preserved_plan.py",),

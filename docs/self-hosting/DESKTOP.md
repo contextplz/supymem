@@ -1,6 +1,6 @@
 # Your local desktop app
 
-You build and run the local Tauri configuration, not the hosted desktop. [Installation](install.md) is the user setup guide; [Known issues](../../README.md#known-issues) lists unfinished live paths as of November 15, 2026.
+The desktop starts the services on your computer. See [installation](install.md) for setup, [local architecture](architecture.md) for data flow and [known issues](../../README.md#known-issues) for limitations.
 
 ## Build
 
@@ -30,6 +30,14 @@ python3 scripts/desktop/smoke_local_stack.py /absolute/path/to/company-os-deskto
 ```
 
 The script invokes the app's local-stack smoke path. It checks two disposable data folders, API/worker/console readiness, setup, and clean shutdown without keys or provider calls. It is not a GUI, real-model, mailbox, or full-feature acceptance test. Do not use your real data folder for smoke testing.
+
+For a Mac installer, run the full check on the app copied from the disk image. Give it a new folder for the results.
+
+```sh
+python3 scripts/desktop/installer_gate_macos.py "$HOME/Applications/Supymem Local.app" "$(mktemp -d)/results"
+```
+
+This tests a disposable copy, runs two sample journeys and verifies the signature before startup and after restart. Any change to the signed files blocks distribution. This check does not establish Apple notarization.
 
 ## Releases
 

@@ -284,6 +284,9 @@ mod tests {
             let reader = pair.master.try_clone_reader().unwrap();
             let writer = pair.master.take_writer().unwrap();
             let mut command = CommandBuilder::new("/bin/sh");
+            // macOS holds the controlling terminal open until the session leader
+            // exits. Keep the PTY as stdio so this fixture can produce early EOF.
+            command.set_controlling_tty(false);
             command.args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!; exec 0</dev/null; exec 1>&-; exec 2>&-; sleep 60"]);
             command.cwd(&cwd);
             let child = pair.slave.spawn_command(command).unwrap();

@@ -148,6 +148,7 @@ pub(crate) fn data_dir(override_path: Option<PathBuf>) -> PathBuf {
 }
 
 pub(crate) fn prepare_data_dir(path: &std::path::Path, _resource_dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(not(windows))]
     if path != data_dir(None) { return Ok(()); }
     let legacy = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."))
         .join(env!("CARGO_PKG_NAME")).join("local");
@@ -171,7 +172,7 @@ pub(crate) fn prepare_data_dir(path: &std::path::Path, _resource_dir: &std::path
 #[cfg(windows)]
 const WINDOWS_RELOCATION: &str = r#"import sys
 from pathlib import Path
-root, legacy, target = map(Path, sys.argv[1:])
+root, legacy, target = map(Path, sys.argv[1:4])
 runtime = Path(sys.executable).parent
 sys.path[:0] = [str(root / "services/company_os"), str(root / "packages"), str(runtime / "Lib/site-packages")]
 import hashlib
@@ -181,6 +182,12 @@ import stat
 from contextlib import ExitStack
 from app.core.local_process import check_private, file_lock, open_private
 from app.core.local_windows import atomic_write, private_directory
+
+# Elevated Windows processes may assign ordinary directories to the Administrators group.
+# Create even a new workspace with its actual user as owner before Rust opens logs.
+if sys.argv[4:] == ["--init-only"]:
+    private_directory(target)
+    sys.exit(0)
 
 def directory_identity(path):
     try:
@@ -242,7 +249,7 @@ with ExitStack() as locks:
         record = legacy / ".data-directory.json"
         if not record.exists():
             atomic_write(record, json.dumps({"source_roots": [str(legacy.resolve())]}).encode())
-    elif target.exists():
+    else:
         private_directory(target)
     if not resuming and any(sources):
         atomic_write(journal, json.dumps(plan).encode())
@@ -273,8 +280,9 @@ fn migrate_windows_data_dir(legacy: &std::path::Path, target: &std::path::Path, 
         if let Some(value) = std::env::var_os(name) { command.env(name, value); }
     }
     set_openssl_conf(&mut command, resources);
-    let output = command.args(["-I", "-c", WINDOWS_RELOCATION]).arg(resources.join("local"))
-        .arg(legacy).arg(target).env("SUPYMEM_MODE", "local").env("APP_ENV", "local")
+    command.args(["-I", "-B", "-c", WINDOWS_RELOCATION]).arg(resources.join("local")).arg(legacy).arg(target);
+    if target != data_dir(None) { command.arg("--init-only"); }
+    let output = command.env("SUPYMEM_MODE", "local").env("APP_ENV", "local")
         .current_dir(resources).stdin(Stdio::null()).output()?;
     if output.status.code() == Some(3) {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "Both destinations contain saved work"));
@@ -715,7 +723,13 @@ impl LocalStack {
     }
 
     fn command(&self, role: &str, port: u16) -> Command {
-        let runtime = self.resource_dir.join("local/runtime").join(LocalStack::runtime_target());
+        // Tauri canonicalizes its install directory. Node treats a verbatim drive path
+        // differently from the normal drive path used by the installer check.
+        #[cfg(windows)]
+        let resources = dunce::simplified(&self.resource_dir);
+        #[cfg(not(windows))]
+        let resources = &self.resource_dir;
+        let runtime = resources.join("local/runtime").join(LocalStack::runtime_target());
         let mut command = Command::new(runtime.join(if role == "console" {
             if cfg!(windows) { "node.exe" } else { "bin/node" }
         } else if cfg!(windows) { "python.exe" } else { "bin/python3" }));
@@ -726,12 +740,12 @@ impl LocalStack {
         set_openssl_conf(&mut command, &self.resource_dir);
         if role == "console" {
             command.stdin(Stdio::null());
-            command.arg(self.resource_dir.join("local/console.cjs"))
-                .arg(self.resource_dir.join("console/apps/console/server.js"))
+            command.arg(resources.join("local/console.cjs"))
+                .arg(resources.join("console/apps/console/server.js"))
                 .env("PORT", port.to_string()).env("HOSTNAME", HOST);
         } else {
             command.stdin(Stdio::piped()).env("SUPYMEM_LOCAL_KEY_PIPE", "1");
-            command.args(["-I", "-c", r#"import sys
+            command.args(["-I", "-B", "-c", r#"import sys
 from pathlib import Path
 root = Path(sys.argv.pop(1))
 runtime = Path(sys.executable).parent
@@ -1054,7 +1068,7 @@ pub fn smoke(resource_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         .build().map_err(|error| stack.error(&error.to_string()))?;
     let setup = client.get(format!("{}/setup", stack.url("console"))).send()
         .map_err(|error| stack.error(&error.to_string()))?;
-    if !setup.status().is_success() || !setup.text().unwrap_or_default().contains("Checking your AI settings") {
+    if !setup.status().is_success() || !setup.text().unwrap_or_default().contains(r#"data-webview-pending="local_provider""#) {
         return Err(stack.error("Your first-run setup page did not load"));
     }
     if !stack.probe_ready(2, &client).unwrap_or(false) {
@@ -1127,6 +1141,15 @@ mod tests {
             for saved in [&backup, &database, &unrelated] { assert_eq!(std::fs::read_to_string(saved).unwrap(), domain); }
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_uses_drive_paths_for_canonical_install_directories() {
+        let stack = LocalStack::new(PathBuf::from(r"\\?\D:\Supymem Local"), std::env::temp_dir());
+        let command = stack.command("console", 3100);
+        assert!(PathBuf::from(command.get_program()).starts_with(r"D:\Supymem Local"));
+        assert!(command.get_args().all(|arg| PathBuf::from(arg).starts_with(r"D:\Supymem Local")));
     }
 
     #[test]

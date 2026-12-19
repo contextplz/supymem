@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from contextvars import ContextVar
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
@@ -14,6 +15,7 @@ import httpx
 from app.tools import reader
 
 log = logging.getLogger(__name__)
+site_sample_html = ContextVar("site_sample_html", default=False)
 _USER_AGENT = "LocalPageReader/1.0"
 _HTML_START = re.compile(rb"(?:<\?xml[^>]*>\s*)?(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html|head|body|main|article|section|header|footer|nav|div|p|h[1-6]|ul|table)(?=[\s>])", re.I | re.S)
 
@@ -207,6 +209,14 @@ def _basic_read(url: str, main_only: bool) -> httpx.Response:
             for node in document.xpath("//*[@style]"):
                 if reader._HIDDEN_STYLE.search(node.get("style")):
                     node.drop_tree()
+            if site_sample_html.get():
+                # The sample reader needs visible text and labelled links. Layout markup
+                # and structured metadata can exhaust the character limit before the FAQ.
+                etree.strip_elements(document, etree.Comment, "script", with_tail=False)
+                for node in document.iter():
+                    for key in list(node.attrib):
+                        if key not in {"href", "alt", "aria-label"}:
+                            del node.attrib[key]
             content = html.tostring(document, encoding="unicode")
     elif not content_type.startswith("text/") and content_type not in {"", "application/json", "application/ld+json"} and not content_type.endswith("+json"):
         raise reader.ReaderError("unsupported_content_type", response=response)
@@ -239,41 +249,70 @@ async def _search(client, body: dict, config: tuple[str, str, str, str]) -> http
         "max_tool_calls": 1, "max_output_tokens": 2048, "include": ["web_search_call.action.sources"],
         "instructions": _WEB_SEARCH_RULES.replace("LIMIT", str(body.get("limit", 6))),
         "input": body["query"] + (" " + body["tbs"] if body.get("tbs") else "")})
-    rows = []
     result = response.json()
     if not isinstance(result, dict) or not isinstance(result.get("output"), list) or result.get("status") == "failed":
         raise ValueError("Your search provider returned invalid results. Check your provider configuration and try again.")
-    for output in result["output"]:
+    rows = _openai_rows(result["output"], body.get("excludeDomains") or [])
+    return httpx.Response(200, json={"success": True, "data": {"web": rows[:body.get("limit", 6)]}},
+        request=response.request)
+
+
+def _openai_rows(outputs: list, excluded: list[str]) -> list[dict]:
+    from app.research.deep import safe_source_url
+    from app.research.local_providers import _on_domain, _search_target
+
+    # Tool sources usually come first and often contain nothing but a URL.
+    # Retain them as fallbacks if a later message is truncated or missing.
+    answers, sources = [], []
+    malformed = False
+    for output in outputs:
         if not isinstance(output, dict):
             continue
         action = output.get("action")
-        if output.get("type") == "web_search_call" and isinstance(action, dict):
-            rows.extend(source for source in action.get("sources") or [] if isinstance(source, dict))
-        for content in output.get("content") or []:
+        if output.get("type") == "web_search_call" and isinstance(action, dict) and isinstance(action.get("sources"), list):
+            sources.extend(action["sources"])
+        if not isinstance(output.get("content"), list):
+            continue
+        for content in output["content"]:
             if not isinstance(content, dict) or content.get("type") != "output_text":
                 continue
+            if isinstance(content.get("annotations"), list):
+                sources.extend(item for item in content["annotations"]
+                               if isinstance(item, dict) and item.get("type") == "url_citation")
             try:
                 parsed = json.loads(content.get("text"))
             except (ValueError, TypeError):
-                raise ValueError("Your search provider returned invalid results. Try the search again.") from None
-            if not isinstance(parsed, list):
-                raise ValueError("Your search provider returned invalid results. Try the search again.")
-            rows.extend(parsed)
-    excluded = body.get("excludeDomains", [])
-    filtered = []
-    seen = set()
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("url"), str):
+                parsed = None
+            if isinstance(parsed, list):
+                answers.extend(parsed)
+            else:
+                malformed = True
+
+    def quality(row):
+        return bool(row.get("snippet")), bool(row.get("title"))
+
+    ranked = []
+    for item in answers + sources:
+        if not isinstance(item, dict) or not (target := _search_target(item.get("url"))):
             continue
-        try:
-            host = (urlsplit(row["url"]).hostname or "").lower().rstrip(".")
-        except ValueError:
+        if not (url := safe_source_url(target.geturl())):
             continue
-        if row["url"] not in seen and not any(host == domain.lower() or host.endswith("." + domain.lower()) for domain in excluded):
-            seen.add(row["url"])
-            filtered.append(row)
-    return httpx.Response(200, json={"success": True, "data": {"web": filtered[:body.get("limit", 6)]}},
-        request=response.request)
+        row = {"url": url}
+        for key in ("title", "snippet", "description"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                row["snippet" if key == "description" else key] = value.strip()
+        ranked.append(row)
+    if malformed and not ranked:
+        raise ValueError("Your search provider returned invalid results. Try the search again.")
+    # Prefer descriptions over titles over bare URLs before deduplication and
+    # limiting. Stable sorting keeps the model's order among comparable rows.
+    unique = {}
+    for row in sorted(ranked, key=quality, reverse=True):
+        host = urlsplit(row["url"]).hostname.rstrip(".")
+        if not any(_on_domain(host, domain.lower().rstrip(".")) for domain in excluded):
+            unique.setdefault(row["url"], row)
+    return list(unique.values())
 
 
 async def request(client, path: str, body: dict) -> httpx.Response:

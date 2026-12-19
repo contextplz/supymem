@@ -173,7 +173,7 @@ def enqueue_owned(session, task, kind, payload, **kwargs):
         return enqueue(session, kind, payload, workspace_id=task.workspace_id, venture_id=task.venture_id, **kwargs)
 
 
-def start_run(session, task: Task, run_key: str):
+def start_run(session, task: Task, run_key: str, *, inline_review=False):
     from app.tasks.locks import lock_run, lock_task
     task = lock_task(session, task.id)
     if task.create_key and task.create_key.startswith("routine:"):
@@ -235,6 +235,11 @@ def start_run(session, task: Task, run_key: str):
         return run
     task.state, task.last_run_at, task.deadline_at = "working", now, run.deadline_at
     task.blocker_json = None
+    if inline_review:
+        if task.kind != "one_time" or [step["skill"] for step in scope["steps"]] != ["tasks.founder_review"]:
+            raise ValueError("invalid_inline_review")
+        event(session, task, "run_started", "Preparing your private review.", run_id=run.id)
+        return run
     event(session, task, "run_started", "Work is queued for this run.", run_id=run.id)
     run.control_job_id = enqueue_owned(session, task, "tasks.execute", {"task_run_id": run.id},
             dedupe_key=f"task-start:{run.id}", effect_key=f"task-start:{run.id}", max_attempts=2)
@@ -907,7 +912,7 @@ def handoff_result(venture_id, handoff_id, *, session_factory):
         verified = bool(steps)
         for step in steps:
             receipt = None
-            if step.skill == "tasks.waitlist_summary":
+            if step.skill in {"tasks.waitlist_summary", "tasks.founder_review"}:
                 from app.tasks.reports import verify_report
                 receipt = verify_report(session, task_id=task.id, run_id=run.id, workspace_id=task.workspace_id, venture_id=venture_id)
             elif step.skill == "tasks.reply_draft":

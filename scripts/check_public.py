@@ -172,15 +172,6 @@ _ASSET = re.compile(
 )
 _ARTWORK_LISTS = {
     "venture-cards/${art}.png": ("components/ventures/ventureCards.ts", r"CARD_ART = \[([^\]]+)\]"),
-    "connections/${CONNECTION_LOGOS[id]}.svg": ("components/connections/ConnectionsHub.tsx", r"CONNECTION_LOGOS:.*?= \{([^}]+)\}"),
-    "toolkit/${id}.svg": ("components/office/CompanyHome.tsx", r"styles\.toolkits\}>\{\[([^\]]+)\]"),
-}
-# These rights-withheld assets already have no-image or still-image paths.
-_OPTIONAL_ART = {
-    "components/guide/CapabilityGuide.tsx": {"guide/hero.webp", "guide/${step.image}.webp", "guide/${story.image}.webp", "guide/${card.image}.webp"},
-    "lib/mascotPlayer.js": {"charlie/mascot_animations.glb"},
-    "components/desktop/CharlieIntro.tsx": {"charlie/poster.png"},
-    "components/chat/CharlieDock.tsx": {"charlie/poster.png"},
 }
 
 
@@ -204,8 +195,6 @@ def check_assets(root: Path) -> int:
                 continue
             for match in _ASSET.finditer(line):
                 reference = match["path"]
-                if reference in _OPTIONAL_ART.get(file.relative_to(source).as_posix(), ()):
-                    continue
                 paths = artwork_paths(source, reference) if reference in _ARTWORK_LISTS else {reference}
                 missing.update((file.relative_to(root), number, asset) for asset in paths
                                if ".." in Path(asset).parts or not (public / asset).is_file())

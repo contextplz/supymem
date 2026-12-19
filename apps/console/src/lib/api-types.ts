@@ -1,4 +1,4 @@
-/** UI-facing API shapes for Phase 9. Prefer generated types when make types lands. */
+/** API response types used by the desktop interface. */
 
 export type OnboardingStatus =
   | "pending"
@@ -584,6 +584,7 @@ export type ChatMessage = {
   run_id?: string;
   next_moves?: { kind: "next_moves"; body_md: string; stage: string; state_hash: string; actions: ChatMessage["actions"] };
   gtm_search_progress?: { job_id?: string | null; run_id?: string | null; audience?: string | null; state?: string | null };
+  approved_revision_id?: string;
   confirmed_action?: { message_id: string; action: string; run_id?: string; state?: "starting" | "started" | "not_started" };
   id: string;
   role: "assistant" | "founder" | "user" | "system";

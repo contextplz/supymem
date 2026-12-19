@@ -1,6 +1,7 @@
 import hashlib
 import json
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -14,16 +15,55 @@ from desktop_runtime import coding_loop, loop_checks, loop_prompts
 from desktop_runtime.owned_processes import OwnedProcesses
 
 
+@pytest.fixture(params=["bubblewrap", "restricted"])
+def backend(request, monkeypatch):
+    original = loop_checks.shutil.which
+    if request.param == "restricted":
+        monkeypatch.setattr(loop_checks.shutil, "which", lambda name: None if name == "bwrap" else original(name))
+    else:
+        assert original("bwrap"), "Install bubblewrap to run Linux isolation tests."
+    return request.param
+
+
+@pytest.fixture
+def working_backend(backend):
+    if backend == "restricted":
+        # Probe the OS independently so Supymem failures cannot turn into skips.
+        probe = subprocess.run(["unshare", "--user", "--map-root-user", "/usr/bin/true"],
+                               env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                               capture_output=True, text=True, timeout=5)
+        if probe.returncode and "Operation not permitted" in probe.stderr:
+            pytest.skip("Host denied unshare user mapping. " + probe.stderr.strip())
+        assert probe.returncode == 0, probe.stderr
+
+
+@pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="POSIX isolation helper")
+def test_linux_denied_user_mapping_refuses_to_run_checks(tmp_path, monkeypatch):
+    from desktop_runtime import linux_checks
+
+    fixture(tmp_path)
+    monkeypatch.setattr(loop_checks.sys, "platform", "linux")
+    monkeypatch.setattr(loop_checks, "node_binary", lambda: "/usr/bin/node")
+    monkeypatch.setattr(linux_checks, "backend", lambda: "/usr/bin/unshare")
+    monkeypatch.setattr(loop_checks, "_launch", lambda *a, **kw: pytest.fail("Ran code after isolation failed"))
+
+    def denied(command, **kwargs):
+        assert command[0] == "/usr/bin/unshare" and command[-1] == "probe"
+        return subprocess.CompletedProcess(command, 1, stderr=b"unshare: write failed /proc/self/uid_map: Operation not permitted")
+
+    monkeypatch.setattr(linux_checks.subprocess, "run", denied)
+    result = loop_checks.run("web_app_static_checks_v1", tmp_path)
+    assert not result["passed"]
+    assert [item["kind"] for item in result["failures"]] == ["checks_unavailable"]
+    assert "bubblewrap" in result["failures"][0]["message"]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux isolation required")
-@pytest.mark.parametrize("backend", ["bubblewrap", "restricted"])
 @pytest.mark.parametrize("domain", [
     {"title": "Warehouse dispatch board", "endpoint": "dispatch", "value": "queued"},
     {"title": "Home recipe journal", "endpoint": "recipes", "value": "saved"},
 ])
-def test_linux_runs_reviewed_tests_and_http_checks(tmp_path, monkeypatch, backend, domain):
-    if backend == "restricted":
-        original = loop_checks.shutil.which
-        monkeypatch.setattr(loop_checks.shutil, "which", lambda name: None if name == "bwrap" else original(name))
+def test_linux_runs_reviewed_tests_and_http_checks(tmp_path, monkeypatch, working_backend, domain):
     node = tmp_path.parent / (tmp_path.name + "-node")
     loop_checks.shutil.copy2(loop_checks.node_binary(), node)
     monkeypatch.setattr(loop_checks, "node_binary", lambda: str(node))
@@ -75,12 +115,8 @@ def test_missing_linux_isolation_names_install_and_retry(tmp_path, monkeypatch, 
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux isolation required")
-@pytest.mark.parametrize("backend", ["bubblewrap", "restricted"])
 @pytest.mark.parametrize("title", ["Warehouse dispatch board", "Home recipe journal"])
-def test_linux_checks_deny_host_access_and_limit_resources(tmp_path, monkeypatch, backend, title):
-    if backend == "restricted":
-        original = loop_checks.shutil.which
-        monkeypatch.setattr(loop_checks.shutil, "which", lambda name: None if name == "bwrap" else original(name))
+def test_linux_checks_deny_host_access_and_limit_resources(tmp_path, monkeypatch, working_backend, title):
     outside = tmp_path.parent / (tmp_path.name + "-private")
     outside.write_text("private fixture")
     with socket.socket() as host, tempfile.TemporaryDirectory(prefix="checks-unix-") as private, \
@@ -158,12 +194,8 @@ connection.on('error',resolve);connection.setTimeout(500,()=>{connection.destroy
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux isolation required")
-@pytest.mark.parametrize("backend", ["bubblewrap", "restricted"])
 @pytest.mark.parametrize("title", ["Warehouse dispatch board", "Home recipe journal"])
-def test_linux_preview_cannot_write_its_snapshot(tmp_path, monkeypatch, backend, title):
-    if backend == "restricted":
-        original = loop_checks.shutil.which
-        monkeypatch.setattr(loop_checks.shutil, "which", lambda name: None if name == "bwrap" else original(name))
+def test_linux_preview_cannot_write_its_snapshot(tmp_path, working_backend, title):
     (tmp_path / "index.html").write_text(title)
     tracker = OwnedProcesses()
     with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryFile() as output:
@@ -180,12 +212,8 @@ def test_linux_preview_cannot_write_its_snapshot(tmp_path, monkeypatch, backend,
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux isolation required")
-@pytest.mark.parametrize("backend", ["bubblewrap", "restricted"])
 @pytest.mark.parametrize("title", ["Warehouse dispatch board", "Home recipe journal"])
-def test_linux_checks_stop_at_deadline(tmp_path, monkeypatch, backend, title):
-    if backend == "restricted":
-        original = loop_checks.shutil.which
-        monkeypatch.setattr(loop_checks.shutil, "which", lambda name: None if name == "bwrap" else original(name))
+def test_linux_checks_stop_at_deadline(tmp_path, working_backend, title):
     fixture(tmp_path, "import test from 'node:test';test(" + json.dumps(title) +
         ",()=>new Promise(()=>{}));setInterval(()=>{},1000);")
     tracker = OwnedProcesses()
@@ -200,12 +228,8 @@ def test_linux_checks_stop_at_deadline(tmp_path, monkeypatch, backend, title):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux isolation required")
-@pytest.mark.parametrize("backend", ["bubblewrap", "restricted"])
 @pytest.mark.parametrize("title", ["Warehouse dispatch board", "Home recipe journal"])
 def test_linux_launch_failure_stops_its_owned_process(tmp_path, monkeypatch, backend, title):
-    if backend == "restricted":
-        original = loop_checks.shutil.which
-        monkeypatch.setattr(loop_checks.shutil, "which", lambda name: None if name == "bwrap" else original(name))
     fixture(tmp_path)
     (tmp_path / "index.html").write_text(f"<title>{title}</title>")
     processes, popen = [], psutil.Popen
@@ -435,16 +459,12 @@ def test_preview_start_failure_writes_scrubbed_origin(tmp_path, monkeypatch, dom
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not loop_checks.preflight(), reason="Linux check isolation and Node required")
-@pytest.mark.parametrize("backend", ["bubblewrap", "restricted"])
 @pytest.mark.parametrize("domain", ["Warehouse dispatch board", "Family recipe journal"])
-def test_linux_preview_outlives_its_build_thread(tmp_path, monkeypatch, domain, backend):
+def test_linux_preview_outlives_its_build_thread(tmp_path, monkeypatch, domain, working_backend):
     from tests.company_os_harness import load_company_os_app
     load_company_os_app()
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path / "data"))
-    if backend == "restricted":
-        original = loop_checks.shutil.which
-        monkeypatch.setattr(loop_checks.shutil, "which", lambda name: None if name == "bwrap" else original(name))
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     fixture(workspace)
@@ -538,3 +558,23 @@ time.sleep(.6)
             psutil.Process(child_pid).kill()
         except psutil.NoSuchProcess:
             pass
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX preview process tracking")
+@pytest.mark.parametrize("created,baseline,complete", [(1, set(), True), (2, {(111, 2)}, True), (3, {(111, 2)}, False)])
+def test_preview_skips_unrelated_older_apps_but_checks_reused_pids(tmp_path, monkeypatch, created, baseline, complete):
+    import os
+
+    def inaccessible():
+        raise psutil.AccessDenied(111)
+
+    tracker = loop_checks._PreviewProcesses.__new__(loop_checks._PreviewProcesses)
+    tracker.owner = SimpleNamespace(pid=1)
+    tracker.workspaces, tracker.started_at, tracker.baseline = {tmp_path}, 2, baseline
+    tracker.complete, tracker.observed = True, {}
+    process = SimpleNamespace(pid=111, create_time=lambda: created,
+        uids=lambda: SimpleNamespace(real=os.getuid()), cwd=inaccessible)
+    monkeypatch.setattr(psutil, "process_iter", lambda: [process])
+    tracker._capture_workspace_processes()
+    assert tracker.complete is complete
+    assert not tracker.observed

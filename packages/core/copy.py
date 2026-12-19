@@ -3,8 +3,30 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from functools import wraps
+from typing import TypeVar
+
+_Text = TypeVar("_Text", str, str | None)
 
 
+def prose_only(edit: Callable[[_Text], str]) -> Callable[[_Text], str]:
+    """Keep formatted data intact when editing surrounding Markdown prose."""
+    @wraps(edit)
+    def apply(text: _Text) -> str:
+        if not text or "```" not in text:
+            return edit(text)
+        parts = re.split(r"(?ms)(^ {0,3}```[^\n]*\n.*?^ {0,3}```[ \t]*$)", text)
+        for index in range(0, len(parts), 2):
+            part = parts[index]
+            if part.strip():
+                parts[index] = part.replace(part.strip(), edit(part.strip()), 1)
+        return "".join(parts).strip()
+
+    return apply
+
+
+@prose_only
 def no_dashes(text: str | None) -> str:
     """No em/en dashes in text a founder sees. Number ranges keep a hyphen, any other dash becomes a comma."""
     text = re.sub(r"(?<=\d)[ \t]*[–—][ \t]*(?=\d)", "-", text or "")

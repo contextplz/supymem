@@ -146,3 +146,34 @@ def test_actual_engine_deterministic_tab_operations_keep_independent_goal_verifi
                       stop=threading.Event(), verify=verify, caps=Caps(max_steps=10, max_seconds=30))
     assert result.outcome == 'done', result.reason
     assert verify()[0]
+
+
+def test_scroll_reports_observed_distance_and_stops_claiming_progress_at_edge(owned_browser):
+    backend, url, _ = owned_browser
+    mac = BrowserMac(backend)
+    mac.act(Action("navigate", text=url), None)
+    from desktop_runtime.cu_ai_retries import acknowledged_effect
+
+    down = Action("scroll", direction="down", amount=1)
+    still = mac.act(down, mac.observe())
+    assert "did not move" in still and not acknowledged_effect(down, still)
+    backend.page.evaluate("""() => {
+        document.documentElement.style.scrollBehavior = 'smooth';
+        document.body.style.cssText = 'margin:0;height:calc(100vh + 280px);width:calc(100vw + 260px)';
+    }""")
+    # A classic horizontal scrollbar consumes viewport height. Overlay scrollbars do not.
+    bottom = backend.page.evaluate("document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight")
+    assert 280 <= bottom < 400
+    assert "down 200" in mac.act(down, mac.observe())
+    assert f"down {bottom - 200} pixels" in mac.act(down, mac.observe())
+    assert backend.page.evaluate("scrollY") == bottom
+    assert "did not move" in mac.act(down, mac.observe())
+    assert "did not move" in mac.did[-1]
+    assert "up 200" in mac.act(Action("scroll", direction="up", amount=1), mac.observe())
+    assert backend.page.evaluate("scrollY") == bottom - 200
+
+    right = Action("scroll", direction="right", amount=1)
+    moved = mac.act(right, mac.observe())
+    assert "right 200" in moved and acknowledged_effect(right, moved)
+    assert "left 200" in mac.act(Action("scroll", direction="left", amount=1), mac.observe())
+    assert backend.page.evaluate("[scrollX, scrollY]") == [0, bottom - 200]

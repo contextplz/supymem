@@ -100,7 +100,7 @@ test('local hidden deep links never mount hosted screens and redirect with a not
   const source = readFileSync(__dirname + '/LocalModeBoundary.tsx', 'utf8');
   const mode = require('../../lib/localMode.ts');
   for (const ventureId of ['ven_procurement', 'ven_family_recipes']) {
-    for (const pathname of ['/admin/login', '/operator', '/lab/diagrams', '/pagebuilder-lab', '/auth/device/approve', '/billing', '/top-up', '/invitations',
+    for (const pathname of ['/admin/login', '/operator', '/lab/diagrams', '/pagebuilder-lab', '/invite', '/download', '/auth/device/approve', '/billing', '/top-up', '/invitations',
       '/ads', '/setup/permissions', '/voice', `/v/${ventureId}/import`,
       `/v/${ventureId}/credits`, `/v/${ventureId}/settings`]) {
       const routes = [], effects = [], exports = {};

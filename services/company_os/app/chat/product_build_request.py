@@ -51,6 +51,9 @@ def _local_build_scope(text: str) -> str | None:
 
     if not is_local() or not isinstance(text, str) or len(text.encode()) > 16000:
         return None
+    from app.chat.intent import VENTURE_RENAME_RE
+    if VENTURE_RENAME_RE.fullmatch(text):
+        return None
     source = _command_evidence(text)
     lead = _LOCAL_LEAD.match(source)
     kickoff = _KICKOFF_BUILD_RE.fullmatch(text) and not _PAGE_SCOPE.search(text)

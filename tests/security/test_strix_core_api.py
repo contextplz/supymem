@@ -208,62 +208,15 @@ def test_existing_bearer_obeys_block_and_unblock_on_reads_writes_and_listing(cli
     assert client.post(decide, json={"decision": "approved"}, headers=auth).status_code == 200
 
 
-@pytest.mark.parametrize("environment, signed, allowed", [
-    ("local", True, False), (" StAgInG ", False, False),
-    ("production", False, False), ("preview", False, False),
-    ("local", False, True),
-])
-@pytest.mark.parametrize("tier", ["founder", "pro", "team"])
-def test_missing_provider_paid_activation_is_local_only(client, monkeypatch, environment, signed, allowed, tier):
-    from app.billing.entitlements import activate_paid, current_plan
-    from app.payments.errors import ProviderUnavailable
-
-    own = make_workspace(client, "usr_alice")
-    monkeypatch.setenv("PAYMENTS_ACCEPTING", "1")
-    before = current_plan(workspace_id=own, person_id="usr_alice")
-    monkeypatch.setenv("APP_ENV", environment)
-    monkeypatch.setenv("COMPANY_OS_REQUIRE_SIGNED_CALLER", "1" if signed else "0")
-    monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
-    monkeypatch.delenv("RAZORPAY_KEY_ID", raising=False)
-    path = "/billing/checkout"
-    auth = headers(path, "POST") if signed else {"X-Subject": "usr_alice"}
-    response = client.post(path, json={"workspace_id": own, "tier": tier}, headers=auth)
-    assert response.status_code == (200 if allowed else 503), response.text
-    if allowed:
-        assert response.json()["provider"] == "stub"
-        assert current_plan(workspace_id=own, person_id="usr_alice").tier == ("pro" if tier == "founder" else tier)
-    else:
-        assert response.json()["detail"]["error"]["code"] == "provider_unavailable"
-        assert current_plan(workspace_id=own, person_id="usr_alice") == before
-        with pytest.raises(ProviderUnavailable):
-            activate_paid(workspace_id=own, person_id="usr_alice", tier=tier,
-                provider="stub", provider_subscription_id="stub_fictional")
-        assert current_plan(workspace_id=own, person_id="usr_alice") == before
-
-
-@pytest.mark.parametrize("provider", ["stripe", "razorpay"])
-def test_hosted_live_checkout_does_not_activate_until_payment(client, monkeypatch, provider):
+def test_legacy_settings_cannot_enable_platform_subscription_checkout(client, monkeypatch):
     from app.billing.entitlements import current_plan
-    from app.payments.base import CheckoutHandle
 
     own = make_workspace(client, "usr_alice")
-    monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("PAYMENTS_ACCEPTING", "1")
-    monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
-    monkeypatch.delenv("RAZORPAY_KEY_ID", raising=False)
-    if provider == "stripe":
-        monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_fictional")
-        adapter = "app.payments.stripe.StripeProvider"
-    else:
-        monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_fictional")
-        monkeypatch.setenv("RAZORPAY_KEY_SECRET", "fictional_secret")
-        adapter = "app.payments.razorpay.RazorpayProvider"
-    handle = CheckoutHandle(provider_order_id="checkout_fictional",
-        checkout_url="https://example.test/fictional-checkout", expires_at=None)
-    monkeypatch.setattr(f"{adapter}.create_subscription_checkout", lambda self, **kwargs: handle)
     before = current_plan(workspace_id=own, person_id="usr_alice")
     path = "/billing/checkout"
     response = client.post(path, json={"workspace_id": own, "tier": "team"}, headers=headers(path, "POST"))
-    assert response.status_code == 200, response.text
-    assert response.json()["provider"] == provider
+    assert response.status_code == 404
+    for path in ("/billing/callback", "/billing/plans"):
+        assert client.get(path, headers=headers(path)).status_code == 404
     assert current_plan(workspace_id=own, person_id="usr_alice") == before

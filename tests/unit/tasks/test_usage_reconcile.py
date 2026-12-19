@@ -526,3 +526,19 @@ def test_malformed_modern_immutable_receipt_never_releases_task_reservation(usag
     original = saved(d).ledger
     assert d.module.reconcile_usage() == 0 and saved(d).ledger == original
     assert (saved(d).reserved, saved(d).reserved_tokens, saved(d).cost, saved(d).wallet) == (1000, 2000, 0, None)
+
+
+def test_inline_review_waits_for_receipt_only_until_deadline(usage_db):
+    from app.db.task_models import TaskRun, TaskStep
+    d = usage_db
+    with Session(d.engine) as session:
+        step = session.get(TaskStep, "tst_usage")
+        step.skill, step.state = "tasks.founder_review", "admitting"
+        session.commit()
+    assert d.module.reconcile_usage() == 0
+    assert saved(d).task_state == "working" and saved(d).reserved == 1000
+    with Session(d.engine) as session:
+        session.get(TaskRun, "trn_usage").deadline_at = NOW.replace(tzinfo=None)
+        session.commit()
+    assert d.module.reconcile_usage() == 0
+    assert saved(d).task_state == "input_required" and saved(d).reserved == 1000

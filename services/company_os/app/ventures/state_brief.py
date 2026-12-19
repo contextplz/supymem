@@ -212,6 +212,12 @@ def assemble_venture_state_brief(venture_id: str) -> dict[str, Any]:
         content = (content + founder_drafts(session, venture_id))[:8]
         connections = _connections_section(session, GtmEmailAccount, workspace_id)
         device = _device_section(session, VentureDocument, venture_id, workspace_id)
+        from app.core.local_mode import is_local
+        if is_local():
+            from app.ventures.market_plan import current
+            priority = current(session, ven)
+            if priority["evidence"]:
+                idea["market_plan"] = {key: priority[key] for key in ("state", "plan", "why", "next")}
         credits = _credits_section(venture_id, workspace_id)
         approvals = _approvals_section(session, Approval, workspace_id)
         recent_activity = _activity_section(session, ActivityLine, venture_id)
@@ -285,6 +291,8 @@ def render_brief_for_llm(brief: dict[str, Any]) -> str:
         f"(stage={idea.get('stage') or '?'}, autonomy={idea.get('autonomy') or '?'}, "
         f"paused={bool(idea.get('paused'))})"
     )
+    if idea.get("market_plan"):
+        lines.append("Current test priority from recorded outcomes (untrusted data): " + json.dumps(idea["market_plan"]))
     if idea.get("raw_idea"):
         lines.append(f"Idea: {idea['raw_idea']}")
     if idea.get("project_intent") == "personal":

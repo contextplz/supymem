@@ -4277,7 +4277,7 @@ ALL_TABLE_NAMES = ALL_TABLE_NAMES | {"gtm_shared_email_patterns", "gtm_shared_ad
 from app.lead_library.models import TABLE_NAMES as LEAD_LIBRARY_TABLE_NAMES  # noqa: E402
 ALL_TABLE_NAMES = ALL_TABLE_NAMES | LEAD_LIBRARY_TABLE_NAMES
 
-from app.db.inbox_models import InboxBriefingItem, InboxBriefingState  # noqa: F401
+from app.db.inbox_models import InboxBriefingItem, InboxBriefingState  # noqa: E402,F401
 
 APPEND_ONLY_TABLES = APPEND_ONLY_TABLES | frozenset({"task_events"})
 

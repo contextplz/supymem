@@ -763,6 +763,8 @@ def visible(leads: list[dict], wid: str, *, b2b: bool = True, venture_id: str | 
         suppressed.update(str(route.get("email") or "").lower() for route in data.get("contacts") or [] if route.get("email"))
     profiles.discard(None)
     for lead in leads:
+        lead["routes"] = [route for route in lead["routes"]
+                          if route.get("kind") != "phone" or enrich.published_phone(route.get("value"))]
         lead["display_quote"] = enrich.fit_excerpt(lead.get("quote", ""))
         for route in lead.get("routes", []):
             route["display_quote"] = enrich.contact_excerpt(route.get("display_quote") or route.get("quote", ""), route.get("email") or route.get("value") or "")
@@ -1450,6 +1452,14 @@ async def discover(provider, hits: list[dict], signals: list[dict], context: dic
             page = next((page for page in candidate["pages"] if reach_url(page["url"]) == reach_url(item.url)
                 and quality.homepage_quote(item.quote, page["text"])), None)
             quote = quality.homepage_quote(item.quote, page["text"]) if page else None
+            if (not page and is_local() and candidate["kind"] == item.kind == "business"
+                    and reach_url(item.url) == reach_url(candidate["url"])):
+                # A judge may cite the search hit (e.g. /contact) for a quote from the site's homepage.
+                page = next((source for source in candidate["pages"]
+                    if enrich._host(source["url"]) == enrich._host(candidate["url"])
+                    and quality.grounded_quote(item.quote, source["text"])), None)
+                if page:
+                    quote = quality.grounded_quote(item.quote, page["text"])
             named_expert = is_local() and candidate.get("expert_role") and candidate["kind"] == "business" and item.kind == "person"
             company_fallback = item.kind == "business" and bool(company_routes.get(candidate["url"]))
             wrong_kind = item.kind != candidate["kind"] and not named_expert and not company_fallback
@@ -1482,6 +1492,18 @@ async def discover(provider, hits: list[dict], signals: list[dict], context: dic
                     if not individual and not partner:
                         trace(payload, candidate["url"], "dropped", "brand_without_published_partner_path")
                         continue
+            if item.kind == "business" and not company_fallback:
+                # A business can be returned in the company field alone. Keep the
+                # site's spelling and never substitute an unverified search title.
+                name = item.name.strip() or item.company.strip()
+                pattern = r"\s+".join(re.escape(word) for word in name.split())
+                if is_local():
+                    pattern = re.sub("['’]", "['’]", pattern)
+                match = re.search(r"(?<!\w)" + pattern + r"(?!\w)", candidate["text"], re.I) if name else None
+                if not match:
+                    trace(payload, candidate["url"], "dropped", "unpublished_profile_fact", fields=["name"])
+                    continue
+                item.name = match[0]
             if item.name and not journey._verbatim(item.name, candidate["text"]):
                 trace(payload, candidate["url"], "dropped", "unpublished_profile_fact", fields=["name"])
                 continue

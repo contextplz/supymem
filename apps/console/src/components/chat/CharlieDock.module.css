@@ -36,13 +36,6 @@
   outline-offset: 3px;
 }
 
-.mascot,
-.mascotSmall {
-  position: relative;
-}
-
-.mascot,
-.mascotSmall,
 .face,
 .faceSmall {
   display: grid;
@@ -55,8 +48,6 @@
   box-shadow: none;
 }
 
-.mascot img,
-.mascotSmall img,
 .face img,
 .faceSmall img {
   width: 100%;
@@ -66,20 +57,6 @@
   background: transparent;
 }
 
-.mascot canvas,
-.mascotSmall canvas {
-  position: absolute;
-  inset: 0;
-  width: 100% !important;
-  height: 100% !important;
-}
-
-.mascot[data-mascot-ready="true"] img,
-.mascotSmall[data-mascot-ready="true"] img {
-  visibility: hidden;
-}
-
-.mascotSmall,
 .faceSmall {
   width: 34px;
   height: 34px;

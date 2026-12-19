@@ -182,9 +182,7 @@ def configure(venture_id, payload):
                 _tag_email_drafts(venture_id, spec)
             return _prepared_reply(venture_id, spec["id"])
         from app.experiments.engine import blocked_reason
-        reason = blocked_reason(spec, [{"venture_id": row.venture_id,
-            "state": "running" if row.state == "proposed" and json.loads(row.context or "{}").get("claimed") else row.state,
-            "ended_at": row.ended_at, "spec": json.loads(row.context or "{}").get("spec", {})} for row in rows], utcnow())
+        reason = blocked_reason(spec, [ledger.planning_entry(row) for row in rows], utcnow())
         if reason:
             raise ValueError(reason)
         context = {"runner": "system", "spec": spec, "channel_test": True, "prepared_at": utcnow().isoformat(), "effort": {}}

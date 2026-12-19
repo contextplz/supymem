@@ -230,16 +230,35 @@ def strip_invented_rules(body: str) -> str:
     return " ".join(kept).strip() + " Starting a new venture never archives or replaces this one."
 
 
-def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "") -> str:
+_EXAMPLE_DATA = re.compile(
+    r"\b(?:fictional|synthetic|hypothetical|simulated|mock)\s+(?:\w+\s+){0,2}"
+    r"(?:data|cases?|examples?|scenarios?|invoices?|bills?|shipments?|transactions?|records?|rows?|orders?)\b", re.I,
+)
+
+
+def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "", *, request: str = "") -> str:
     """Strip unverified dollar amounts / past-tense publish claims at L1; stated and proposed product prices stay.
 
     Internal field assignments such as ``paused=True`` never reach a founder at any autonomy level."""
     body = strip_invented_rules(_INTERNAL_FIELD_RE.sub("that setting", body))
     if (ctx.governance.get("autonomy") or "L1") == "L1":
+        # A worksheet can contain computed amounts absent from its inputs.
+        # Only the current founder request can declare a fictional dataset.
         given = _stated_dollars(known)
         proposed = {match.start("amount") for match in _PROPOSED_PRICE_RE.finditer(body)}
-        body = _DOLLAR_RE.sub(lambda match: given.get(Decimal(match[0].replace(",", "")[1:]),
-            match[0] if match.start() in proposed else "[amount unavailable]"), body)
+        worksheet = _EXAMPLE_DATA.search(request) and re.search(r"(?im)^(?:```csv\b|\|.+\|)", body)
+        if worksheet and _DOLLAR_RE.search(body):
+            # Computed results need not repeat a cell (e.g. break-even per bill).
+            # Scope the whole illustration, never the founder's actual account.
+            body = "**Illustrative figures from example data. Verify calculations before use.**\n\n" + body
+
+        def check_line(line: str) -> str:
+            if worksheet and not re.search(r"\b(?:your|actual|verified)\s+(?:account|platform|model|usage|revenue|spend|balance|earnings)\b", line, re.I):
+                return line
+            return _DOLLAR_RE.sub(lambda match: given.get(Decimal(match[0].replace(",", "")[1:]),
+                match[0] if not worksheet and match.start() in proposed else "[amount unavailable]"), line)
+
+        body = "\n".join(map(check_line, body.split("\n"))) if worksheet else check_line(body)
         if not ctx.website.get("published"):
             identifiers = [match.span() for match in re.finditer(r"https?://[^\s<>]+|[^\s<>@]+@[^\s<>@]+\.[A-Za-z]{2,}", body)]
             def publication_claim(match):
@@ -753,7 +772,7 @@ async def _prepare_intent(
         if named is None:
             return {"kind": "text", "body_md": f"You are chatting with {current_name}. To rename it, say \"rename this venture to <name>\". Your venture name was not changed.",
                     "actions": [], "citations": []}
-        return await execute_action(venture_id, intent, payload={"name": named.group("name").strip().strip("\"'")},
+        return await execute_action(venture_id, intent, payload={"name": named.group("name").strip().strip("\"'“”‘’")},
                                     actor_subject=actor_subject)
     if intent in {"journey.skip_step", "journey.jump_to", "journey.restore_step", "venture.set_website"}:
         from app.ventures.journey_overrides import parse, plan_after_skip, prepare
@@ -1915,6 +1934,58 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         )
         return {**reply, "id": saved.get("id")}
 
+    if is_local():
+        from app.ventures import market_plan
+        if plan := market_plan.answer(venture_id, text):
+            append_message(venture_id, role="user", body_md=text, kind="market_plan_request")
+            return append_message(venture_id, role="assistant", body_md=plan,
+                actions=[{"label": "Idea history", "href": f"/v/{venture_id}/idea/current"}])
+
+    if is_local() and not question_id:
+        from app.chat import site_trial
+        from app.intake.smart import website_test_metric
+
+        # A typed request can reopen the saved test while a question is visible.
+        # A question chip never starts a test or a build.
+        trial = site_trial.requested(venture_id, text)
+        if trial and (not reply_to_question or website_test_metric(trial)):
+            from app.chat.conversations import resolve
+            from app.core.local_mode import is_sample_workspace
+
+            chat = resolve(venture_id)
+            append_message(venture_id, role="user", body_md=text,
+                           kind="questionnaire_request" if (INPUT.get() or {}).get("questionnaire_waiting") else "text")
+            if not chat.workspace_id or is_sample_workspace(chat.workspace_id):
+                return append_message(venture_id, role="assistant", body_md="Use your own venture for live website tests.")
+            reply = (local_capability_reply("run_for_me_experiments") or local_capability_reply("research")
+                     or await site_trial.requested_run(venture_id, text, trial))
+            return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply.get("kind", "text"),
+                                  actions=reply.get("actions"), citations=reply.get("citations"))
+
+    if is_local() and not question_id and not reply_to_question:
+        from app.chat.form_draft import maybe_draft
+        if (draft := await maybe_draft(venture_id, text)) is not None:
+            return draft
+
+    if is_local() and not question_id and not reply_to_question and text.strip().casefold().startswith("pilot result:"):
+        from app.chat.conversations import resolve
+        from app.chat.store import list_messages
+        from app.tasks import routines
+
+        note = text.split(":", 1)[1].strip()
+        if resolve(venture_id).visibility != "private":
+            return append_message(venture_id, role="assistant", body_md="Open New chat to record a private pilot result.")
+        if not note or len(note) > 3900:
+            return append_message(venture_id, role="assistant", body_md="After Pilot result: describe what happened in 1 to 3,900 characters.")
+        if not routines.enabled():
+            return append_message(venture_id, role="assistant", body_md="Enable routines in Settings to review pilot results.")
+        previous = next((m for m in reversed(list_messages(venture_id)) if m.get("kind") == "pilot_result"), None)
+        record = "Pilot result: " + note
+        if not previous or previous["body_md"] != record:
+            append_message(venture_id, role="user", body_md=record, kind="pilot_result")
+        reply = await execute_action(venture_id, "routines.create", payload={"goal": "Run a founder review now."}, actor_subject=actor_subject)
+        return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"], actions=reply["actions"])
+
     if not question_id and not reply_to_question and text.strip().casefold().startswith("record page counts:"):
         import json
         append_message(venture_id, role="user", body_md=text)
@@ -2052,8 +2123,30 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"],
                               actions=reply["actions"], citations=reply.get("citations"))
 
-    from app.chat.idea_proposal import clear_approval
+    from app.chat.idea_proposal import KEEP_ORIGINAL, clear_approval, current_edit_action, restore_edit
     from app.chat.store import list_messages
+
+    if is_local() and (keep := KEEP_ORIGINAL.fullmatch(text.strip())):
+        from app.intake.evidence import INPUT_KIND
+
+        INPUT.get()["questionnaire_escaped"] = False
+        action = await asyncio.to_thread(current_edit_action, venture_id, waiting, question_id)
+        append_message(venture_id, role="user", body_md=text)
+        if not action:
+            preview = await asyncio.to_thread(restore_edit, venture_id, waiting, question_id)
+            if preview:
+                return append_message(venture_id, role="assistant", kind=preview["kind"],
+                                      body_md=preview["body_md"], actions=preview["actions"])
+            return append_message(venture_id, role="assistant", kind="needs_you",
+                actions=[{"label": "Review saved idea", "action": "idea.review"}],
+                body_md="I couldn’t match that to a current edit in this chat. Review the saved idea before continuing. Nothing was started.")
+        if not keep.group("review") or INPUT_KIND.get() == "voice":
+            return append_message(venture_id, role="assistant", kind="idea_clarification_ready", actions=[action],
+                body_md="The proposal is unchanged. Choose the button when you’re ready to start the review.")
+        reply = await execute_action(venture_id, action["action"], payload=action["payload"], actor_subject=actor_subject)
+        return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"],
+                              actions=reply["actions"], citations=reply.get("citations"))
+
     # A card on screen or a question being replied to owns a bare "confirm"; naming the idea or summary always means the idea.
     latest = next((m for m in reversed(list_messages(venture_id, limit=5)) if m.get("role") == "assistant"), None)
     card_showing = any(isinstance(action, dict) and action.get("confirmation") for action in (latest or {}).get("actions") or [])
@@ -2258,6 +2351,10 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
     if routine:
         if saved_user is None:
             append_message(venture_id, role="user", body_md=text)
+        from app.chat.conversations import resolve as resolve_conversation
+        if is_local() and resolve_conversation(venture_id).visibility != "private":
+            return append_message(venture_id, role="assistant",
+                body_md="Routines belong to a private chat. Select New chat in the sidebar, then repeat your request there. Nothing changed.")
         reply = await execute_action(venture_id, routine[0], payload=routine[1], actor_subject=actor_subject)
         return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"], actions=reply["actions"], citations=reply.get("citations"))
 
@@ -2543,7 +2640,7 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
                             if isinstance(action, dict) and action.get("kind") == "recovery_link"]
     # gtm_review is rendered from saved journey state (real send counts), not model text.
     body = (reply["body_md"] if exact_material or task_reply or saved_outreach or (len(acts) == 1 and acts[0][0] in {"saved_work", "gtm_review"})
-            else scrub_hallucinations(reply["body_md"], ctx, _known_amounts(venture_id, text, reply)))
+            else scrub_hallucinations(reply["body_md"], ctx, _known_amounts(venture_id, text, reply), request=text))
     body = stamp_speaker(body, speaker, preserve_exact=exact_material)
     try:
         saved = append_message(

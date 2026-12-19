@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-from calendar import monthrange
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 
-from sqlalchemy import func, select
-
-from app.admin.authn import require_signed_caller
-from app.billing.plans import FEATURES, TIERS, TRIAL_DAYS
-from app.config import is_local_env
-from app.core.local_mode import is_local
-from app.db.models import PlanSubscription, WorkspaceMember
-from app.payments.errors import ProviderUnavailable
-from app.state import db
 from core.clock import utcnow
 from core.ids import new_id
+from sqlalchemy import func, select
+
+from app.billing.plans import FEATURES, TIERS, TRIAL_DAYS
+from app.core.local_mode import is_local
+from app.db.models import PlanSubscription, WorkspaceMember
+from app.state import db
 
 __all__ = [
     "FEATURES",
@@ -187,99 +183,3 @@ def require_entitlement(
     if not plan.allows(feature):
         raise EntitlementDenied(feature, plan.tier)
     return plan
-
-
-def activate_paid(
-    *,
-    workspace_id: str | None,
-    person_id: str | None,
-    tier: str,
-    provider: str,
-    provider_subscription_id: str | None,
-    provider_customer_id: str | None = None,
-    period_end=None,
-) -> PlanView:
-    if tier not in TIERS:
-        raise ValueError(f"unknown tier {tier}")
-    if provider == "stub" and (require_signed_caller() or not is_local_env()):
-        raise ProviderUnavailable("Payment provider is not configured.")
-    if tier == "founder":
-        tier = "pro"  # ck_plan_subscriptions_tier predates the rename; TIERS["pro"] is TIERS["founder"]
-    spec = TIERS[tier]
-    now = utcnow()
-    if provider == "razorpay" and period_end is None:
-        year, month = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
-        period_end = now.replace(
-            year=year, month=month, day=min(now.day, monthrange(year, month)[1])
-        )
-    factory = db()
-    with factory() as session:
-        row = None
-        if workspace_id:
-            row = session.scalars(
-                select(PlanSubscription).where(
-                    PlanSubscription.workspace_id == workspace_id
-                )
-            ).first()
-        if row is None:
-            row = PlanSubscription(
-                id=new_id("pln"),
-                person_id=person_id,
-                workspace_id=workspace_id,
-                created_at=now,
-                updated_at=now,
-                tier=tier,
-                status="active",
-                seats=spec["seats"],
-            )
-            session.add(row)
-        elif (
-            row.status == "canceled"
-            and provider_subscription_id
-            and row.provider == provider
-            and row.provider_subscription_id == provider_subscription_id
-        ):
-            # Canceled provider subscriptions are terminal; a late or replayed
-            # "active" event for the same id must not re-upgrade the workspace.
-            session.expunge(row)
-            return _view(row)
-        row.tier = tier
-        row.status = "active"
-        row.seats = spec["seats"]
-        row.person_id = person_id or row.person_id
-        row.provider = provider
-        row.provider_subscription_id = provider_subscription_id
-        row.provider_customer_id = provider_customer_id
-        row.current_period_end = period_end
-        row.updated_at = now
-        session.commit()
-        session.refresh(row)
-        session.expunge(row)
-        return _view(row)
-
-
-def update_subscription_status(
-    *,
-    workspace_id: str | None,
-    provider: str,
-    provider_subscription_id: str | None,
-    status: str,
-) -> bool:
-    if status not in {"past_due", "canceled", "expired"}:
-        raise ValueError(f"unsupported subscription status {status}")
-    if not provider_subscription_id:
-        return False
-    with db()() as session:
-        stmt = select(PlanSubscription).where(
-            PlanSubscription.provider == provider,
-            PlanSubscription.provider_subscription_id == provider_subscription_id,
-        )
-        if workspace_id:
-            stmt = stmt.where(PlanSubscription.workspace_id == workspace_id)
-        row = session.scalars(stmt).first()
-        if row is None:
-            return False
-        row.status = status
-        row.updated_at = utcnow()
-        session.commit()
-        return True

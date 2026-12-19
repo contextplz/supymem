@@ -11,6 +11,8 @@ from llm_gateway.usage import extract_confirmed_token_usage
 from openai import AsyncOpenAI, _base_client
 from pydantic import SecretStr
 
+pytestmark = pytest.mark.usefixtures("standalone_gateway")
+
 httpx = getattr(_base_client, 'httpx', None) or _base_client.httpx2
 
 

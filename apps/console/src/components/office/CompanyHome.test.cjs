@@ -18,6 +18,7 @@ function harness(title) {
         useState(initial) {const index = cursor++; if (!(index in values)) values[index] = initial; return [values[index], value => {values[index] = typeof value === 'function' ? value(values[index]) : value;}];},
         useRef(initial) {const index = cursor++; return values[index] ||= {current: initial};}, useId: () => 'document-title',
         useEffect(callback, deps) {const index = cursor++; if (!values[index] || deps.some((value, offset) => !Object.is(value, values[index][offset]))) {values[index] = deps; effects.push(callback);}}};
+      if (id === '@/components/connections/connectionCopy') return {connectionState: card => card.state, connectionActionLabel: () => 'Manage'};
       if (id === '@/lib/client') return {api: async () => ({ok: true, data: {id: title, title, text: title}})};
       if (id === '@/lib/companyHome') return {companyDepartments: () => [], archiveDepartment: () => 'Reports', departmentFor: () => 'Reports'};
       if (id === './OfficeProvider') return {useOfficeOptional: () => null};
@@ -28,7 +29,7 @@ function harness(title) {
       return {};
     },
   });
-  return {data, focused, render() {cursor = 0; const tree = exports.CompanyHome({tab: 'archives'}); for (const node of nodes(tree)) if (node.props.ref && typeof node.props.ref === 'object') node.props.ref.current = {focus() {focused.push('document');}}; effects.splice(0).forEach(callback => callback()); return tree;}};
+  return {data, focused, render(tab = "archives") {cursor = 0; const tree = exports.CompanyHome({tab}); for (const node of nodes(tree)) if (node.props.ref && typeof node.props.ref === 'object') node.props.ref.current = {focus() {focused.push('document');}}; effects.splice(0).forEach(callback => callback()); return tree;}};
 }
 
 test('your document reader takes and restores focus on Close and Escape across domains', async () => {
@@ -75,5 +76,20 @@ test('your repeated document and settings buttons include their current data in 
     const read = nodes(harness(title).render()).find(node => node.props.children === 'Read saved document');
     assert.equal(read.props['aria-label'], `Read saved document: ${title}`);
     assert.match(section, /aria-label=\{`Save your settings: \$\{section\.title\}`\}/);
+  }
+});
+
+test('Toolkit shows each name once, with account state or a link for this venture', () => {
+  const view = harness('Test & Co');
+  view.data.cards = [{id: 'github', name: 'GitHub', state: 'Connected'}];
+  const tiles = nodes(view.render('toolkit')).filter(node => node.type === 'article');
+  assert.equal(tiles.length, 7);
+  const labels = tiles.map(tile => nodes(tile).find(node => node.type === 'strong').props.children);
+  assert.deepEqual(labels, ['GitHub', 'Linear', 'LinkedIn', 'Reddit', 'X', 'Gmail', 'Discord']);
+  assert.equal(tiles[0].props.children.props['aria-label'], 'GitHub: Manage');
+  assert.equal(nodes(tiles[0]).find(node => node.type === 'span').props.children, 'Connected');
+  for (const tile of tiles.slice(1)) {
+    assert.equal(tile.props.children.props.href, '/connections?venture=Test%20%26%20Co');
+    assert.equal(nodes(tile).find(node => node.type === 'span').props.children, 'Status unavailable');
   }
 });

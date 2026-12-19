@@ -1043,3 +1043,87 @@ def test_a_full_sentence_name_answer_reaches_the_venture(client):
     assert confirmed.status_code == 200, confirmed.text
     with db()() as session:
         assert session.get(Venture, confirmed.json()["venture_id"]).name == "Policy Harbor"
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("suggested", [False, True])
+def test_pivot_keeps_only_independent_offers_and_requires_an_unconditional_request(client, confirmed, suggested, monkeypatch):
+    import json
+    from datetime import timedelta
+
+    from app.db.models import Venture, VentureDocument
+    from app.idea.agent import SUGGESTED_CHOICE_NOTE
+    from app.ventures.founder_facts import read
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+    from app.state import db
+    from core.clock import utcnow
+
+    venture = client.post("/ventures", json={"raw_idea": "Check invoices for agencies", "start": False}).json()
+    vid, wid, now = venture["id"], venture["workspace_id"], utcnow()
+    with db()() as session:
+        # A newer creation date does not make a stale draft the current brief.
+        for index, offer in enumerate(["Check invoices"] if confirmed else ["Check invoices", "Audit freight"]):
+            created = now - timedelta(days=3 - index)
+            sid, rid = f"session{index}", f"revision{index}"
+            session.add(IdeaSession(id=sid, workspace_id=wid, venture_id=vid, case="know",
+                state="confirmed" if confirmed else "reviewing", current_revision_id=rid,
+                confirmed_revision_id=rid if confirmed else None, confirmed_at=now if confirmed else None,
+                created_at=created, updated_at=now - timedelta(days=index)))
+            session.flush()
+            fields = {"offer": offer, "customer": "design agencies", "problem": "Overcharges",
+                      "pricing_hypothesis": "$99/month", "first_user_path": "referrals"}
+            if suggested:
+                fields["summary"] = f"{offer} for design agencies"
+                if not confirmed:
+                    fields["offer"] += "."  # Discovery removes trailing punctuation from the label only.
+                fields["assumptions"] = [f"{SUGGESTED_CHOICE_NOTE}: {fields['summary']}"]
+                fields["_onboarding_completed"] = ["offer", "customer"]
+                if not index:
+                    intake = {"extracted": {"idea": fields["summary"], "audience": fields["customer"]},
+                              "prefill_answers": {key: fields[key] for key in ("offer", "customer", "problem")}}
+                    session.merge(VentureDocument(id=f"intake_decision:{vid}", venture_id=vid,
+                        kind="intake_decision", title="Intake", body_md=json.dumps(intake), created_at=now, updated_at=now))
+            session.add(IdeaRevision(id=rid, session_id=sid, workspace_id=wid, venture_id=vid, rev=1,
+                source="agent", summary=offer, structured=json.dumps(fields),
+                created_at=created))
+        session.commit()
+
+    def page():
+        return client.get(f"/ventures/{vid}/idea-page").json()
+
+    before = page()
+    assert next(item for item in before["history"] if item["current"])["id"] == "revision0"
+    if confirmed:
+        for directive in ("Pivot to a paid audit. Do not change my saved idea.",
+                          "Pivot to a paid audit only if ten customers agree.",
+                          "Pivot to a paid audit. Wait for my approval.",
+                          "Pivot to a paid audit because agencies declined, but don't save it."):
+            reply = _say(client, vid, directive)
+            assert "unchanged" in reply["body_md"] and not reply["actions"]
+            after = page()
+            assert after["history"] == before["history"] and after["market_plan"] == before["market_plan"]
+
+    monkeypatch.setattr("app.chat.execute.local_capability_reply", lambda name: None)
+    receipt = _say(client, vid, "Pivot to small law firms because agencies declined.")
+    assert "small law firms" in receipt["body_md"] and "Audit freight" not in receipt["body_md"]
+    after = page()
+    current = next(item for item in after["history"] if item["current"])
+    assert "small law firms" in current["summary"]
+    assert "agencies declined" in current["reason"]
+    if suggested:
+        assert "Check invoices" in next(item for item in after["history"] if item["id"] == "revision0")["summary"]
+        assert receipt["kind"] == "idea_correction_saved"
+        assert any(a.get("action") in {"chat.new_conversation", "routines.create"} for a in receipt["actions"])
+        assert after["market_plan"]["next"] in receipt["body_md"]
+        assert "small law firms" in after["market_plan"]["next"]
+        with db()() as session:
+            facts = read(session, session.get(Venture, vid))
+            assert facts["audience"]["value"] == "small law firms"
+            assert not facts["problem"]["value"]
+        for text in (receipt["body_md"], current["summary"], after["market_plan"]["next"],
+                     _say(client, vid, "Show our current market plan")["body_md"]):
+            assert "Check invoices" not in text and "Overcharges" not in text
+        return
+    assert "Check invoices" in current["summary"]
+    assert "Check invoices" in after["market_plan"]["next"]
+    assert "Check invoices" in _say(client, vid, "Show our current market plan")["body_md"]

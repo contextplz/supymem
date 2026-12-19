@@ -8,6 +8,10 @@ Open **Settings > Keys and connections > Your data folder and backup** to see th
 
 Model and connection keys are encrypted in your saved local settings. Your desktop shell uses your OS keychain for encryption material or a private key-file fallback. Full backup archives exclude `local-key.bin` and `owner-session.secret`; preserve your matching key-file recovery material separately. OS keychain entries are not made portable by copying data. Keep a way to reconnect accounts on a new machine, and keep databases with their matching settings and recovery material.
 
+If a data-only ZIP from the Mac beta is rejected because it contains Keychain references, export a fresh ZIP from the original workspace using this version.
+
+On macOS, Keychain entries are tied to the data folder’s location. Even on the same Mac, moving that folder can leave saved connections unreadable. Keep the original folder in place until you verify each connection. If needed, reopen the original folder or reconnect your accounts in **Keys and connections**.
+
 Your local desktop uses these default folders:
 
 - macOS: `~/Library/Application Support/Supymem Local`.
@@ -32,7 +36,9 @@ Your app does not upload backups. If you choose a folder synchronized by another
 
 ## Export your data
 
-Pause background work and stop editing files. Open **Settings > Keys and connections > Your data and recovery** and choose **Export my data**. Keep the downloaded ZIP private and check that you can open it before relying on it.
+Pause background work and stop editing files. Open **Settings > Keys and connections > Your data and recovery** and choose **Export my data**. On desktop, open **Supymem Exports** in your home folder. In a browser, check your downloads. Keep the ZIP private and check that you can open it before relying on it.
+
+Desktop exports are limited to 64 MiB. For a larger workspace, choose **Create backup**. This writes a full backup to your [backup folder](#choose-a-backup-folder) and includes encrypted settings.
 
 A data export contains database snapshots, files, and non-secret saved settings, but excludes saved service keys and encryption material and removes known secret columns from copied databases. Imported settings use the same connection-field validation as Keys and connections. Original databases are not edited. Arbitrary documents or uploads can still contain sensitive information or secrets you placed in them, so review an export before sharing it. A data-only export does not replace a full backup for credential recovery.
 

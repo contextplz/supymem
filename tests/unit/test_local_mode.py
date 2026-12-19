@@ -505,7 +505,11 @@ def test_local_payment_paths_offer_spending_settings_without_payment_routes(loca
     from importlib import import_module, util
 
     import boto3
+    from app.db.models import PlanSubscription
+    from app.state import db
+    from sqlalchemy import select
 
+    monkeypatch.setenv("PAYMENTS_ACCEPTING", "1")
     for name in list(os.environ):
         if name.startswith("AWS_"):
             monkeypatch.delenv(name)
@@ -527,9 +531,15 @@ def test_local_payment_paths_offer_spending_settings_without_payment_routes(loca
             assert rejected.status_code == 404
             assert "Keys and connections > Your monthly spend cap" in rejected.json()["detail"]
         assert client.get(venture + "/connect/stripe").status_code == 404
-        assert client.get("/entitlement").json()["mode"] == "local"
+        callback = client.get("/billing/callback?status=ok")
+        assert callback.status_code == 404 and "monthly spend cap" in callback.json()["detail"]
+        assert client.get("/billing/plans").json() == {"mode": "local", "items": [], "accepting": False}
+        access = client.get("/entitlement").json()
+        assert access["mode"] == "local" and access["payments_accepting"] is False
+        with db()() as session:
+            assert session.scalar(select(PlanSubscription.id)) is None
         schema = local_owner_app.openapi()["paths"]
-        assert not any(path.startswith("/billing/checkout") or path.endswith(("/credits/topup", "/billing/stripe/connect")) for path in schema)
+        assert not any(path.startswith("/billing/") or path.endswith(("/credits/topup", "/billing/stripe/connect")) for path in schema)
     aws.assert_not_called()
     payments.assert_not_called()
 
@@ -1223,14 +1233,24 @@ def test_local_errors_never_record_or_alert(local_app, monkeypatch):
 
 
 def test_local_admin_denies_before_authentication(local_app, monkeypatch):
-    from app.admin import deps, internal
+    from importlib.util import find_spec
+    from app.admin import deps
 
     verify = MagicMock(side_effect=AssertionError("authentication must not run"))
     monkeypatch.setattr(deps, "verify_caller", verify)
-    monkeypatch.setattr(internal, "verify_caller", verify)
+    checks = [deps.require_admin("audit.view")]
+    if find_spec("app.admin.internal"):
+        from app.admin import internal
+
+        monkeypatch.setattr(internal, "verify_caller", verify)
+        checks.append(internal._require_system)
+    else:
+        from app.main import create_app
+
+        assert not any(path.startswith("/internal/admin") for path in create_app().openapi()["paths"])
     request = Request({"type": "http", "method": "GET", "path": "/admin",
                        "headers": [], "client": (local_app, 1)})
-    for check in (deps.require_admin("audit.view"), internal._require_system):
+    for check in checks:
         with pytest.raises(HTTPException) as denied:
             check(request)
         assert denied.value.status_code == 404
@@ -1334,8 +1354,12 @@ def test_local_restore_preserves_your_settings_wrapping_key(local_app, tmp_path,
     from app.core import local_secrets
     from app.core.local_secrets import get_secret, update_settings
 
-    monkeypatch.setattr(local_secrets, "_shell_material", lambda: {
-        "key": None, "legacy": {}, "storage": "keyfile", "needs_reentry": True})
+    # Start the key-file fixture in its own workspace after native app setup.
+    tmp_path = tmp_path / "restore"
+    tmp_path.mkdir()
+    monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("COMPANY_OS_DB_URL", f"sqlite:///{tmp_path}/local.db")
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
     database = tmp_path / "local.db"
     with sqlite3.connect(database) as connection:
         connection.execute("CREATE TABLE notes(body TEXT)")

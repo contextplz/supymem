@@ -42,7 +42,7 @@ def run() -> None:
     runtime = Path(sys.executable).parent
     site = runtime / "Lib/site-packages" if sys.platform == "win32" else runtime.parent / f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
     try:
-        result = subprocess.run([sys.executable, "-I", "-c",
+        result = subprocess.run([sys.executable, "-I", "-B", "-c",
                                  "import sys; from pathlib import Path; root=Path(sys.argv[1]); "
                                  "sys.path[:0]=[str(root/'packages'),str(root/'services/company_os'),sys.argv[2]]; "
                                  "from desktop_runtime.maintenance import _worker; _worker()", str(REPO_ROOT), str(site)],

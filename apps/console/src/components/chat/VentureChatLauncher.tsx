@@ -2,7 +2,7 @@
 
 import { useContext, useEffect, useState } from "react";
 import { FounderUIContext } from "@/lib/founderUI";
-import { CharlieMascot } from "./CharlieDock";
+import { CharlieFace } from "./CharlieDock";
 import { ChatDock } from "./ChatDock";
 import { useVentureChat } from "./useVentureChat";
 import { useChatHistory } from "./useChatHistory";
@@ -41,14 +41,15 @@ export function VentureChatLauncher({ ventureId, subject, size, onSizeChange, on
     return () => window.removeEventListener("supymem:conversation", onTitle);
   }, []);
   useChatHistory(ventureId, chat);
+  const privatePrompt = pendingAsk && pendingAsk.action === PREFILL_ACTION && (pendingAsk.payload as {privatePrompt?: unknown} | null)?.privatePrompt;
   useEffect(() => {
     if (!pendingAsk) { handledAsk.current = null; return; }
-    if (handledAsk.current === pendingAsk) return;
+    if (handledAsk.current === pendingAsk || privatePrompt) return;
     if (!chat.historyReady && pendingAsk.action !== PREFILL_ACTION) return;
     handledAsk.current = pendingAsk;
     onAskSent?.();
     void chat.confirmChatAction(pendingAsk.action, pendingAsk.payload);
-  }, [pendingAsk, chat.historyReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pendingAsk, privatePrompt, chat.historyReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ChatTitle = primary ? "h1" : "div";
   return (
@@ -57,7 +58,7 @@ export function VentureChatLauncher({ ventureId, subject, size, onSizeChange, on
       <div className={styles.header}>
         {home ? <>
           <div className={styles.who}>
-            <CharlieMascot small active={false} />
+            <CharlieFace small />
             <ChatTitle className={styles.titleHeading} aria-label={primary ? title : undefined}>
               <button type="button" className={styles.titleBtn} aria-label={`Open settings for ${title}`} onClick={() => window.dispatchEvent(new CustomEvent("supymem:open-settings"))}>
                 <strong>{title}</strong>
@@ -95,6 +96,14 @@ export function VentureChatLauncher({ ventureId, subject, size, onSizeChange, on
             ventureId={ventureId}
             subject={subject}
             conversationId={chat.conversationDraftId}
+            initialSuggestion={chat.initialSuggestion}
+            takePrivatePrompt={typeof privatePrompt === "string" && privatePrompt && !chat.conversationBusy ? needsNewChat => {
+              if (!pendingAsk || handledAsk.current === pendingAsk || !chat.contextCurrent()) return;
+              handledAsk.current = pendingAsk;
+              onAskSent?.();
+              if (!needsNewChat) return privatePrompt;
+              void chat.newConversation(privatePrompt);
+            } : undefined}
             voiceConversationId={chat.conversationId}
             messages={chat.messages}
             onLoadEarlier={chat.loadEarlier}

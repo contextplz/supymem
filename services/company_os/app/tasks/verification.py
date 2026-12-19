@@ -112,7 +112,7 @@ def _receipt_refs(session, task, step):
         receipt = verify_draft(session, task_id=task.id, run_id=step.run_id, step_id=step.id, workspace_id=task.workspace_id, venture_id=task.venture_id)
         if not receipt["verified"] or set(refs) != {item.get("ref") for item in receipt["evidence"]} or not passes(json.loads(step.done_test_json), receipt["evidence"]):
             raise ValueError("task_verification_receipt_invalid")
-    elif step.skill == "tasks.waitlist_summary":
+    elif step.skill in {"tasks.waitlist_summary", "tasks.founder_review"}:
         from app.tasks.reports import verify_report
         receipt = verify_report(session, task_id=task.id, run_id=step.run_id, workspace_id=task.workspace_id, venture_id=task.venture_id)
         if not receipt["verified"] or set(refs) != {item.get("ref") for item in receipt["evidence"]} or not passes(json.loads(step.done_test_json), receipt["evidence"]):

@@ -1537,3 +1537,50 @@ def test_authenticated_actions_pass_the_resolved_local_actor(env, monkeypatch, o
     with pytest.raises(HTTPException):
         asyncio.run(execute_action(venture_id, "gtm.status", payload={"show_saved": True}, actor_subject="usr_action_outsider"))
     assert actors == [subject_person_id(None)]
+
+
+def test_example_worksheet_keeps_derived_amounts_only_for_current_synthetic_request():
+    load_company_os_app()
+    from types import SimpleNamespace
+    from app.chat.router import scrub_hallucinations
+
+    ctx = SimpleNamespace(governance={"autonomy": "L1"}, website={})
+    request = "Reconcile these three synthetic cases. Billed $576, allowed $560."
+    body = "Overcharge $16. No proof for $80.\n\n```csv\ncode,USD\nL1,$80\nL2,$16.00\nL3,$0\n```"
+    result = scrub_hallucinations(body, ctx, request, request=request)
+    assert result.endswith(body) and "Illustrative" in result
+    for current in ("What did we earn?", "We sell synthetic fabrics.", "Reconcile actual invoices"):
+        assert "$16" not in scrub_hallucinations(body, ctx, request, request=current)
+    assert "$16" not in scrub_hallucinations("Your platform usage costs $16.", ctx, request, request=request)
+    assert "I published" not in scrub_hallucinations("I published this. " + body, ctx, request, request=request)
+    mixed = "| Amount |\n| $16 |\n\nYour platform usage costs $975."
+    result = scrub_hallucinations(mixed, ctx, request, request=request)
+    assert "$16" in result and "$975" not in result
+
+
+def test_financial_worksheet_survives_reply_and_history_formatting():
+    load_company_os_app()
+    from app.chat.store import _clean
+    from app.chat.idea_bridge import written_request
+    from app.org.characters import stamp_speaker
+
+    csv = "```csv\nshipment,proof,billed,remedy\nL2,yes,576,16 credit\nTOTAL,,576,\n```"
+    text = "576.00 − 560.00 = 16.00.\n\n" + csv + "\n\nThis uses 3 credits."
+    saved = _clean(stamp_speaker(text, None), assistant=True)
+    assert csv in saved
+    assert "576.00 - 560.00 = 16.00" in saved
+    assert "3 credits" not in saved
+    assert written_request("Please correct the freight worksheet. Recalculate using the same rules.")
+    assert not written_request("Please correct my audience.")
+
+
+def test_example_worksheet_explains_decimal_csv_in_dollars():
+    load_company_os_app()
+    from types import SimpleNamespace
+    from app.chat.router import scrub_hallucinations
+
+    ctx = SimpleNamespace(governance={"autonomy": "L1"}, website={})
+    request = "Recompute these synthetic shipments. Base $400 plus 20% fuel. $450 fee for 50 bills."
+    body = "```csv\nshipment,overcharge_usd\nL2,16.00\n```\n$576 - $560 = $16. Fuel $96. Break-even $9 per bill."
+    result = scrub_hallucinations(body, ctx, request, request=request)
+    assert result.endswith(body) and "Illustrative" in result

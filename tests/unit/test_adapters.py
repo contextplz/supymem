@@ -48,3 +48,5 @@ async def test_parse_recorded_streams(tmp_path):
         assert res.write_flag_used
         assert any(e.kind == AgentEventKind.FILE_CHANGED for e in res.events)
         assert Adapter.write_flag in res.argv
+        if Adapter is ClaudeAdapter:
+            assert "--verbose" in res.argv and "stream-json" in res.argv

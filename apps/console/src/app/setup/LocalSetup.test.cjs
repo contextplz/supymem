@@ -16,7 +16,7 @@ function load(filename, overrides = {}) {
   } }).outputText, {
     exports: exported, AbortSignal, AbortController, Error, URL, Response, setTimeout, clearTimeout, process: { env: {} }, ...overrides,
     require: id => id === "./localProviders" && setupProviders ? { ...setupProviders, ...overrides.modules?.[id] } : overrides.modules?.[id] ?? (id === "@/components/chat/CharlieDock" ? {
-      CharlieMascot: () => React.createElement("img", { src: "/charlie/poster.png", alt: "Charlie" }),
+      CharlieFace: () => React.createElement("img", { src: "/charlie/charlie-mark.png", alt: "Charlie" }),
     } : id === "@/components/primitives/ErrorNotice" ? {
       ErrorNotice: ({ error, id }) => error ? React.createElement("p", { role: "alert", id }, error) : null,
     } : id === "@/components/desktop/CharlieIntro" ? { CharlieIntroWelcome: () => null
@@ -392,7 +392,7 @@ test("setup is unavailable when hosted and uses the same local mode normalizatio
       "next/navigation": { notFound: () => { throw new Error("not found"); } },
       "./LocalSetup": { LocalProviderGate: () => null },
     } });
-    if (mode?.trim().toLowerCase() === "local") assert.ok(page.default());
+    if (mode?.trim().toLowerCase() === "local") assert.match(renderToStaticMarkup(page.default()), /Open your workspace/);
     else assert.throws(() => page.default(), /not found/);
   }
 });
@@ -521,7 +521,7 @@ function setupHarness(domain, overrides = {}) {
     "@/lib/client": {api: async path => ({ok: true, data: path.endsWith('/settings/catalog') ? {sections: []}
       : path.endsWith('/llm-catalog') ? {default_models: Object.fromEntries(providers.localProviders.map(option => [option.id, [`${domain} model`]]))}
       : {configured: false, values: {}, secrets_set: {}}})},
-    "@/components/chat/CharlieDock": { CharlieMascot: () => React.createElement("img", { src: "/charlie/poster.png", alt: "Charlie" }) },
+    "@/components/chat/CharlieDock": { CharlieFace: () => React.createElement("img", { src: "/charlie/charlie-mark.png", alt: "Charlie" }) },
   } });
   const render = () => { cursor = 0; return components.LocalSetup({ onConfigured: overrides.onConfigured ?? (() => {}), sampleMode: overrides.sampleMode ?? false }); };
   const form = () => render().props.children.find(node => node?.type === "form");
@@ -691,8 +691,8 @@ test("your picker uses supported providers, catalog defaults and optional laptop
       assert.equal(setup.field("model").props.value, domain);
     }
     const html = renderToStaticMarkup(setup.render());
-    assert.match(html, /charlie\/poster.png/);
-    assert.match(readFileSync(join(__dirname, "LocalSetup.tsx"), "utf8"), /CharlieMascot/);
+    assert.match(html, /charlie\/charlie-mark.png/);
+    assert.match(readFileSync(join(__dirname, "LocalSetup.tsx"), "utf8"), /CharlieFace/);
     assert.doesNotMatch(html, /\.env|LLM_|\u2014/);
   }
 });

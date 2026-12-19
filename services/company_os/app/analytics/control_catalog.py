@@ -72,6 +72,7 @@ CONTROL_FEATURE = {
     "guide_reset": "settings",
     "guide_copy": "settings",
     "guide_details": "settings",
+    "guide_example": "settings",
     "guide_open": "settings",
     "guide_upcoming": "settings",
     "guide_faq": "settings",

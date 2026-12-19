@@ -154,6 +154,10 @@ export function createJourneyClient(transport: (path: string, init?: RequestInit
           : "This action timed out and could not be confirmed. Refresh saved work before retrying; it may already have completed.");
       }
       const recovery = isLocalConsole() && typeof detail.message === "string" ? detail.message.trim() : "";
+      // A blocked send can carry setup guidance or an opaque provider error.
+      if (code === "gtm_send_blocked" && !/^(?:Open (?:Settings|Find customers)|Choose Show drafts)\b/.test(recovery)) {
+        throw new Error(journeySendReason(code));
+      }
       throw new Error(recovery || journeyErrorCopy(code) || (result.status && result.status < 500
         ? apiFailure(result, "your Find customers request")
         : "This action could not be confirmed. Refresh saved work, then retry."));

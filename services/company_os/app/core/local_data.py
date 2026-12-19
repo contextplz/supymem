@@ -96,6 +96,11 @@ def _merge_import_settings(root: Path, path: Path) -> bytes | None:
 
 
 def _private(path: PurePosixPath, root: Path) -> bool:
+    # A data-only import keeps the destination's own keychain references.
+    name = path.name.casefold()
+    if len(path.parts) == 1 and (name == "local-key.keychain"
+            or name.startswith("local-key.keychain-recovery") and name.endswith(".bin")):
+        return True
     return ((root / path).resolve() == Path(os.environ.get("SUPYMEM_LOCAL_PROXY_SECRET_FILE") or root / "owner-session.secret").resolve()
             or _plaintext_settings(path, root) or any(part in {
         "vault", "local-key.bin", "owner-session.secret", "local-settings.json", "local-settings.lock",

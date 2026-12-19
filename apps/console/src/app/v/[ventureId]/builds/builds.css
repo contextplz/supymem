@@ -1,0 +1,22 @@
+.local-builds {
+  width: min(100%, 800px);
+  margin-inline: auto;
+  padding: clamp(14px, 3vw, 32px);
+  overflow-wrap: anywhere;
+}
+.local-builds :is(header, section > div, li) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.local-builds :is(header, li) { justify-content: space-between; }
+.local-builds section { margin-block: 28px; }
+.local-builds h2 { font-size: 1.08rem; margin-block: 0 12px; }
+.local-builds ul { padding: 0; margin: 0; list-style: none; }
+.local-builds li { padding-block: 12px; border-bottom: 1px solid #8884; }
+.local-builds p { margin-block: 10px; font-size: .9rem; line-height: 1.5; }
+.local-builds textarea { display: block; width: 100%; resize: vertical; padding: 12px; margin-bottom: 12px; }
+.local-builds button { padding: 8px 12px; border-radius: 8px; }
+.local-builds button:not(.primary) { border: 1px solid #8886; background: transparent; color: inherit; }
+.local-builds button:not(.primary):enabled:hover { background: #8881; }

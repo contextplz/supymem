@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
 from contextlib import contextmanager
 from contextvars import ContextVar
 import logging
@@ -10,9 +11,12 @@ import re
 
 from core.ids import new_id
 
+if TYPE_CHECKING:
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
 HEADER = "x-request-id"
 HEADER_BYTES = b"x-request-id"
-_request_id = ContextVar("observability_request_id", default=None)
+_request_id: ContextVar[str | None] = ContextVar("observability_request_id", default=None)
 
 
 def current_request_id() -> str | None:
@@ -20,7 +24,7 @@ def current_request_id() -> str | None:
 
 
 @contextmanager
-def request_context(value):
+def request_context(value: object) -> Iterator[None]:
     safe = value if isinstance(value, str) and re.fullmatch(r"req_[0-9abcdefghjkmnpqrstvwxyz]{12}", value) else None
     token = _request_id.set(safe)
     try:
@@ -29,7 +33,7 @@ def request_context(value):
         _request_id.reset(token)
 
 
-def resolve_request_id(incoming: str | None, *, generated_only=False) -> str:
+def resolve_request_id(incoming: str | None, *, generated_only: bool = False) -> str:
     raw = (incoming or "").strip()
     if re.fullmatch(r"req_[0-9abcdefghjkmnpqrstvwxyz]{12}", raw) or (
         not generated_only and 8 <= len(raw) <= 128 and all(char.isalnum() or char in "-_" for char in raw)
@@ -39,11 +43,11 @@ def resolve_request_id(incoming: str | None, *, generated_only=False) -> str:
 
 
 class RequestIdMiddleware:
-    def __init__(self, app: Any, *, generated_only=False) -> None:
+    def __init__(self, app: ASGIApp, *, generated_only: bool = False) -> None:
         self.app = app
         self.generated_only = generated_only
 
-    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
@@ -57,7 +61,7 @@ class RequestIdMiddleware:
         if isinstance(scope["state"], dict):
             scope["state"]["request_id"] = rid
 
-        async def send_with_id(message: dict[str, Any]) -> None:
+        async def send_with_id(message: Message) -> None:
             if message.get("type") == "http.response.start":
                 headers = list(message.get("headers") or [])
                 headers = [(key, value) for key, value in headers if key.lower() != HEADER_BYTES]
@@ -73,6 +77,6 @@ class RequestIdMiddleware:
                                                                                      "trace_id": current_request_id()})
 
 
-def from_request(request: Any) -> str | None:
+def from_request(request: object) -> str | None:
     state = getattr(request, "state", None)
     return getattr(state, "request_id", None)

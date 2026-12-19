@@ -188,12 +188,14 @@ RENAME_RE = re.compile(
     r"(?:call yourself|you(?:'re| are) (?:now )?called|your name (?:is|will be|should be)(?: now)?|"
     r"(?:i(?:'ll| will|'m going to) )?call you|rename (?:yourself|you)(?: to)?|change your name to|"
     r"be called|go by)\s+(?P<name>[^.!?,;:\n]{1,40}?)(?:\s+(?:again|instead|please|now|too))*\s*[.!]*\s*$", re.I)
+_VENTURE_NOUN = r"(?:venture|company|startup|business|project)"
 VENTURE_RENAME_RE = re.compile(
     r"^\s*(?:(?:please|ok(?:ay)?|hey|so|can you|could you|would you)[,\s]+)*"
-    r"(?:rename\s+(?P<target>(?:this|the|my|our)\s+(?:venture|company|startup|business|project))\s+to|"
-    r"call\s+(?:this|the|my|our)\s+(?:venture|company|startup|business|project)|"
-    r"change\s+(?:(?:this|the|my|our)\s+)?venture\s+name\s+to)"
-    r"\b\s*(?P<name>.*?)\s*(?:!|(?<!\.)\.)?\s*$", re.I)
+    rf"(?:rename\s+(?:this|the|my|our)\s+{_VENTURE_NOUN}\s+to|"
+    rf"call\s+(?:this|the|my|our)\s+{_VENTURE_NOUN}|"
+    rf"(?:change|set)\s+(?:(?:just|only)\s+)?(?:(?:this|the|my|our)\s+)?{_VENTURE_NOUN}(?:['’]s)?\s+name\s+to)"
+    r"\b\s*(?P<name>.*?)(?:(?:[.!;,]\s+(?:and\s+)?|\s+and\s+)(?:keep|leave|do not|no|don['’]t)\b.*)?"
+    r"\s*(?:[!?]|(?<!\.)\.)?\s*$", re.I)
 _GTM_DIAGNOSE_RE = re.compile(
     r"^\s*(?:(?:please|can you|could you|would you|go ahead and|let'?s)\s+)*(?:"
     r"diagnose\b.{0,40}\b(?:gtm|go[\s-]?to[\s-]?market|growth|acquisition|funnel)\b|"
@@ -376,6 +378,11 @@ def find_customers_request(text: str) -> bool:
                 or icp_question(raw) or requested_customer_search(raw))
 
 
+def customer_search_retry(text: str) -> bool:
+    return bool(re.fullmatch(_LEAD + r"(?:(?:retry|restart|rerun)\s+(?:(?:the|my|our)\s+)?(?:customer|lead) search|"
+                    r"(?:run|start)\s+(?:(?:the|my|our)\s+)?(?:customer|lead) search again)(?:\s+now)?", text.strip().rstrip(".!?"), re.I))
+
+
 def requested_customer_search(text: str) -> bool:
     from app.chat.guard import _affirmative_clauses, _outreach_requests
     from app.chat.idea_bridge import request_text
@@ -387,8 +394,7 @@ def requested_customer_search(text: str) -> bool:
     raw = request_text(text or "").rstrip(".!?")
     if search_forbidden(raw) or _outreach_requests(raw) or discovery_copy_request(raw):
         return False
-    if re.fullmatch(_LEAD + r"(?:(?:retry|restart|rerun)\s+(?:(?:the|my|our)\s+)?(?:customer|lead) search|"
-                    r"(?:run|start)\s+(?:(?:the|my|our)\s+)?(?:customer|lead) search again)(?:\s+now)?", raw, re.I):
+    if customer_search_retry(raw):
         return True
     evidence = _command_evidence(raw)
     command = re.sub(_LEAD, "", evidence, flags=re.I)
@@ -401,7 +407,7 @@ def requested_customer_search(text: str) -> bool:
     # shortcut: infer searches from the leading affirmative clause; use grounded spans for mixed prose.
     return bool((_GET_CUSTOMERS_RE.fullmatch(evidence) and re.match(r"(?:get|find|reach)\b", command, re.I) and (audience or not target))
                 or _LINKEDIN_PEOPLE_RE.fullmatch(evidence) or re.fullmatch(r"i (?:want|need)\s+leads?", evidence, re.I)
-                or (_public_people_search(evidence) and audience)
+                or (audience and (SEARCH_REQUEST_RE.match(command) or _public_people_search(evidence)))
                 or (not target and _VENTURE_REFERENCE.search(command) and SEARCH_REQUEST_RE.match(command)
                     and re.search(r"\b(?:customers|users|leads|contacts|prospects|people)\b", command, re.I))
                 or any(SEARCH_REQUEST_RE.match(clause) and audience_phrase(request_audience(clause), inferred=True)
@@ -1175,6 +1181,8 @@ def classify_intent(text: str) -> str:
     raw = (text or "").strip()
     if not raw:
         return "status"
+    if VENTURE_RENAME_RE.fullmatch(raw):
+        return "venture.rename"
     from app.chat.product_build_request import is_product_build_request, local_build_intent
     if build_intent := local_build_intent(raw):
         return build_intent
@@ -1192,8 +1200,6 @@ def classify_intent(text: str) -> str:
     if is_local() and re.match(_LEAD + r"(?:list|compare)\s+(?:my\s+|our\s+|the\s+)?"
             r"(?:(?:main|direct|top|relevant)\s+)*competitors?\b", _command_evidence(raw), re.I):
         return "research.competitors"
-    if VENTURE_RENAME_RE.fullmatch(raw):
-        return "venture.rename"
     from app.chat.research_revision import parse as research_correction
     if research_correction(raw):
         return "research.update_and_rerun"

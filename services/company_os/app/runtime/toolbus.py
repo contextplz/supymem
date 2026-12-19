@@ -13,28 +13,6 @@ class ToolBus:
     def __init__(self, warden: WardenClient | None = None) -> None:
         self.warden = warden or WardenClient()
         self._handlers: dict[str, ToolHandler] = {}
-        self._register_builtins()
-
-    def _register_builtins(self) -> None:
-        async def _echo(args: dict[str, Any]) -> dict[str, Any]:
-            return {"ok": True, "echo": args}
-
-        for name in (
-            "list_agents",
-            "set_priority",
-            "emit_signal",
-            "summarize_runs",
-            "propose_code",
-            "propose_config",
-            "check_policy",
-            "run_oracle",
-            "run_rl_smoke",
-            "ingest_feedback",
-            "list_feedback",
-            "approve_proposal",
-            "block_proposal",
-        ):
-            self._handlers[name] = _echo
 
     def register(self, name: str, handler: ToolHandler) -> None:
         self._handlers[name] = handler

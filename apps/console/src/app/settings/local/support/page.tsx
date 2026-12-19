@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { isInstalledExport, MAX_NATIVE_EXPORT_BYTES, saveBlob } from "@/lib/saveBlob";
+import { useEffect, useRef, useState } from "react";
 import { useLocalMode } from "@/components/layout/LocalModeBoundary";
 
 export default function LocalSupportPage() {
@@ -8,26 +9,35 @@ export default function LocalSupportPage() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
 
+  const running = useRef(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = local;
+    return () => { active.current = false; };
+  }, [local]);
+
   async function download() {
+    if (!active.current || running.current) return;
+    running.current = true;
     setBusy(true);
-    setStatus("");
+    setStatus("Preparing your support bundle…");
     try {
       const response = await fetch("/api/local/support-bundle", { cache: "no-store" });
       if (!response.ok) throw new Error();
-      const url = URL.createObjectURL(await response.blob());
-      try {
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "supymem-support.json";
-        link.click();
-      } finally {
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const bundle = await response.blob();
+      if (!active.current) return;
+      const installed = isInstalledExport();
+      if (installed && bundle.size > MAX_NATIVE_EXPORT_BYTES) {
+        setStatus("This bundle exceeds the 64 MiB desktop export limit.");
+        return;
       }
-      setStatus("Your bundle is ready. Review it before sharing it.");
+      if (!await saveBlob(bundle, "supymem-support.json", () => active.current)) throw new Error();
+      if (active.current) setStatus((installed ? "Saved in Supymem Exports in your home folder." : "Your download has started.") + " Review the bundle before sharing it.");
     } catch {
-      setStatus("Check your app data folder and downloads folder permissions, then choose Download support bundle again.");
+      if (active.current) setStatus("Could not save your support bundle. Check folder permissions and available disk space, then try again.");
     } finally {
-      setBusy(false);
+      running.current = false;
+      if (active.current) setBusy(false);
     }
   }
 

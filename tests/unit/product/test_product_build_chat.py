@@ -213,10 +213,25 @@ def test_local_non_authorizing_build_never_routes_to_execution(monkeypatch, matc
     assert all(intent != "build.tool.start" for intent, _text in split_speech_acts(text))
 
 
+@pytest.fixture
+def missing_build_model(monkeypatch):
+    from app.credits import metered
+    from app.credits.errors import CreditsUnavailable
+
+    model_calls = []
+
+    async def missing_model(*args, **kwargs):
+        model_calls.append(kwargs["purpose"])
+        raise CreditsUnavailable()
+
+    monkeypatch.setattr(metered, "llm", missing_model)
+    return model_calls
+
+
 @pytest.mark.parametrize("audience", ["Dispatch managers", "Home cooks"])
-@pytest.mark.parametrize("ready", [True, False])
+@pytest.mark.parametrize("state", ["ready", "needs_setup", "off"])
 @pytest.mark.parametrize("instruction", ["Build the app for {audience}", "Can you build a website monitoring app for {audience}?"])
-def test_local_build_dispatches_once_without_requested_work_card(journey_db, monkeypatch, audience, ready, instruction):
+def test_local_build_dispatches_once_without_requested_work_card(journey_db, monkeypatch, audience, state, instruction, missing_build_model):
     import asyncio
     from types import SimpleNamespace
     from app.chat import execute as chat_execute, router
@@ -227,7 +242,7 @@ def test_local_build_dispatches_once_without_requested_work_card(journey_db, mon
     checked = []
     def snapshot(name):
         checked.append(name)
-        return {"state": "ready" if ready else "needs_setup", "next_step": next_step}
+        return {"state": state, "next_step": next_step}
 
     monkeypatch.setattr(local_capabilities, "capability", snapshot)
     monkeypatch.setattr("app.chat.guard.guard_reply", lambda *_args, **_kwargs: None)
@@ -245,18 +260,23 @@ def test_local_build_dispatches_once_without_requested_work_card(journey_db, mon
     reply = asyncio.run(router._dispatch_intent(journey_db["vid"], context, "start_product_build",
         text, None, actor_subject=journey_db["actor"]))
     assert checked == ["build_with_my_tool"]
-    assert len(calls) == int(ready)
-    if ready:
+    assert len(calls) == int(state == "ready")
+    assert missing_build_model == (["build.model"] if state == "needs_setup" else [])
+    if state == "ready":
         assert calls == [(journey_db["vid"], {"text": text}, journey_db["actor"])]
         assert reply["action_started"] is True
-    else:
+    elif state == "off":
         assert reply["body_md"] == next_step and reply["action_started"] is False
+        assert reply["actions"][0]["href"] == "/settings/local/capabilities"
+    else:
+        assert "Keys and connections" in reply["body_md"] and reply["action_started"] is False
+        assert [action["href"] for action in reply["actions"]] == ["/settings/local", "/settings/local#coding-tools"]
     assert reply["kind"] != "confirmation" and "credit" not in str(reply).lower()
 
 
 @pytest.mark.parametrize("audience", ["Dispatch managers", "Home cooks"])
 @pytest.mark.asyncio
-async def test_stalled_coding_probe_does_not_block_another_chat_request(journey_db, monkeypatch, audience):
+async def test_stalled_coding_probe_does_not_block_another_chat_request(journey_db, monkeypatch, audience, missing_build_model):
     import asyncio
     from threading import Event
     from types import SimpleNamespace
@@ -290,7 +310,8 @@ async def test_stalled_coding_probe_does_not_block_another_chat_request(journey_
         release.set()
         reply = await first
     assert len(attempts) == 1
-    assert reply["action_started"] is False and "/settings/local#coding-tools" == reply["actions"][0]["href"]
+    assert missing_build_model == ["build.model"]
+    assert reply["action_started"] is False and "/settings/local#coding-tools" == reply["actions"][-1]["href"]
 
 
 @pytest.mark.parametrize("audience", ["Dispatch managers", "Home cooks"])

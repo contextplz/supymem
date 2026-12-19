@@ -726,7 +726,7 @@ def test_experiment_runs_and_posts_grounded_insight_with_sources(market, credit_
         assert sum(item["kind"] == "experiment_result" for item in list_messages(venture_id)) == 2
 
 
-def test_identical_experiment_messages_are_deduped_only_in_the_same_conversation(market, monkeypatch):
+def test_experiment_replies_are_deduped_only_within_the_same_turn_and_conversation(market, monkeypatch):
     from app.chat import experiments
     from app.chat.conversations import bind_conversation
     from app.chat.store import append_message, list_messages
@@ -739,15 +739,19 @@ def test_identical_experiment_messages_are_deduped_only_in_the_same_conversation
     first = append_message(venture_id, role="assistant", **reply, idempotency_key="first")
     append_message(venture_id, role="user", body_md="Show the same experiments again")
     second = append_message(venture_id, role="assistant", **reply, idempotency_key="second")
-    assert first["id"] == second["id"]
-    assert sum(item["kind"] == "experiments" for item in list_messages(venture_id)) == 1
+    assert first["id"] != second["id"]
+    assert append_message(venture_id, role="assistant", **reply, idempotency_key="second")["id"] == second["id"]
     view["icp"]["offer"] = "A newly saved offer"
     refreshed = experiments.list_reply(venture_id)
     assert refreshed["body_md"] == reply["body_md"] and refreshed["actions"] != reply["actions"]
     updated = append_message(venture_id, role="assistant", **refreshed)
-    assert updated["id"] == first["id"] and updated["actions"] == refreshed["actions"]
+    assert updated["id"] == second["id"]
+    saved = [item for item in list_messages(venture_id) if item["kind"] == "experiments"]
+    assert [item["id"] for item in saved] == [first["id"], second["id"]]
+    assert saved[0]["actions"] == first["actions"]
+    assert saved[1]["actions"] == refreshed["actions"]
     append_message(venture_id, role="assistant", body_md="You have a new insight.")
-    assert append_message(venture_id, role="assistant", **reply)["id"] != first["id"]
+    assert append_message(venture_id, role="assistant", **reply)["id"] != second["id"]
     now = utcnow()
     monkeypatch.setattr("app.chat.conversations.actor_id", lambda: "person_market")
     with db()() as session:

@@ -261,6 +261,8 @@ def _claim(payload: dict) -> str | None:
                 "founder_fact_updated_at": saved_fact_times(session, venture, facts),
                 "revision_created_at": rev.created_at.isoformat() if rev else "",
             }
+            if is_local() and payload.get("first_question_fallback") and understanding.get("_selected_test"):
+                snapshot["selected_test"] = understanding["_selected_test"]
             from app.clarify.dilemmas import venture_context
             audience, job = venture_context(snapshot)
             snapshot["question_context"] = {"audience": audience, "job": job}
@@ -428,6 +430,14 @@ def _perform(run_id: str, payload: dict):
     run = _receipt(run_id)
     snapshot = json.loads(run.snapshot)
     from app.core.local_mode import is_test_mode, is_offline, is_local
+    # A saved discovery choice already includes the proposed test. Reuse it
+    # without asking another model to reconstruct the selection from chat.
+    if snapshot.get("selected_test"):
+        result = Clarification(case="know", action="proposal",
+            message="Proposed first test\n\n" + snapshot["selected_test"],
+            understanding=Understanding.model_validate(snapshot["understanding"]))
+        _save(run_id, state="responded", response=result.model_dump_json())
+        return
     offline = is_test_mode() or (is_offline() if is_local() else os.environ.get("LLM_OFFLINE", "0").lower() in {"1", "true", "yes"})
     model_missing = False
     if not offline:
@@ -632,6 +642,10 @@ def _apply(run_id: str, payload: dict):
             previous = session.get(IdeaRevision, row.current_revision_id)
             structured = parsed.understanding.model_dump()
             prior_structured = _loads(previous.structured)
+            if prior_structured.get("_selected_test"):
+                structured["_selected_test"] = prior_structured["_selected_test"]
+                if prior_structured.get("_test_requested") is True:
+                    structured["_test_requested"] = True
             if prior_structured.get("_website_answers"):
                 structured["_website_answers"] = dict(prior_structured["_website_answers"])
                 founder = next((turn["text"] for turn in reversed(_loads(run.snapshot).get("conversation", []))
@@ -664,7 +678,8 @@ def _apply(run_id: str, payload: dict):
             stated = {field: value for field, value in known.items()
                 if field in (*REQUIRED, "requirements", "constraints")
                 and all(any(part in source for source in sources) for part in (value if isinstance(value, list) else [value]))}
-            if stated:
+            # A request to choose a service is not the founder's own offer or buyer.
+            if stated and not snapshot.get("selected_test"):
                 structured.setdefault("_answered_fields", {}).update(stated)
                 structured["_onboarding_completed"] = list(dict.fromkeys([
                     *structured.get("_onboarding_completed", []), *(field for field in ("offer", "customer") if field in stated)]))
@@ -689,6 +704,13 @@ def _apply(run_id: str, payload: dict):
             # Set before the branch: the repeat guard below can turn a question into a proposal.
             personal = (_project_intent(session, row.workspace_id, row.venture_id) == "personal"
                         and structured["project_intent"] == "personal")
+            test = ""
+            if (is_local() and not personal and parsed.case == "know" and not row.questions_asked
+                    and not payload.get("force_propose") and payload.get("first_question_fallback")):
+                from app.idea.agent import first_private_test
+                test = snapshot.get("selected_test") or first_private_test(parsed.message, known)
+                if parsed.message.strip().lower().startswith("proposed private test"):
+                    parsed.message = test or CONFIRM
             if parsed.action == "proposal":
                 if row.state in {"reviewing", "proposing", "validating"}:
                     advance(session, row, "clarifying")
@@ -739,7 +761,7 @@ def _apply(run_id: str, payload: dict):
             from app.ventures.startup_review import enabled
             from app.ventures.journey_overrides import chose_customers, read as journey_choices
             from app.gstack import office_hours
-            new_questions = (parsed.action == "proposal" and not personal and enabled(session, row.venture_id)
+            new_questions = (parsed.action == "proposal" and not test and not personal and enabled(session, row.venture_id)
                              and (not is_local() or payload.get("first_question_fallback")
                                   or _chat_entry_deferred(session, row.workspace_id, row.venture_id)
                                   or chat_entry_goal(session, row.workspace_id, row.venture_id))
@@ -762,17 +784,39 @@ def _apply(run_id: str, payload: dict):
                 if saved_turn.kind == "question":
                     body, actions = _question_reply(saved_turn.text, question, saved_turn.id,
                                                    facts=current.get("founder_facts", {}), context=current)
+                    if test:
+                        body = test + "\n\n" + body
                     if row.questions_asked == 1 and not is_local():
                         body = "**Help me understand your idea better**\n\n" + body
                     if parsed.message.strip() and not is_local():
                         head, _, rest = body.partition("\n\n") if row.questions_asked == 1 else ("", "", body)
                         body = (head + "\n\n" if head else "") + parsed.message.strip() + "\n\n" + rest
                 else:
-                    body = (saved_turn.text + _understanding_summary(_loads(rev.structured))
-                            + "\n\nYour idea is ready. Review it, then validate it when you're happy.")
+                    if snapshot.get("selected_test"):
+                        body = f"**Untested offer**\n\n{structured['summary']}\n\n{saved_turn.text}"
+                    else:
+                        body = (saved_turn.text + _understanding_summary(_loads(rev.structured))
+                                + "\n\nYour idea is ready. Review it, then validate it when you're happy.")
                     from app.chat.idea_proposal import proposal_actions
+                    from app.intake.smart import website_test_metric
 
                     actions = proposal_actions(row.id, rev.id)
+                    website_test = not personal and website_test_metric(snapshot.get("selected_test", ""))
+                    if website_test:
+                        from app.chat.execute import local_capability_reply
+
+                        body += "\n\nWillingness to pay is still unknown."
+                        if local_capability_reply("research"):
+                            body += " Public research needs setup first."
+                        elif blocked := local_capability_reply("run_for_me_experiments"):
+                            body += " " + blocked["body_md"]
+                        elif structured.get("_test_requested"):
+                            body += " Choose **Looks right** to start the six-site check."
+                        else:
+                            command = "Run the first test"
+                            actions[0]["style"] = "secondary"
+                            actions.insert(0, {"label": command, "action": "chat.reply", "text": command,
+                                               "payload": {"text": command}, "style": "primary"})
                     if personal:  # personal projects skip GStack: the Idea page holds the final confirm
                         actions[0] = {"label": "Looks right", "href": f"/v/{row.venture_id}/idea", "style": "primary"}
                     from app.knowledge.pmf import idea_references
@@ -793,7 +837,7 @@ def _apply(run_id: str, payload: dict):
                     ChatMessage.workspace_id == row.workspace_id, ChatMessage.venture_id == row.venture_id,
                     ChatMessage.conversation_id == message.conversation_id, ChatMessage.role == "assistant",
                     ChatMessage.created_at >= row.created_at,
-                    ChatMessage.kind == "entry_pending").order_by(ChatMessage.created_at.desc()).limit(1)) if is_local() and row.questions_asked == 1 else None
+                    ChatMessage.kind == "entry_pending").order_by(ChatMessage.created_at.desc()).limit(1)) if is_local() and (test or row.questions_asked == 1) else None
                 if pending:
                     pending.kind, pending.body_md = message.kind, message.body_md
                     pending.actions_json, pending.citations_json = message.actions_json, message.citations_json

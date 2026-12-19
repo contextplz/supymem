@@ -224,7 +224,14 @@ def test_office_hours_reuses_known_topics_and_keeps_source_choices(known_case, m
         session.flush()
         picks = [{"gstack_id": "Q3", "gstack_name": "Customer", "text": "Who buys it?", "why": "Choose your audience", "options": ["A role", "Other"]}]
         assert oh.unanswered_picks(session, row, picks) == []
-        assert oh.answers_for(session, row.id)[0]["answer"] == data["audience"]
+        from app.core.local_mode import is_local
+        if is_local():
+            # The local prompt asks when help is urgent. A saved customer is not an answer.
+            assert oh.saved_snapshot(session, data["vid"], None)["founder_facts"]["audience"]["value"] == data["audience"]
+            assert oh.answers_for(session, row.id) == []
+            assert not oh.asked_before(session, row.id)
+        else:
+            assert oh.answers_for(session, row.id)[0]["answer"] == data["audience"]
         row2 = IdeaSession(id="idea_confirm", workspace_id=data["wid"], venture_id=data["vid"],
             case="startup", state="clarifying", created_at=now, updated_at=now)
         session.add(row2)
@@ -253,6 +260,19 @@ def test_office_hours_reuses_known_topics_and_keeps_source_choices(known_case, m
     service.post_message(row_id, data["audience"], actor_subject=data["actor"], expected_question_id=turn_id, defer_job=True)
     from app.ventures import known
     assert known.known(data["vid"], "audience")["status"] == "known"
+
+def test_saved_audience_cannot_be_replayed_as_founder_testimony_about_urgency():
+    from app.gstack import office_hours as oh
+
+    question = SimpleNamespace(role="agent", kind="question", text="When is help most urgent for café owners?",
+        options=json.dumps({"phase": oh.PHASE, "gstack_id": "Q3", "gstack_name": "Audience"}))
+    answer = SimpleNamespace(role="founder", text="Café owners", options=json.dumps({"reused": True}))
+    session = MagicMock()
+    session.scalars.return_value = [question, answer]
+    assert oh.answers_for(session, "older_session") == []
+    answer.text, answer.options = "During the weekend rush", None
+    assert oh.answers_for(session, "older_session")[0]["answer"] == answer.text
+
 
 ROOT = Path(__file__).resolve().parents[3]
 VENDORED = ROOT / "third_party" / "gstack"
@@ -438,8 +458,8 @@ def test_answered_questions_use_saved_sample_review_without_provider(client, see
     assert [answer["answer"] for answer in saved["gstack_answers"] if not answer.get("reused")] == answers
     reused = [answer for answer in saved["gstack_answers"] if answer.get("reused")]
     if mode == "local":
-        assert [answer["answer"] for answer in reused] == [idea["customer"]]
-        assert all(answer["source"].startswith("Your ") for answer in reused)
+        assert not reused
+        assert saved["current_revision"]["structured"]["customer"] == idea["customer"]
     assert all(not answer["skipped"] for answer in saved["gstack_answers"])
     with db()() as session:
         job = session.get(Job, job_id)
@@ -550,14 +570,28 @@ def test_live_product_customer_goal_does_not_autostart_pressure_testing(client, 
         assert not session.query(Job).filter(Job.venture_id == vid, Job.kind == "idea.validate").count()
 
 
-def test_new_flow_proposal_starts_gstack_without_another_founder_approval(client, monkeypatch, seen):
+def _start_new_flow_questions(client, vid, base):
+    from app.core.local_mode import is_local
+
+    job_id = run_queued("idea.clarify_turn")
+    if not is_local():
+        return job_id
+    saved = request(client, "GET", base).json()
+    assert saved["state"] == "reviewing" and saved["turns"][-1]["kind"] == "proposal"
+    assert not _gstack_jobs(vid)
+    looks_right(client, vid, base)
+    assert len(_gstack_jobs(vid)) == 1
+    return run_queued("idea.validate")
+
+
+def test_new_flow_proposal_respects_local_approval_before_gstack(client, monkeypatch, seen):
     from app.config import settings
     monkeypatch.setattr(settings, "new_user_flow", "on")
     vid, _, sid = venture(client)
     base = f"/ventures/{vid}/idea/sessions/{sid}"
     request(client, "PATCH", base + "/revision", json={"patch": IDEA})
     request(client, "POST", base + "/propose")
-    run_queued("idea.clarify_turn")
+    _start_new_flow_questions(client, vid, base)
     saved = request(client, "GET", base).json()
     assert saved["state"] == "validating"
     question = saved["turns"][-1]
@@ -572,7 +606,7 @@ def test_new_flow_proposal_starts_gstack_without_another_founder_approval(client
     {"summary": "Plan safe walking routes for weekend hikers", "problem": "planning safe walking routes",
      "customer": "weekend hikers", "offer": "A route planner for weekend hikers"},
 ])
-def test_new_flow_invalid_picker_resumes_before_clarification_job_succeeds(client, monkeypatch, idea):
+def test_new_flow_invalid_picker_resumes_before_question_job_succeeds(client, monkeypatch, idea):
     from app.config import settings
     from app.core.jobs import RetryableError
     from app.db.models import Job
@@ -604,13 +638,14 @@ def test_new_flow_invalid_picker_resumes_before_clarification_job_succeeds(clien
     base = f"/ventures/{vid}/idea/sessions/{sid}"
     assert request(client, "PATCH", base + "/revision", json={"patch": idea}).status_code == 200
     assert request(client, "POST", base + "/propose").status_code == 200
-    job_id = run_queued("idea.clarify_turn")
+    job_id = _start_new_flow_questions(client, vid, base)
     with db()() as session:
         job = session.get(Job, job_id)
+        kind = job.kind
         assert job.status == "retry_wait"
         job.run_after = job.scheduled_for = None
         session.commit()
-    run_queued("idea.clarify_turn")
+    run_queued(kind)
     saved = request(client, "GET", base).json()
     question = saved["turns"][-1]
     assert saved["state"] == "validating" and question["kind"] == "question"
@@ -618,7 +653,7 @@ def test_new_flow_invalid_picker_resumes_before_clarification_job_succeeds(clien
     assert len(question["options"]["options"]) == 3
     assert all(idea["customer"] not in option and idea["problem"] not in option for option in question["options"]["options"])
     assert question["options"]["requires_detail"] == question["options"]["options"][1:]
-    assert not _gstack_jobs(vid)
+    assert [job.id for job in _gstack_jobs(vid)] == ([job_id] if kind == "idea.validate" else [])
     call_count = len(calls)
     assert any("short GStack office-hours session" in messages[0]["content"] for messages in calls)
     with db()() as session:
@@ -626,7 +661,7 @@ def test_new_flow_invalid_picker_resumes_before_clarification_job_succeeds(clien
         assert job.status == "succeeded"
         job.status = "scheduled"
         session.commit()
-    run_queued("idea.clarify_turn")
+    run_queued(kind)
     assert len(calls) == call_count
     assert [turn["id"] for turn in request(client, "GET", base).json()["turns"]] == [turn["id"] for turn in saved["turns"]]
 
@@ -668,7 +703,7 @@ def tinyplate_proposal(client, monkeypatch, *, evidence=None, provenance="founde
                 session.flush()
             session.commit()
     assert request(client, "POST", base + "/propose").status_code == 200
-    run_queued("idea.clarify_turn")
+    _start_new_flow_questions(client, vid, base)
     return vid, base
 
 
@@ -783,6 +818,8 @@ def test_u66_q1_workaround_skips_q2_and_preserves_founder_provenance(client, see
     assert response.status_code == 200
     saved = request(client, "GET", base).json()
     assert saved["turns"][-1]["options"]["gstack_id"] == "Q4"
+    assert "7shifts" not in saved["turns"][-1]["text"]
+    assert "7shifts" in saved["turns"][-1]["options"]["note"]
     answer = next(answer for answer in saved["gstack_answers"] if answer["id"] == "Q2")
     assert answer["answer"] == "One pays $40/month for 7shifts but still swaps by text."
     assert answer["provenance"] == "founder_stated" and not answer["assumed"]
@@ -815,7 +852,7 @@ def test_new_flow_chat_answers_current_gstack_id_without_assuming_the_rest(clien
     base = f"/ventures/{vid}/idea/sessions/{sid}"
     request(client, "PATCH", base + "/revision", json={"patch": IDEA})
     request(client, "POST", base + "/propose")
-    run_queued("idea.clarify_turn")
+    _start_new_flow_questions(client, vid, base)
     answers = ["Three bakeries have tried a spreadsheet version and asked for a shared order board",
                "Bakeries use paper and spreadsheets for their custom cake orders",
                "Bakery owners need a shared order board for their growing custom cake orders"]
@@ -891,7 +928,7 @@ def test_final_chat_answer_delivers_review_once_above_notice_cap(client, monkeyp
     base = f"/ventures/{vid}/idea/sessions/{sid}"
     assert request(client, "PATCH", base + "/revision", json={"patch": idea}).status_code == 200
     assert request(client, "POST", base + "/propose").status_code == 200
-    run_queued("idea.clarify_turn")
+    _start_new_flow_questions(client, vid, base)
     for index in range(2):
         question = request(client, "GET", base).json()["turns"][-1]
         assert question["options"]["index"] == index + 1 and question["options"]["total"] == 2
@@ -987,6 +1024,7 @@ def test_looks_right_once_queues_one_gstack_run_and_replays_are_no_ops(client, s
     first = looks_right(client, vid, base, rid)
     assert "starting the review" in first["body_md"] and first["kind"] == "idea_clarification_pending"
     assert len(_gstack_jobs(vid)) == 1
+    assert first["approved_revision_id"] == rid
     second = looks_right(client, vid, base, rid)  # double-click
     assert "already approved" in second["body_md"]
     assert len(_gstack_jobs(vid)) == 1
@@ -1020,14 +1058,18 @@ def test_summary_and_looks_right_show_only_relevant_offline_references(client, s
     calls = len(seen)
     approved = looks_right(client, vid, base)
     assert len(seen) == calls and len(_gstack_jobs(vid)) == 1
+    # The public desktop download does not include the optional founder coaching packs.
+    cases = relevant and not pmf.corpus().get("missing_pack")
+    advice_available = relevant and not yc_video_advice.corpus().get("missing_pack")
     for message in (proposal, approved, list_messages(vid)[-1]):
-        assert bool(message.get("founder_references")) is relevant
+        assert bool(message.get("founder_references")) is (cases or advice_available)
         assert message["citations"] == []
-        if not relevant:
+        if not cases and not advice_available:
+            assert "founder_references" not in message
             continue
         references = message["founder_references"]
-        assert 2 <= len(references["startups"]) <= 4
-        assert 1 <= len(references["yc_advice"]) <= 2
+        assert (2 <= len(references["startups"]) <= 4) if cases else references["startups"] == []
+        assert (1 <= len(references["yc_advice"]) <= 2) if advice_available else references["yc_advice"] == []
         assert {case["name"] for case in references["startups"]}.isdisjoint({"Ring", "Canva", "Airbnb"})
         for case in references["startups"]:
             row = pmf.get_record(case["id"])
@@ -1061,7 +1103,7 @@ def test_edit_stays_in_chat_changes_revision_and_requires_fresh_looks_right(clie
     assert edit.status_code == 200 and "What should change" in edit.json()["body_md"]
     turn = request(client, "GET", base).json()["turns"][-1]
     assert turn["kind"] == "question" and turn["role"] == "agent"
-    assert "replaced by a newer version" in looks_right(client, vid, base, old)["body_md"]  # Edit voids the old approval
+    assert "editing" in looks_right(client, vid, base, old)["body_md"]  # Edit voids the old approval
     # The founder types the correction in chat; it answers the saved Edit question.
     from app.chat.idea_bridge import pending_question
     pending = pending_question(vid, "The customer is independent bakeries with two to five staff members", force=True)
@@ -1082,8 +1124,8 @@ def test_vendored_licence_pin_and_questions_come_from_the_skill_text():
     from app.gstack import methodology as m
     assert "MIT License" in (VENDORED / "LICENSE").read_text() and "Garry Tan" in (VENDORED / "LICENSE").read_text()
     assert "Garry Tan" in (VENDORED / "NOTICE").read_text()
-    manifest = (ROOT / "vendor" / "skills" / "MANIFEST.yaml").read_text()
-    assert m.pinned_sha() in manifest
+    assert re.fullmatch(r"[0-9a-f]{40}", m.pinned_sha())
+    assert f"Vendored unmodified at commit {m.pinned_sha()}" in (VENDORED / "NOTICE").read_text()
     skill = (VENDORED / "openclaw/skills/gstack-openclaw-office-hours/SKILL.md").read_text()
     asks = re.findall(r'\*\*Ask:\*\* "([^"]+)"', skill)
     assert len(asks) == 6
@@ -1137,7 +1179,32 @@ def test_office_hours_questions_then_answers_then_critique_and_feed_forward(clie
 
     # Confirm and feed forward into research.
     assert request(client, "POST", base + "/confirm", json={"revision_id": state["current_revision"]["id"]}).status_code == 200
+    from app.core.local_mode import is_local
+    if is_local():
+        context_path = f"/ventures/{vid}/context"
+        review = request(client, "GET", context_path).json()
+        for _ in range(20):
+            if not review["question"]:
+                break
+            review = request(client, "POST", context_path + "/skip", json={
+                "revision": review["revision"], "field": review["question"]["field"]}).json()
+        assert not review["question"]
+        assert request(client, "POST", context_path + "/priorities", json={
+            "revision": review["revision"], "text": "Research competitors"}).json()["complete"]
     install_research(monkeypatch)
+    if is_local():
+        from app.research import local_providers
+        from app.signals.research import ScrapedText
+
+        async def scrape(url):
+            assert url == "https://example.com/bakery"
+            return ScrapedText("Bakery order management. Plans cost $12 monthly. A free trial lasts 14 days.",
+                               metadata={"url": url}, usage={})
+
+        monkeypatch.setattr(local_providers, "scrape_provider", lambda: SimpleNamespace(name="duckduckgo", scrape=scrape))
+        research = request(client, "POST", f"/ventures/{vid}/research/dossier/regenerate", json={
+            "expected_revision_id": state["current_revision"]["id"], "request_key": "reviewed-research"})
+        assert research.status_code == 200, research.text
     from llm_gateway import sole
     inner, research_messages = sole._primary_chat, []
 
@@ -1145,7 +1212,13 @@ def test_office_hours_questions_then_answers_then_critique_and_feed_forward(clie
         research_messages.append(messages)
         return await inner(messages, **kwargs)
     monkeypatch.setattr(sole, "_primary_chat", spy)
-    run_queued("research.deep")
+    if is_local():
+        monkeypatch.setattr(sole, "byok_chat_completion", spy)
+    jid = run_queued("research.deep")
+    from app.db.models import Job
+    with db()() as session:
+        done = session.get(Job, jid)
+        assert done.status == "succeeded", done.last_error
     review = next(m for m in research_messages if "You review evidence" in m[0]["content"])
     brief = json.loads(review[-1]["content"])["snapshot"]["gstack_brief"]
     assert brief["biggest_risk"] == RISK and brief["unverified_gaps"][0] == "No customer payment evidence was supplied."
@@ -1593,7 +1666,11 @@ def test_gstack_skip_reopen_asks_only_assumptions_and_runs_fresh_review(client, 
     updated = request(client, "GET", new_base).json()
     assert len(updated["validation_runs"]) == 3
     assert not any(answer["assumed"] for answer in updated["gstack_answers"])
-    assert request(client, "POST", new_base + "/confirm", json={"revision_id": updated["current_revision"]["id"]}).json()["dossier_job_id"]
+    from app.core.local_mode import is_local
+    confirmation = request(client, "POST", new_base + "/confirm", json={"revision_id": updated["current_revision"]["id"]})
+    assert confirmation.status_code == 200
+    assert confirmation.json()["session"]["state"] == "confirmed"
+    assert bool(confirmation.json()["dossier_job_id"]) is not is_local()
     assert request(client, "POST", new_base + "/reopen-questions", json={"revision_id": updated["current_revision"]["id"]}).status_code == 422
 
 
@@ -1710,7 +1787,7 @@ def test_recommendation_lives_on_option_not_in_question_body():
 
 def test_venture_specific_candidates_use_metered_picker_and_contextual_fallback(client, monkeypatch):
     from sqlalchemy import select
-    from app.credits import metered
+    from app.research import metered
     from app.config import settings
     from app.db.supymem_models import ClarifierTurn, IdeaSession
     from app.gstack import office_hours
@@ -1730,13 +1807,15 @@ def test_venture_specific_candidates_use_metered_picker_and_contextual_fallback(
          "earlier": "I want to start with people planning their first weekend hike."},
     ]
     captured = []
-    original_capture = metered.capture_model_receipt
+    perform = metered.perform_llm
 
-    def capture(meter, response):
-        captured.append((meter.venture_id, meter.purpose))
-        return original_capture(meter, response)
+    def capture(did, key, payload, **kwargs):
+        result = perform(did, key, payload, **kwargs)
+        receipt = kwargs["journal"].operation(did, key)
+        captured.append((payload["venture_id"], kwargs["purpose"], key, receipt["state"]))
+        return result
 
-    monkeypatch.setattr(metered, "capture_model_receipt", capture)
+    monkeypatch.setattr(metered, "perform_llm", capture)
     current, picker_inputs = {}, []
 
     def provider(messages, kwargs):
@@ -1769,8 +1848,10 @@ def test_venture_specific_candidates_use_metered_picker_and_contextual_fallback(
                 revision_id=row.current_revision_id, created_at=utcnow()))
             session.commit()
         assert request(client, "POST", base + "/propose").status_code == 200
-        run_queued("idea.clarify_turn")
-        if not new_flow:
+        if new_flow:
+            _start_new_flow_questions(client, vid, base)
+        else:
+            run_queued("idea.clarify_turn")
             looks_right(client, vid, base)
             run_queued("idea.validate")
         saved = request(client, "GET", base).json()["turns"][-1]["options"]
@@ -1782,7 +1863,7 @@ def test_venture_specific_candidates_use_metered_picker_and_contextual_fallback(
         assert "requires_detail" in office_hours.response_schema()["$defs"]["Picked"]["required"]
         assert saved["queue"] == []
         assert not saved["recommended_option"]
-        assert (vid, "idea.clarify_turn") in captured
+        assert captured.count((vid, "idea.clarify_turn", "questions", "completed")) == 1
         actual.append(saved["options"])
         fallback = office_hours.default_picks({"idea": current["idea"], **patch})
         for question in fallback:
@@ -1845,3 +1926,108 @@ def test_detail_tag_accepts_selections_without_extra_text_and_keeps_them_assumpt
         if phase == "gstack":
             with db()() as session:
                 assert answers_for(session, sid)[0]["provenance"] == "suggested_choice"
+
+
+def test_keep_original_after_opening_edit_requires_current_edit_turn(client, seen):
+    vid, base = proposed(client)
+    sid, rid = base.rsplit("/", 1)[1], _revision(client, base)
+    endpoint = f"/ventures/{vid}/chat/confirm"
+    payload = {"session_id": sid, "revision_id": rid}
+    edit = request(client, "POST", endpoint, json={"action": "idea.proposal.edit", "payload": payload})
+    keep, = edit.json()["actions"]
+    assert keep["label"] == "Keep original and start review"
+    assert keep["action"] == "idea.proposal.approve"
+    assert _gstack_jobs(vid) == []
+    for attempt in (payload, {**payload, "edit_turn_id": "wrong"}):
+        response = request(client, "POST", endpoint, json={"action": keep["action"], "payload": attempt})
+        assert "editing" in response.json()["body_md"]
+        assert _gstack_jobs(vid) == []
+    for _ in range(2):
+        response = request(client, "POST", endpoint, json={"action": keep["action"], "payload": keep["payload"]})
+        assert response.status_code == 200
+        assert len(_gstack_jobs(vid)) == 1
+
+
+def test_keeping_original_after_rename_requires_an_explicit_current_review_request(client, seen):
+    vid, base = proposed(client)
+    rid = _revision(client, base)
+    endpoint = f"/ventures/{vid}/chat"
+    payload = {"session_id": base.rsplit("/", 1)[1], "revision_id": rid}
+    edit = request(client, "POST", endpoint + "/confirm", json={"action": "idea.proposal.edit", "payload": payload})
+    keep, = edit.json()["actions"]
+    renamed = request(client, "POST", endpoint, json={
+        "message": "Change the company name to PrintBrief Trial, keep everything else the same."}).json()
+    assert renamed["kind"] == "venture_renamed"
+    calls = len(seen)
+    for message in ({"message": "Keep the original."}, {"message": keep["label"], "source": "voice"}):
+        reminder = request(client, "POST", endpoint, json=message).json()
+        assert reminder["actions"] == [keep]
+        assert not _gstack_jobs(vid)
+    approved = request(client, "POST", endpoint, json={"message": keep["label"]}).json()
+    assert approved["approved_revision_id"] == rid
+    assert request(client, "GET", f"/ventures/{vid}").json()["name"] == "PrintBrief Trial"
+    assert _revision(client, base) == rid
+    repeat = request(client, "POST", endpoint, json={"message": keep["label"]}).json()
+    assert not repeat.get("approved_revision_id") and len(_gstack_jobs(vid)) == 1
+    assert len(seen) == calls
+
+
+def test_typed_keep_original_does_not_approve_stale_or_unseen_edits(client, seen):
+    vid, base = proposed(client)
+    endpoint = f"/ventures/{vid}/chat"
+    payload = {"session_id": base.rsplit("/", 1)[1], "revision_id": _revision(client, base)}
+    text = "Keep original and start review"
+    assert request(client, "POST", endpoint, json={"message": text}).json()["kind"] == "needs_you"
+    request(client, "POST", endpoint + "/confirm", json={"action": "idea.proposal.edit", "payload": payload})
+    other = request(client, "POST", endpoint + "/conversations", json={
+        "title": "Unrelated conversation", "idempotency_key": "other-edit-test"}).json()
+    elsewhere = request(client, "POST", endpoint, json={"message": text, "conversation_id": other["id"]})
+    assert elsewhere.json()["kind"] == "needs_you"
+    stale = request(client, "POST", endpoint, json={"message": text, "question_id": "older-edit"}).json()
+    assert stale["kind"] == "needs_you"
+    assert not _gstack_jobs(vid)
+    request(client, "POST", endpoint + "/confirm", json={"action": "idea.proposal.edit", "payload": payload})
+    request(client, "PATCH", base + "/revision", json={"patch": {"customer": "Independent coffee shops"}})
+    assert _revision(client, base) != payload["revision_id"]
+    assert request(client, "POST", endpoint, json={"message": text}).json()["kind"] == "needs_you"
+    assert not _gstack_jobs(vid)
+
+
+def test_legacy_edit_question_recovers_current_offer_for_explicit_approval(client, seen):
+    from app.db.models import ChatMessage
+    from app.state import db
+
+    vid, base = proposed(client)
+    payload = {"session_id": base.rsplit("/", 1)[1], "revision_id": _revision(client, base)}
+    endpoint = f"/ventures/{vid}/chat"
+    edit = request(client, "POST", endpoint + "/confirm", json={"action": "idea.proposal.edit", "payload": payload}).json()
+    keep, = edit["actions"]
+    turn = keep["payload"]["edit_turn_id"]
+    # Older releases reopened an edit as a generic question, losing the review button.
+    with db()() as session:
+        row = session.get(ChatMessage, edit["id"])
+        row.actions_json = json.dumps([{"action": "chat.reply", "label": "Skip the questions",
+                                       "payload": {"question_id": turn}}])
+        session.commit()
+    text = "Keep original and start review."
+    stale = request(client, "POST", endpoint, json={"message": text, "question_id": "older"}).json()
+    assert stale["kind"] == "needs_you"
+    recovered = request(client, "POST", endpoint, json={"message": text}).json()
+    assert recovered["actions"] == [keep]
+    assert IDEA["customer"] in recovered["body_md"]
+    assert _revision(client, base) == payload["revision_id"]
+    reopened = request(client, "POST", endpoint + "/confirm", json={"action": "idea.review"}).json()
+    assert reopened["actions"] == [keep]
+    assert not _gstack_jobs(vid)
+    approved = request(client, "POST", endpoint + "/confirm", json={
+        "action": keep["action"], "payload": keep["payload"]}).json()
+    assert approved["approved_revision_id"] == payload["revision_id"]
+    assert len(_gstack_jobs(vid)) == 1
+
+
+def test_keep_original_requires_the_whole_instruction():
+    from app.chat.idea_proposal import KEEP_ORIGINAL
+
+    for text in ("Don't keep original and start review", "Keep original and start review if the price changes",
+                 "Keep original and start review?", "Keep original and start review, but no research"):
+        assert not KEEP_ORIGINAL.fullmatch(text)

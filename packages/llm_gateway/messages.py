@@ -107,6 +107,20 @@ def ensure_reasoning_roundtrip(messages: list[dict[str, Any]]) -> list[dict[str,
     return [dict(m) for m in messages]
 
 
+def _has_open_or_optional_fields(node: Any) -> bool:
+    """OpenAI strict output requires closed objects with every property required."""
+    if isinstance(node, list):
+        return any(map(_has_open_or_optional_fields, node))
+    if not isinstance(node, dict):
+        return False
+    if node.get("type") == "object" and (
+        node.get("additionalProperties") is not False
+        or set(node.get("properties", {})) != set(node.get("required", []))
+    ):
+        return True
+    return any(map(_has_open_or_optional_fields, node.values()))
+
+
 def json_schema_response_format(schema: dict[str, Any], *, name: str = "result",
                                 provider: str | None = None, model: str | None = None) -> dict[str, Any]:
     """Choose the deployed model's supported chat output format.
@@ -122,7 +136,8 @@ def json_schema_response_format(schema: dict[str, Any], *, name: str = "result",
         return schema
     # ponytail: unknown non-GPT Foundry deployments use JSON mode, enable strict schemas after model-specific verification.
     if (schema == {"type": "json_object"} or normalized_model.startswith("gpt-6.1-sol") or provider == "deepseek_direct"
-            or (provider == "azure_foundry" and not normalized_model.startswith("gpt-"))):
+            or (provider == "azure_foundry" and not normalized_model.startswith("gpt-"))
+            or (provider in {"openai", "azure_foundry"} and _has_open_or_optional_fields(schema))):
         return {"type": "json_object"}
     return {
         "type": "json_schema",

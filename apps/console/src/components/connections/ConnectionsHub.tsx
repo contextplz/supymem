@@ -36,7 +36,6 @@ import { useIsOperator } from "@/lib/operatorSession";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 import { InboxBriefingConsent } from "./InboxBriefingConsent";
 import { CodingAgentTiles } from "./CodingAgentTiles";
-import { NAV_ICONS } from "@/components/layout/NavIcons";
 
 const ORDER_FALLBACK = [
   "composio",
@@ -52,13 +51,11 @@ const ORDER_FALLBACK = [
   "meta_ads",
 ] as const;
 
-const CONNECTION_LOGOS: Record<string, string> = {
-  gmail: "gmail", google_calendar: "googlecalendar", linkedin: "linkedin", reddit: "reddit",
-  googlesheets: "googlesheets", cal: "cal", google_analytics: "google_analytics",
-  google_search_console: "google_search_console", notion: "notion", stripe: "stripe",
-  typeform: "typeform", calendly: "calendly", hubspot: "hubspot", slack: "slack",
-  github: "github", googledrive: "googledrive", googledocs: "googledocs",
-};
+const STANDARD_PROVIDERS = new Set([
+  "gmail", "google_calendar", "linkedin", "reddit", "googlesheets", "cal", "google_analytics",
+  "google_search_console", "notion", "stripe", "typeform", "calendly", "hubspot", "slack",
+  "github", "googledrive", "googledocs",
+]);
 
 type HubOwner = { key: string; routeKey: string; subject: string; epoch: number; workspaceId: string; ventureId?: string; generation: number };
 type Authorization = { name: string; url: string; owner: HubOwner; source: ConnectionsHubStatus };
@@ -403,7 +400,7 @@ export function ConnectionsHub() {
   </p>;
   if (!ready) return <p role="status">{error ? "Connection status could not be verified for this company. " : "Loading this company’s connections… "}<button type="button" onClick={() => void refresh()}>Reload connections</button></p>;
 
-  const visible = cards.filter((card) => (local || operator || Boolean(CONNECTION_LOGOS[card.id || ""])) && !(gmailMailboxes && card.id === "gmail"));
+  const visible = cards.filter((card) => (local || operator || STANDARD_PROVIDERS.has(card.id || "")) && !(gmailMailboxes && card.id === "gmail"));
   const connected = visible.filter(card => connectionState(card) === "Connected");
   const available = visible.filter(card => !connected.includes(card));
   const primary = available.find(card => Boolean(card.action));
@@ -411,7 +408,7 @@ export function ConnectionsHub() {
   function renderMailbox(mailbox: GmailMailbox) {
     const connected = mailboxCanSend(mailbox);
     return <article key={mailbox.id} aria-label={`Gmail ${mailbox.email}`} className={`${styles.connector} ${styles.connectionTile} ${connected ? styles.connectionConnected : ""}`}>
-      <div className={styles.connectionHeading}><img src="/connections/gmail.svg" width={36} height={36} alt="" /><h3>{mailbox.email}</h3></div>
+      <h3 className={styles.connectionHeading}>{mailbox.email}</h3>
       <span role="status" className={`${styles.pill} ${connected ? styles.connectionBadge : styles.pillNeed}`}>{connected ? "Connected" : mailbox.needs_reconnect ? "Needs reconnect" : "Not connected"}</span>
       {mailbox.is_default && <span className={styles.pill}>Default</span>}
       <p className={styles.muted}>{mailbox.sent_today} of {mailbox.daily_send_limit} sends used today. Sending still needs your approval.</p>
@@ -440,10 +437,7 @@ export function ConnectionsHub() {
     const disconnecting = busy === `disconnect:${id}`;
     return (
       <article key={id} aria-label={card.name || id} aria-busy={busy === id || disconnecting || state === "Connecting"} className={`${styles.connector} ${styles.connectionTile} ${connected ? styles.connectionConnected : ""}`}>
-        <div className={styles.connectionHeading}>
-          {CONNECTION_LOGOS[id] ? <img src={`/connections/${CONNECTION_LOGOS[id]}.svg`} width={36} height={36} alt="" /> : local ? <NAV_ICONS.connections /> : null}
-          <h3>{card.name || id}</h3>
-        </div>
+        <h3 className={styles.connectionHeading}>{card.name || id}</h3>
         <span role="status" className={`${styles.pill} ${connected ? styles.connectionBadge : reconnect ? styles.pillNeed : styles.pillOff}`}>
           {connected ? <span aria-hidden="true">✓</span> : null}{label}
         </span>

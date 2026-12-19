@@ -239,6 +239,10 @@
   margin-top: 8px;
 }
 
+.macDocument { margin-top: 12px; font: var(--t-body); }
+.macDocument textarea { display: block; box-sizing: border-box; width: 100%; margin: 6px 0; padding: 8px; resize: vertical; font: inherit; }
+.macDocument > span { color: var(--fg-2); font: var(--t-meta); }
+
 .actionLink,
 .actionForm button {
   display: inline-flex;
@@ -524,7 +528,7 @@
 
 .homePanel .messages {
   background: #fff;
-  padding: var(--im-header-pad, 4px) 10px 8px;
+  padding: 4px 10px 8px;
   gap: 10px;
 }
 

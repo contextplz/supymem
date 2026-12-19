@@ -137,7 +137,7 @@ def test_consequential_action_builds_confirmation_card():
     ("background_work", "autopilot.god_on"),
     ("computer_use", "mac.task.prepare"),
     ("build_with_my_tool", "build.tool.start"),
-    ("run_for_me_experiments", "experiment.beliefs.approve"), ("routines", "routines.create"),
+    ("run_for_me_experiments", "experiment.beliefs.approve"), ("routines", "routines.create"), ("routines", "routines.resume"),
     ("social_posting", "social_connect"), ("content", "content.drafts"),
 ])
 def test_local_registry_uses_owner_capabilities(monkeypatch, venture_id, capability_name, action_name):

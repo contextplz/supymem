@@ -391,3 +391,29 @@ test("a revoked download stays refused even when local URL cleanup throws", asyn
   assert.equal(await downloadFile("/api/ventures/ven_fixture_a/export", "fixture.txt"), false);
   assert.equal(effects.objectURLs, 1); assert.equal(effects.clicks, 0);
 });
+
+test("installed exports require a native save receipt and never start a WebKit download", async () => {
+  const h = browser();
+  await h.login("usr_fixture_a", "csrf-a");
+  const effects = downloadUI(), calls: string[] = [];
+  let saved = "";
+  Object.assign(window, { __SUPYMEM__: { mode: "local" }, __TAURI_INTERNALS__: {
+    invoke: async (command: string, args: Record<string, string>) => {
+      calls.push(command);
+      if (command === "save_local_export") {
+        assert.equal(args.filename, "sample.zip");
+        assert.equal(atob(args.content), "fixture bytes");
+        return saved;
+      }
+      assert.equal(args.path, saved);
+    },
+  }});
+  h.request = async () => new Response("fixture bytes");
+  const url = "/api/ventures/ven_fixture_a/model-apps/doc_test.zip";
+  assert.equal(await downloadFile(url, "sample.zip"), false);
+  saved = "/fixture/Supymem Exports/sample (2).zip";
+  assert.equal(await downloadFile(url, "sample.zip"), true);
+  assert.deepEqual(calls, ["save_local_export", "save_local_export", "reveal_in_file_manager"]);
+  assert.equal(effects.clicks, 0);
+  assert.equal(effects.objectURLs, 0);
+});

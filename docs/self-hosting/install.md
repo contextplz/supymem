@@ -28,7 +28,7 @@ The Unix prerequisite Node download also verifies the official release checksum.
 
 ## Desktop window and installer
 
-`./start` runs the local desktop app from source. `./start --build` creates an `.app` and `.dmg` on Mac, `.deb` and `.AppImage` on Debian/Ubuntu, and `.AppImage` on Fedora or Arch under `src-tauri/target/release/bundle`. Source setup supports x64 and arm64 on Mac and Linux. Run the Windows NSIS source build with `.\start.ps1 --build`. For distribution, follow the [manual public build](../RELEASING.md#build-and-attach-installers). A source build is not proof of publication or clean-machine testing.
+`./start` runs the local desktop app from source. `./start --build` creates an `.app` and `.dmg` on Mac, `.deb` and `.AppImage` on Debian/Ubuntu, and `.AppImage` on Fedora or Arch under `src-tauri/target/release/bundle`. Source setup supports x64 and arm64 on Mac and Linux. Run the Windows NSIS source build with `.\start.ps1 --build`. For distribution, follow the [manual public build](../RELEASING.md#website-downloads). A source build is not proof of publication or clean-machine testing.
 
 If you have a package, install it through your OS and open **Supymem Local**. On Mac, copy the app into Applications. Ad-hoc builds are not notarized; use explicit OS approval, never disable Gatekeeper. Python and Node are in the payload. Linux still needs system WebKitGTK, GTK, AppIndicator, and librsvg; see [Linux packages](linux-service.md). Windows bundles an offline WebView2 installer.
 

@@ -48,21 +48,20 @@ function nodes(tree) {
 test('your data transfers run once when requested and offer recovery in unrelated domains', async () => {
   for (const domain of ['quartz-dispatch.test', 'puddle-kites.test']) for (const action of ['export', 'import', 'restore', 'backup']) for (const desktop of ['import', 'restore'].includes(action) ? [true, false] : [true]) {
     const states = [], effects = [], calls = [], commands = [], downloads = [];
-    let cursor = 0, started = false, fail = false, failRelaunch = false, skipped = false;
+    let cursor = 0, started = false, fail = false, failRelaunch = false, skipped = false, saveOK = true, oversized = false, installed = true;
     const maintenance = action === 'restore' ? 'Choose one of your listed backups, then retry your restore.'
       : 'Choose your ZIP data export, then retry the import.';
     const exports = {}, jsx = (type, props) => ({ type, props });
     vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/DataSettings.tsx`, 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-    }).outputText, { exports, Blob, URL: { createObjectURL: () => 'blob:export', revokeObjectURL() {} },
+    }).outputText, { exports, Blob,
       window: { location: { reload() { commands.push('reload'); } } },
-      document: { createElement: () => ({ click() { downloads.push(domain); } }) }, setTimeout: callback => callback(),
       fetch: async (path, init = {}) => {
         calls.push({ path, init });
         if (path.endsWith('/backups')) return new Response(JSON.stringify({ backups: ['backup-20261106T120000000000Z.tar.gz'] }));
         return new Response(path.endsWith('/export') ? domain : JSON.stringify(fail
           ? { detail: ['restore', 'import'].includes(action) ? maintenance : 'untrusted diagnostic' } : { message: 'Your data is ready.' }), {
-          status: fail ? 422 : 200, headers: skipped ? { 'X-Supymem-Skipped-Files': '1' } : {},
+          status: fail ? 422 : 200, headers: oversized ? {'Content-Length': String(64 * 1024 ** 2 + 1)} : skipped ? { 'X-Supymem-Skipped-Files': '1' } : {},
         });
       }, require(id) {
         if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx };
@@ -73,6 +72,10 @@ test('your data transfers run once when requested and offer recovery in unrelate
           useRef(initial) { const index = cursor++; return states[index] ||= { current: initial }; },
           useEffect(callback) { if (!started) effects.push(callback); },
         };
+        if (id === '@/lib/saveBlob') return {isInstalledExport: () => installed, MAX_NATIVE_EXPORT_BYTES: 64 * 1024 ** 2,
+          saveBlob: async (blob, filename, current) => {
+            downloads.push({text: await blob.text(), filename, current: current()}); return saveOK;
+          }};
         if (id.includes('/desktop')) return { isDesktopShell: () => desktop,
           desktopInvokeOrThrow: async command => { commands.push(command); if (failRelaunch) throw new Error('untrusted diagnostic'); } };
         return { default: {} };
@@ -104,6 +107,20 @@ test('your data transfers run once when requested and offer recovery in unrelate
       assert.match(JSON.stringify(render()), /Your backup is ready/);
     }
     assert.equal(downloads.length, action === 'export' ? 1 : 0);
+    if (action === 'export') {
+      assert.deepEqual(downloads, [{text: domain, filename: 'my-data.zip', current: true}]);
+      assert.match(JSON.stringify(render()), /Supymem Exports/);
+      saveOK = false; run(render()); await tick();
+      assert.match(JSON.stringify(render()), /could not/i);
+      assert.doesNotMatch(JSON.stringify(render()), /export is ready|saved in/i);
+      saveOK = true; oversized = true; run(render()); await tick();
+      assert.match(JSON.stringify(render()), /64 MiB.*Create backup/);
+      assert.equal(downloads.length, 2);
+      installed = false; run(render()); await tick();
+      assert.equal(downloads.length, 3, 'browser can still download a large archive');
+      assert.doesNotMatch(JSON.stringify(render()), /Supymem Exports/);
+      installed = true; oversized = false;
+    }
     if (['export', 'backup'].includes(action)) {
       skipped = true; run(render()); await tick();
       assert.match(JSON.stringify(render()), /partial.*1 linked or special file.*regular files.*try again/i, domain);
