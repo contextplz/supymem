@@ -87,6 +87,30 @@ def test_real_chat_routes_private_test_once_without_recruitment(local_owner_app,
         assert "new test" in plan["next"] and "retry" not in plan["next"]
 
 
+def test_exact_website_instruction_runs_without_a_prefix_but_prose_does_not(local_owner_app, monkeypatch):  # noqa: F811
+    from app.chat import site_trial
+    from tests.company_os_harness import company_os_test_client
+
+    trial = ("Check 6 public websites of plumbers for evidence that customers can ask for a phone call. "
+             "Stop if fewer than 2 sites qualify.")
+    for text in ("Not now. " + trial, f"“{trial}”", "Should we " + trial, trial + " Wait for approval.",
+                 trial.replace("6 public", "60 public"), trial.replace("phone call", "phone call and build a demo")):
+        assert site_trial.requested("v", text) is None
+    assert site_trial.requested("v", trial) == trial
+
+    read = AsyncMock(return_value=[])
+    monkeypatch.setattr(site_trial, "read_sites", read)
+    monkeypatch.setattr("app.chat.router.local_capability_reply", lambda name: None)
+    with company_os_test_client(local_owner_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        venture = client.post("/ventures", json={"raw_idea": "Callback tools for plumbers", "start": False}).json()
+        path = f"/ventures/{venture['id']}/chat"
+        thread = client.post(path + "/conversations", json={"idempotency_key": "custom-check"}).json()
+        response = client.post(path, json={"message": trial, "conversation_id": thread["id"],
+                                           "idempotency_key": "direct-check"})
+        assert response.status_code == 200 and "No readable sites" in response.json()["body_md"]
+        read.assert_awaited_once()
+
+
 def test_stored_trial_drives_the_plan_and_can_be_requested_without_pasting(local_owner_app):  # noqa: F811
     from app.chat import site_trial
     from app.db.models import Venture
@@ -334,6 +358,9 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
         replay = client.post(path, json={"message": "Run the first test.", "conversation_id": thread["id"],
             "idempotency_key": "replay-site-test"})
         assert replay.status_code == 200 and (failure if interrupted else f"{matches} matching") in replay.json()["body_md"]
+        pasted = client.post(path, json={"message": selected, "conversation_id": thread["id"],
+            "idempotency_key": "paste-saved-test"})
+        assert pasted.status_code == 200 and pasted.json()["body_md"] == replay.json()["body_md"]
         assert read.await_count == 1
         if interrupted:
             assert "new test" in replay.json()["body_md"]

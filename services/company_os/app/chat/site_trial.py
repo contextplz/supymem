@@ -42,21 +42,27 @@ class Findings(BaseModel):
 def requested(venture_id: str, text: str) -> str | None:
     command = re.match(r"^(?:please )?(?:run|do|start|carry out) (?:the |a |our |my )?(?:private (?:first )?|first )test\b", text.strip(), re.I)
     if not command:
-        return None
+        from app.intake.smart import website_test_metric
+        return text.strip() if website_test_metric(text.strip()) else None
     if _SAMPLE.search(text):
         return text
     if text.strip()[command.end():].strip(" .!"):
         return None
 
+    from app.ventures.idea_page import _shown
+
+    saved = _shown(_saved_test(venture_id))
+    return saved if saved and _SAMPLE.search(saved) else None
+
+
+def _saved_test(venture_id: str):
     from app.db.models import Venture
     from app.state import db
     from app.ventures.current_idea import current_revision, revision_fields
-    from app.ventures.idea_page import _shown
 
     with db()() as session:
         revision = current_revision(session.get(Venture, venture_id), session)
-        saved = _shown(revision_fields(revision).get("_selected_test"))
-    return saved if saved and _SAMPLE.search(saved) else None
+        return revision_fields(revision).get("_selected_test")
 
 
 def _business_name(text: str) -> str:
@@ -249,8 +255,10 @@ async def delegated(venture_id: str, revision_id: str) -> dict | None:
 async def requested_run(venture_id: str, text: str, trial: str) -> dict:
     from app.intake.smart import website_test_metric
 
-    if text == trial or not website_test_metric(trial):
+    if not website_test_metric(trial):
         return await _custom(venture_id, trial, allow_build=text == trial)
+    if text.strip() == trial and trial != _saved_test(venture_id):
+        return await _custom(venture_id, trial, allow_build=False)
     reply = await _selected(venture_id, manual=trial)
     if not reply:
         return {"body_md": "The saved test changed or is no longer available. Ask for the current plan."}
