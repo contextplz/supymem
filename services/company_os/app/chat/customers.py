@@ -17,7 +17,7 @@ from typing import Any
 from core.clock import utcnow
 from app.chat.recovery import founder_failure, log_founder_exception
 from app.chat.actions import question_reply
-from app.chat.intent import _EMAIL_COUNTS
+from app.chat.intent import _EMAIL_COUNTS, customer_search_retry
 from app.core.local_mode import is_local
 from app.gtm.discovery import (
     GENERIC_ASK as _GENERIC_ASK,
@@ -282,6 +282,8 @@ def _forget_draft_focus(venture_id: str) -> None:
 
 
 def _venture_search_note(query: str, venture_name: str, saved_who: str = "") -> str:
+    if customer_search_retry(query):
+        return ""  # The retry command is not a new audience or filter.
     if is_local() and venture_name and _SEARCH_REQUEST.match(query):
         query = re.sub(rf"\s+for\s+{re.escape(venture_name)}(?=[.!]*\s*$)", "", query, flags=re.I)
     return search_note(query, saved_who)
@@ -1469,12 +1471,14 @@ async def find_reply(venture_id: str, query: str = "", *, explicit: bool = False
         # audience, place or count still starts the requested search.
         repeat_requested = (is_local() and requested and view.get("discovery_started")
                             and view.get("state") not in {"queued", "running"}
-                            and (bool(note) or view.get("error_code") != "no_public_candidates"))
+                            and (note or customer_search_retry(query) or view.get("error_code") != "no_public_candidates"))
         if view.get("can_prepare") and (
                 repeat_requested or requested and not view.get("discovery_started") and not _unchecked_audience(venture_id, view)
                 or note and view.get("discovery_started") and (
                     requested or not str(view.get("discovery_note") or "").endswith(note))):
             card = _search_card(view, retry=bool(view.get("discovery_started")))
+            if repeat_requested:
+                card["style"] = "primary"
             reply = _reply(f"I'll look for public contacts for {_search_audience(view).rstrip('.!? ') or 'your audience'}. Nothing is sent.", [card])
         else:
             view["start_search"] = (requested or not query) and not view.get("discovery_started")

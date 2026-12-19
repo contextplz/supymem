@@ -32,10 +32,11 @@ REQUESTS = ["whom should I send them to", "I want leads", "find leads", "find cu
 
 
 @pytest.mark.parametrize("audience,mode,request_text", [
-    ("wastewater operators responsible for inspecting pumps.", "business", "Find customers"),
+    ("wastewater operators responsible for inspecting pumps.", "business", "Run the customer search again"),
     ("parents choosing swimming lessons.", "consumer", "Retry the customer search now"),
 ])
-def test_local_explicit_search_after_an_empty_result_starts_again(venture, monkeypatch, audience, mode, request_text):
+@pytest.mark.parametrize("previous", ["", "Find 5 customers in Canada. Only use public sources."])
+def test_local_explicit_search_after_an_empty_result_starts_again(venture, monkeypatch, audience, mode, request_text, previous):
     from unittest.mock import AsyncMock
 
     from app.chat import customers
@@ -43,20 +44,26 @@ def test_local_explicit_search_after_an_empty_result_starts_again(venture, monke
 
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setattr(customers, "_view", lambda vid: {"state": "needs_input", "can_prepare": True,
-        "discovery_started": True, "error_code": "no_public_candidates", "icp": {"who": audience, "mode": mode}})
+        "discovery_started": True, "discovery_note": previous, "error_code": "no_public_candidates", "icp": {"who": audience, "mode": mode}})
     monkeypatch.setattr(customers, "saved_search_request", lambda *args, **kwargs: "")
     monkeypatch.setattr(customers, "_search_setup_reply", lambda: None)
     from app.chat import execute
     monkeypatch.setattr(execute, "local_capability_reply", lambda name: None)
     start = AsyncMock(return_value={"action_started": True})
     monkeypatch.setattr(execute, "execute_action", start)
+    # A generic request offers different ways to find people without spending on the same failed query.
+    alternatives = asyncio.run(execute.find_customers_reply(venture[1], "Find customers"))
+    assert [item["action"] for item in alternatives["actions"]] == ["openworker_search", "openworker_search", "contacts.preview"]
+    start.assert_not_awaited()
     assert requested_customer_search(request_text)
     assert classify_intent(request_text) == "gtm_review"
     reply = asyncio.run(customers.find_reply(venture[1], request_text))
     assert "I’ll" not in reply["body_md"] and f"{audience} you can reach" not in reply["body_md"]
     from app.chat.confirmations import start_requested_work
     assert asyncio.run(start_requested_work(venture[1], reply, actions={"gtm.find"}))["action_started"]
+    start.assert_awaited_once()
     payload = start.await_args.kwargs["payload"]
+    assert payload.get("note", "") == previous
     assert payload["retry"] is True
     assert bool(payload.get("recruitment_opt_in")) == (mode == "consumer")
 
