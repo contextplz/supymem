@@ -353,6 +353,13 @@ def test_packaged_sample_namespace_preserves_your_desktop_identity(domain):
     import shlex
 
     source = (ROOT / "scripts/desktop/e2e_linux.sh").read_text()
+    # Probe the runner independently of the options we are testing.
+    probe = subprocess.run(["unshare", "--user", "--map-current-user", "/usr/bin/true"],
+                           env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                           capture_output=True, text=True, timeout=10)
+    if probe.returncode and "Operation not permitted" in probe.stderr:
+        pytest.skip("Host denied unshare user mapping. " + probe.stderr.strip())
+    assert probe.returncode == 0, probe.stderr
     options = shlex.split(source.split("600 unshare ", 1)[1].split("\\\n", 1)[0])
     result = subprocess.run(["unshare", *options, "bash", "-c", "ip link set lo up && id -u"],
                             capture_output=True, text=True, timeout=10)

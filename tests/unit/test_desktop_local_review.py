@@ -42,7 +42,8 @@ def test_payload_copies_bundled_coaching_packs_and_fingerprints_them(tmp_path, d
     knowledge.mkdir(parents=True)
     names = ("startup_pmf.json.gz", "yc_video_advice.json.gz")
     for name in names:
-        shutil.copy2(ROOT / "services/company_os/app/knowledge" / name, knowledge / name)
+        # Exercise the optional pack allowlist without requiring private datasets.
+        (knowledge / name).write_bytes(f"{domain}/{name}".encode())
     (knowledge / "corpus.json.gz").write_bytes(b"private data")
     destination = tmp_path / "payload/services/company_os/app"
     builder.copy_source(source, destination)

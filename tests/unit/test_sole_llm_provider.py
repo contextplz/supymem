@@ -88,6 +88,7 @@ def test_require_env_api_key_rejects_mismatch(monkeypatch: pytest.MonkeyPatch) -
     from llm_gateway.sole import require_env_api_key
     from pydantic import SecretStr
 
+    monkeypatch.setenv("SUPYMEM_MODE", "hosted")
     monkeypatch.setenv("LLM_API_KEY", "env-key-abc")
     cfg = ProviderConfig(api_key=SecretStr("other-key-xyz"))
     with pytest.raises(RuntimeError, match="does not match LLM_API_KEY"):
@@ -99,6 +100,7 @@ def test_require_env_api_key_ok_when_matches(monkeypatch: pytest.MonkeyPatch) ->
     from llm_gateway.sole import require_env_api_key
     from pydantic import SecretStr
 
+    monkeypatch.setenv("SUPYMEM_MODE", "hosted")
     monkeypatch.setenv("LLM_API_KEY", "env-key-abc")
     cfg = ProviderConfig(api_key=SecretStr("env-key-abc"))
     assert require_env_api_key(cfg) == "env-key-abc"
