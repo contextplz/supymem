@@ -1047,7 +1047,7 @@ def test_a_full_sentence_name_answer_reaches_the_venture(client):
 
 @pytest.mark.parametrize("confirmed", [True, False])
 @pytest.mark.parametrize("suggested", [False, True])
-def test_pivot_keeps_only_independent_offers_and_requires_an_unconditional_request(client, confirmed, suggested):
+def test_pivot_keeps_only_independent_offers_and_requires_an_unconditional_request(client, confirmed, suggested, monkeypatch):
     import json
     from datetime import timedelta
 
@@ -1101,7 +1101,8 @@ def test_pivot_keeps_only_independent_offers_and_requires_an_unconditional_reque
             after = page()
             assert after["history"] == before["history"] and after["market_plan"] == before["market_plan"]
 
-    receipt = _say(client, vid, "Pivot our audience to small law firms because agencies declined.")
+    monkeypatch.setattr("app.chat.execute.local_capability_reply", lambda name: None)
+    receipt = _say(client, vid, "Pivot to small law firms because agencies declined.")
     assert "small law firms" in receipt["body_md"] and "Audit freight" not in receipt["body_md"]
     after = page()
     current = next(item for item in after["history"] if item["current"])
@@ -1109,6 +1110,8 @@ def test_pivot_keeps_only_independent_offers_and_requires_an_unconditional_reque
     assert "agencies declined" in current["reason"]
     if suggested:
         assert "Check invoices" in next(item for item in after["history"] if item["id"] == "revision0")["summary"]
+        assert receipt["kind"] == "idea_correction_saved"
+        assert any(a.get("action") in {"chat.new_conversation", "routines.create"} for a in receipt["actions"])
         assert after["market_plan"]["next"] in receipt["body_md"]
         assert "small law firms" in after["market_plan"]["next"]
         with db()() as session:

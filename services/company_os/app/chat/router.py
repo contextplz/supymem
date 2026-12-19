@@ -1941,10 +1941,14 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
             return append_message(venture_id, role="assistant", body_md=plan,
                 actions=[{"label": "Idea history", "href": f"/v/{venture_id}/idea/current"}])
 
-    if is_local() and not question_id and not reply_to_question:
+    if is_local() and not question_id:
         from app.chat import site_trial
+        from app.intake.smart import website_test_metric
 
-        if trial := site_trial.requested(venture_id, text):
+        # A typed request can reopen the saved test while a question is visible.
+        # A question chip never starts a test or a build.
+        trial = site_trial.requested(venture_id, text)
+        if trial and (not reply_to_question or website_test_metric(trial)):
             from app.chat.conversations import resolve
             from app.core.local_mode import is_sample_workspace
 
@@ -1956,6 +1960,8 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
                      or await site_trial.requested_run(venture_id, text, trial))
             return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply.get("kind", "text"),
                                   actions=reply.get("actions"), citations=reply.get("citations"))
+
+    if is_local() and not question_id and not reply_to_question:
         from app.chat.form_draft import maybe_draft
         if (draft := await maybe_draft(venture_id, text)) is not None:
             return draft

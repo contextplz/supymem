@@ -60,6 +60,8 @@ export function currentQuestionAnswer(reply: string, questionId: string, structu
 
 /** Typed text that is a new instruction ("skip these", "find me people"), not an answer to the open question. */
 export function leavesIdeaQuestion(text: string): boolean {
+  // Never combine a new instruction with selected answers from the previous prompt.
+  if (/^(?:please )?(?:pivot (?:[a-z ]+ )?to |pilot result:|run (?:a |the |our |my )?(?:(?:private |first |private first )test|founder review)\b|check \d+ public websites?\b)/i.test(text.trim())) return true;
   return /^\s*(?:(?:ok(?:ay)?|please|just|now|so|can you|could you)[,\s]+)*(?:skip\b|(?:find|get|show)\s+(?:me\s+|us\s+)?(?:some\s+|more\s+|my\s+|our\s+)?(?:first\s+)?(?:people|customers|users|leads|prospects)\b)/i.test(text);
 }
 

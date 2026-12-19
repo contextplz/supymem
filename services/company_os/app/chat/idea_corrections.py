@@ -244,7 +244,7 @@ def apply(venture_id: str, text: str, actor_subject: str | None) -> dict | None:
             plan = market_plan(session, venture)
             body = (f"Changed the audience to **{patch['customer']}**. The previous offer and its results "
                     f"are in Idea history.\n\n**Next**\n{plan['next']}")
-            return review_action(venture, {"kind": "text", "body_md": body, "citations": []})
+            return review_action(venture, {"kind": "idea_correction_saved", "body_md": body, "citations": []})
     if state == "confirmed":
         try:
             service.confirm(session_id, revision_id=current["id"], person_id=actor_subject, venture_id=venture_id,

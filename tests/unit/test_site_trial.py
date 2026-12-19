@@ -356,7 +356,7 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             review = evidence(session, task)
         monkeypatch.setattr("app.chat.router.local_capability_reply", lambda name: None)
         replay = client.post(path, json={"message": "Run the first test.", "conversation_id": thread["id"],
-            "idempotency_key": "replay-site-test"})
+            "reply_to_question": True, "idempotency_key": "replay-site-test"})
         assert replay.status_code == 200 and (failure if interrupted else f"{matches} matching") in replay.json()["body_md"]
         pasted = client.post(path, json={"message": selected, "conversation_id": thread["id"],
             "idempotency_key": "paste-saved-test"})
