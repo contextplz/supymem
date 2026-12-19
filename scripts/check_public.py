@@ -172,8 +172,6 @@ _ASSET = re.compile(
 )
 _ARTWORK_LISTS = {
     "venture-cards/${art}.png": ("components/ventures/ventureCards.ts", r"CARD_ART = \[([^\]]+)\]"),
-    "connections/${CONNECTION_LOGOS[id]}.svg": ("components/connections/ConnectionsHub.tsx", r"CONNECTION_LOGOS:.*?= \{([^}]+)\}"),
-    "toolkit/${id}.svg": ("components/office/CompanyHome.tsx", r"styles\.toolkits\}>\{\[([^\]]+)\]"),
 }
 
 

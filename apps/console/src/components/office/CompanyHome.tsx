@@ -192,10 +192,19 @@ export function CompanyHome({ tab, department, children, scrollRef, notices, gra
         </>}
       </>}
       {tab === "toolkit" && <>
-        {data.cards === null ? <p className={styles.quiet} role="status">Loading accounts. <button type="button" onClick={retry}>Retry</button></p> : <div className={styles.toolkits}>{["github", "linear", "linkedin", "reddit", "x", "gmail", "discord"].map(id => {
-          const card = data.cards!.find(card => card.id === id);
-          const name = ({ github: "GitHub", linear: "Linear", linkedin: "LinkedIn", reddit: "Reddit", x: "X", gmail: "Gmail", discord: "Discord" })[id];
-          return card ? <article key={id} className={styles.toolkit}><button type="button" className={styles.toolkitTarget} disabled={busy} onClick={() => card.action ? void connect(card) : router.push(`/connections?venture=${encodeURIComponent(data.ventureId)}`)} aria-label={`${card.name}: ${connectionActionLabel(card)}`}><img src={`/toolkit/${id}.svg`} alt="" width={40} height={40} /><strong>{name}</strong><span>{connectionState(card)}</span></button></article> : <article key={id} className={styles.toolkit}><Link className={styles.toolkitTarget} href={`/connections?venture=${encodeURIComponent(data.ventureId)}`}><img src={`/toolkit/${id}.svg`} alt="" width={40} height={40} /><strong>{name}</strong><span>Status unavailable</span></Link></article>;
+        {data.cards === null ? <p className={styles.quiet} role="status">Loading accounts. <button type="button" onClick={retry}>Retry</button></p> : <div className={styles.toolkits}>{Object.entries({
+          github: "GitHub", linear: "Linear", linkedin: "LinkedIn", reddit: "Reddit",
+          x: "X", gmail: "Gmail", discord: "Discord",
+        }).map(([id, name]) => {
+          const card = data.cards?.find(card => card.id === id);
+          const href = `/connections?venture=${encodeURIComponent(data.ventureId)}`;
+          const label = <><strong>{name}</strong><span>{card ? connectionState(card) : "Status unavailable"}</span></>;
+          return <article key={id} className={styles.toolkit}>
+            {card ? <button type="button" className={styles.toolkitTarget} disabled={busy}
+              onClick={() => card.action ? void connect(card) : router.push(href)}
+              aria-label={`${card.name}: ${connectionActionLabel(card)}`}>{label}</button>
+              : <Link className={styles.toolkitTarget} href={href}>{label}</Link>}
+          </article>;
         })}</div>}
         {authorization && <button type="button" onClick={() => void openAuthorization(authorization).catch(() => setNote("Could not open authorization. Open company connections and try there."))}>Open authorization again</button>}
         {credential && <form onSubmit={event => { event.preventDefault(); void saveCredential(); }}><h2 className={styles.sectionLabel}>Connect {credential.provider === "github" ? "GitHub" : "Linear"}</h2><label>Organization or team ID<input required maxLength={200} value={credential.account} onChange={event => setCredential({ ...credential, account: event.target.value })} /></label><label>Personal access token<input required type="password" autoComplete="off" value={credential.token} onChange={event => setCredential({ ...credential, token: event.target.value })} /></label><p>Your token goes directly to the credential store. Nothing is published or sent.</p><button disabled={busy} type="submit">Connect account</button><button type="button" onClick={() => setCredential(null)}>Cancel</button></form>}

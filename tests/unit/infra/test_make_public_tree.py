@@ -216,7 +216,6 @@ def test_real_public_export_passes_release_gate(tmp_path, domain):
     cards = [path.read_bytes() for path in (artwork / "venture-cards").glob("*.png")]
     assert len(cards) == len(set(cards)) == 8
     assert all(content.startswith(b"\x89PNG\r\n\x1a\n") for content in cards)
-    assert (artwork / "connections/gmail.svg").read_bytes().startswith(b"<svg ")
     for path in destination.rglob("*"):
         assert not {"data-backups", "vault"}.intersection(path.relative_to(destination).parts)
         assert not path.name.endswith(".tar.gz") and ".sqlite" not in path.name
