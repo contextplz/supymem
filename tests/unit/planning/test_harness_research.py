@@ -1,9 +1,10 @@
-"""Research tasks use the harness loop when an LLM is injected."""
+"""Research notes use observed pages with or without the optional harness."""
 
 from __future__ import annotations
 
 import json
 import sys
+from importlib.util import find_spec
 
 import pytest
 from tests.company_os_harness import company_os_test_client as TestClient
@@ -55,10 +56,13 @@ async def test_missing_optional_harness_allows_research_fallback_and_chat(monkey
 @pytest.mark.asyncio
 async def test_harness_research_uses_explore_then_writes_note(client, monkeypatch):
     vid = _venture(client)
-    from app.planning.execute import _harness_research
+    from app.planning.execute import _harness_research, _research_notes
     from app.research import explore as explore_mod
 
+    searches = []
+
     async def fake_explore(query: str, **kwargs):
+        searches.append(query)
         return {
             "query": query,
             "mode": "live",
@@ -113,20 +117,27 @@ async def test_harness_research_uses_explore_then_writes_note(client, monkeypatc
         async def kill_switch(self) -> bool:
             return False
 
+    title = "Compare compost waitlist alternatives"
+    detail = "Who already runs this in US cities?"
     notes = await _harness_research(
         venture_id=vid,
-        title="Compare compost waitlist alternatives",
-        detail="Who already runs this in US cities?",
+        title=title,
+        detail=detail,
         speaker={"id": "ag_r", "name": "Maya", "title": "Researcher", "role": "researcher"},
         workspace_id=None,
         llm=llm,
         warden=AllowWarden(),
     )
-    assert notes is not None
+    if find_spec("harness") is None:
+        assert notes is None and n["i"] == 0 and not searches
+        notes = await _research_notes(title, detail, venture_id=vid)
+        assert searches == [title]
+    else:
+        assert notes is not None and n["i"] >= 2
+        assert "Gaps" in notes.text
     assert notes.qualified is True
+    assert notes.source_urls == ("https://example.com/compost",)
     assert "Tuesdays" in notes.text
-    assert "Gaps" in notes.text
-    assert n["i"] >= 2
 
 
 @pytest.mark.asyncio
