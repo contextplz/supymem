@@ -25,7 +25,7 @@ const isFounder = (m: Msg) => m.role === "founder" || m.role === "user";
 export function answeredState(messages: Msg[], index: number, optionTexts: string[]): AnsweredState {
   for (let i = index + 1; i < messages.length; i++) {
     const m = messages[i];
-    if (!isFounder(m) || m.kind === "market_plan_request") continue;
+    if (!isFounder(m) || m.kind === "market_plan_request" || m.kind === "questionnaire_request") continue;
     const said = (m.body_md ?? m.text ?? "").trim();
     const chosen = optionTexts.find((o) => o.trim() === said) ?? null;
     return { chosen, typed: chosen ? null : said };

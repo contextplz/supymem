@@ -640,3 +640,26 @@ test('only the current controls for a proposal survive an edit or revision', asy
     assert.deepEqual(live(editing, {...result, reply_to_message_id: editing.id, confirmed_action: {...receipt, ...partial}}), [keep]);
   }
 });
+
+test('a first test request alongside a market lookup leaves question controls ready for the real answer', async () => {
+  const {liveActions, questionRequestKind} = await import('./chatActionPolicy.ts');
+  const {answeredState} = await import('../../lib/chatAnswered.ts');
+  const actions = [{action: 'chat.reply', label: 'No evidence', payload: {question_id: 'q'}}];
+  const question = {role: 'assistant', actions};
+  const request = {role: 'user', kind: 'questionnaire_request', body_md: 'Run the first test.'};
+  const lookup = {role: 'user', kind: 'market_plan_request', body_md: 'What’s our plan and why?'};
+  const results = {role: 'assistant', kind: 'experiment_result', body_md: '1 matching site'};
+  const thread = [question, request, results, lookup];
+  assert.equal(answeredState(thread, 0, []), null);
+  assert.deepEqual(liveActions(question, thread, 0, false, actions), actions);
+  thread.push({role: 'founder', body_md: 'No evidence'});
+  assert.equal(answeredState(thread, 0, ['No evidence']).chosen, 'No evidence');
+  assert.deepEqual(liveActions(question, thread, 0, false, actions), []);
+  assert.equal(questionRequestKind(lookup.body_md), lookup.kind);
+  for (const text of [request.body_md, 'Please start our first test!', 'Do a private test']) {
+    assert.equal(questionRequestKind(text), request.kind);
+  }
+  for (const text of ['I cannot run the first test.', 'Run the first test if buyers pay.', 'My plan is to talk to buyers']) {
+    assert.equal(questionRequestKind(text), undefined);
+  }
+});

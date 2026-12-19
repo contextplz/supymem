@@ -7,6 +7,14 @@ export function isMarketPlanRequest(text: string): boolean {
   return /^(?:(?:show|explain|tell me) (?:me )?(?:the |our |my )?(?:current )?(?:(?:market )?plan|idea history|pivot history)|what(?:['’]s| is) (?:the |our |my )?(?:current )?(?:market )?plan|why (?:this (?:market )?plan|(?:did we|did you) (?:pivot|change course))|what (?:changed|influenced (?:this|the|our) plan|are we doing next))(?:[?,. ]+and why)?[!?. ]*$/i.test(text.trim());
 }
 
+// Keep a side request separate from the founder’s selected answers, including during optimistic sends.
+export function questionRequestKind(text: string) {
+  if (isMarketPlanRequest(text)) return "market_plan_request";
+  if (/^(?:please )?(?:run|do|start|carry out) (?:the |a |our |my )?(?:private (?:first )?|first )test[ .!]*$/i.test(text.trim())) {
+    return "questionnaire_request";
+  }
+}
+
 export function isQuestionReply(message: ChatMessage) {
   return Boolean(message.citations?.some(item => item?.question === true)
     || message.kind === "question" || message.kind === "idea_clarification_ready"
@@ -66,7 +74,7 @@ export function liveActions<T extends ChatAction>(message: ChatMessage, thread: 
     actions = actions.filter(action => !pagePreview(action));
   }
   if (!isQuestionReply(message)) return actions;
-  const closed = answeredHere || following.some(later => (later.role === "founder" || later.role === "user") && later.kind !== "market_plan_request"
+  const closed = answeredHere || following.some(later => (later.role === "founder" || later.role === "user") && later.kind !== "market_plan_request" && later.kind !== "questionnaire_request"
     || later.actions?.some(repliesToQuestion));
   return closed ? actions.filter(action => (action.action || action.name) !== "chat.reply") : actions;
 }

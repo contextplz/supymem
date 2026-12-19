@@ -77,7 +77,7 @@ import { ChatActionPendingError } from "@/lib/chatConfirmError";
 import { jobFinished, type ResearchProgress as Progress } from "@/lib/durableJobs";
 import { ResearchProgress } from "@/components/primitives/ResearchProgress";
 import { AgentsTray, browseProgressFor, collapseAgentStatuses, useAgentJobs } from "./AgentsTray";
-import { chatActionIdentity, founderAction, isMarketPlanRequest, isQuestionReply, latestPageMessage, liveActions, planChatActions } from "./chatActionPolicy";
+import { chatActionIdentity, founderAction, questionRequestKind, isQuestionReply, latestPageMessage, liveActions, planChatActions } from "./chatActionPolicy";
 
 type SearchProgress = Progress & { job_id: string };
 
@@ -206,10 +206,11 @@ export function ChatDock({
 }) {
   const local = useLocalMode();
   // Local optimistic sends and older saved lookups lack the server marker.
-  const messages = useMemo(() => local ? rawMessages.map(message =>
-    (message.role === "user" || message.role === "founder") && (!message.kind || message.kind === "text")
-    && isMarketPlanRequest(message.body_md ?? message.text ?? "")
-      ? {...message, kind: "market_plan_request"} : message) : rawMessages, [local, rawMessages]);
+  const messages = useMemo(() => local ? rawMessages.map(message => {
+    if ((message.role !== "user" && message.role !== "founder") || (message.kind && message.kind !== "text")) return message;
+    const kind = questionRequestKind(message.body_md ?? message.text ?? "");
+    return kind ? {...message, kind} : message;
+  }) : rawMessages, [local, rawMessages]);
   const featureVisible = useFeatureVisibility();
   const visibleAction = (action: NonNullable<ChatMessage["actions"]>[number]) =>
     featureVisible("actions", action.confirmation?.action || action.action || action.name || "")
@@ -694,7 +695,7 @@ export function ChatDock({
       return true;
     }
     // A typed command ("skip these, find me people") is a new instruction, sent as normal chat.
-    if (activeQuestion && !(local && isMarketPlanRequest(body ?? composer.draft)) && !leavesIdeaQuestion(body ?? composer.draft)) return submitChoices(activeQuestion, selectedFor(activeQuestion), body ?? composer.draft);
+    if (activeQuestion && !(local && questionRequestKind(body ?? composer.draft)) && !leavesIdeaQuestion(body ?? composer.draft)) return submitChoices(activeQuestion, selectedFor(activeQuestion), body ?? composer.draft);
     const planned = planSend(composer.pending, waiting.current, body ?? composer.draft);
     if (!planned.sendNow) {
       if (planned.queue.length !== waiting.current.length) {
