@@ -134,7 +134,8 @@ def serve(app, listener):
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
     try:
-        wait_for(lambda: server.started, bool, timeout=30)
+        wait_for(lambda: server.started or not thread.is_alive(), bool, timeout=30)
+        assert server.started, "Local HTTP server exited before startup completed"
         with httpx.Client(base_url=f"http://127.0.0.1:{listener.getsockname()[1]}", trust_env=False) as client:
             yield client
     finally:
@@ -153,6 +154,8 @@ def local_stack(tmp_path, monkeypatch):
     from tests.coding_tool_fixtures import private_test_install
 
     private_test_install(monkeypatch, tmp_path)
+    # A real server thread needs its own app lifespan and database, even inside a unit shard.
+    monkeypatch.delenv("COS_TEST_APP_REUSE", raising=False)
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("APP_ROLE", "api")
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
