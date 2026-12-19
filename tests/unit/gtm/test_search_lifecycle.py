@@ -207,11 +207,10 @@ def test_waiting_search_copy_keeps_the_reason_without_claiming_live_percentage(a
     assert "Searching public sources (45%)" in customers.render("venture", view)["body_md"]
 
 
-def test_people_search_results_report_shortfalls_even_with_other_public_sources(search_domain, monkeypatch):
+def test_people_search_results_report_shortfalls_even_with_other_public_sources(search_domain):
     from app.chat import customers
 
     data = search_domain
-    monkeypatch.setattr(customers, "_send_section", lambda *args: ("", []))
     view = {"state": "ready", "job_id": "shortfall-search", "discovery_started": True,
         "icp": {"who": data["audience"], "business_model": data["business_model"]},
         "search_target": {"target_type": "person", "requested_count": 5},
