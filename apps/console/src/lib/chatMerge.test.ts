@@ -118,3 +118,17 @@ test("one approval keeps both the website check and review question in either ar
     }
   }
 });
+
+test("a new action result stays after founder instructions that followed its card", () => {
+  const card = { id: "sample", role: "assistant" as const, kind: "experiment_result", created_at: "2026-12-19T01:55:44Z" };
+  const pivot = { id: "pivot", role: "user" as const, body_md: "Pivot our audience to independent estate agencies", created_at: "2026-12-19T01:58:08Z" };
+  const plan = { id: "plan", role: "assistant" as const, body_md: "Explore viewing requests", created_at: "2026-12-19T01:59:53Z" };
+  const review = { id: "review", role: "assistant" as const, kind: "founder_review", client_request_id: "review-click",
+    reply_to_message_id: card.id, body_md: "Compare five agencies", created_at: "2026-12-19T02:02:07Z" };
+  const saved = [card, pivot, plan, review];
+  const live = mergeChat([{...card, reply_request_ids: ["review-click"]}, {...pivot, role: "founder"}, plan], [review]);
+  for (const messages of [live, mergeChat(live, saved, true), mergeChat([], saved)]) {
+    assert.deepEqual(ids(messages), ids(saved));
+    assert.equal(messages.at(-1)?.reply_to_message_id, card.id);
+  }
+});

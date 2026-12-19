@@ -99,6 +99,9 @@ export function mergeChat(current: ChatMessage[], saved: ChatMessage[], refresh 
       .find(id => id && id !== reply.id && earlier(id));
     if (!anchor) continue;
     const position = ordered.findIndex(message => message.id === reply.id);
+    const source = ordered.findIndex(message => message.id === anchor);
+    // A button on an old card acts on the current plan. Keep its result after any intervening founder turns.
+    if (side(ordered[source]) !== "f" && ordered.slice(source + 1, position).some(message => side(message) === "f")) continue;
     ordered.splice(position, 1);
     ordered.splice(ordered.findIndex(message => message.id === anchor) + 1, 0, reply);
   }
