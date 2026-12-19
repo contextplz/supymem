@@ -149,6 +149,7 @@ async def run(venture_id, text, *, allow_build=True):
     literal = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, phrase[1].split())) + r"(?!\w)", re.I) if phrase else None
     businesses = set()
     statuses = []
+    alternatives: dict[str, tuple[str, list[str]]] = {}
     n = assessed = 0
     for i, page in enumerate(pages):
         finding = findings.get(i)
@@ -183,7 +184,10 @@ async def run(venture_id, text, *, allow_build=True):
             else:
                 status = "Phrase not found in title or excerpt"
                 if supported and finding.verdict == "absent" and not re.search(r"@|https?://|\d[\d .()-]{7,}\d", quote, re.I):
-                    status += f" · Other wording: “{_quoted(quote)}”"
+                    wording = _quoted(quote)
+                    status += f" · Other wording: “{wording}”"
+                    _, domains = alternatives.setdefault(wording.casefold(), (wording, []))
+                    domains.append(citations[i]["label"])
                 statuses.append(status)
         elif finding.verdict == "direct":
             if not supported:
@@ -202,9 +206,9 @@ async def run(venture_id, text, *, allow_build=True):
     if " for evidence that " in query:
         lines[1] += " Checked whether " + _quoted(query.partition(" for evidence that ")[2]) + "."
     actions = []
+    reason = unreachable_target(n, assessed, count, minimum)
     if assessed < count:
         target = f" The target is {minimum} of {count}." if minimum else ""
-        reason = unreachable_target(n, assessed, count, minimum)
         decision = f"Stop. {reason}" if reason else "I held the next step."
         lines.append(f"Incomplete sample.{target} {decision}")
     elif minimum and n < minimum:
@@ -223,6 +227,14 @@ async def run(venture_id, text, *, allow_build=True):
                 actions.append({"label": "Open builds", "href": f"/v/{venture_id}/builds"})
     else:
         lines.append("No numeric stop rule was applied. No build started.")
+    if alternatives and reason:
+        wording, domains = max(alternatives.values(), key=lambda item: len(item[1]))
+        if len(domains) >= 2:
+            sources = ", ".join(domains[:2])
+            if len(domains) > 2:
+                sources += f" and {len(domains) - 2} more"
+            lines.append(f"{len(domains)} businesses used “{wording}” ({sources}). "
+                         "This is an exploratory clue for a separate test. It does not count toward this target.")
     lines.append("Customer interest and payment remain unknown.")
     lines.append("\n".join(f"- {citation['label']} · {status}" for citation, status in zip(citations, statuses, strict=True)))
     return {"body_md": "\n\n".join(lines), "actions": actions,
@@ -317,13 +329,18 @@ async def _custom(venture_id, text, *, allow_build):
     return reply
 
 
-def _follow_up(session, venture, reply):
+def _follow_up(session, venture, reply, saved):
     """Keep advice out of the evidence record and refresh it when a result is reopened."""
-    if not reply.get("citations"):
-        return reply
-    from app.ventures.market_plan import current
+    from app.experiments import ledger
+    from app.ventures.market_plan import NO_SAMPLE_NEXT, current
     from app.tasks.founder_review import review_action
 
+    if saved.state != "concluded":
+        return reply
+    result = ledger._experiment(saved, None)
+    if not result or not result["collected"]:
+        reply["body_md"] += f"\n\n**Next**\n{NO_SAMPLE_NEXT}"
+        return {**reply, "actions": [{"label": "Check capabilities", "href": "/settings/local/capabilities"}]}
     plan = current(session, venture)
     if not plan["evidence"]:
         return reply
@@ -395,7 +412,7 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
             return _follow_up(session, venture, {
                 "body_md": result.get("insight") or "This test was already started. I did not run it again.",
                 "citations": result.get("sources") or [],
-            })
+            }, existing)
         for capability in ("research", "run_for_me_experiments"):
             if blocked := local_capability_reply(capability):
                 return blocked
@@ -427,7 +444,7 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
                 _conclude(session, saved, reply)
                 ledger._invalidate(venture_id)
                 if still_applies:
-                    reply = _follow_up(session, venture, reply)
+                    reply = _follow_up(session, venture, reply, saved)
                 else:
                     reply = {"body_md": "Your idea changed while the check ran. I saved the result with the earlier idea."}
             else:

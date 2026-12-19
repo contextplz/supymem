@@ -84,6 +84,7 @@ def test_real_chat_routes_private_test_once_without_recruitment(local_owner_app,
         plan = client.get(f"/ventures/{venture['id']}/idea-page").json()["market_plan"]
         assert detail["id"] in plan["evidence"][0]["href"]
         assert "no verified sample" in plan["why"].lower()
+        assert "new test" in plan["next"] and "retry" not in plan["next"]
 
 
 def test_stored_trial_drives_the_plan_and_can_be_requested_without_pasting(local_owner_app):  # noqa: F811
@@ -150,6 +151,28 @@ def test_literal_phrase_is_verified_on_the_actual_page(monkeypatch):
     assert "1 matching site " in answer and "Stop" in answer
     assert "co0.example · Match" in answer
     assert "co1.example · Phrase not found" in answer and "co2.example · Phrase not found" in answer
+    assert "exploratory" not in answer.lower()
+
+
+@pytest.mark.parametrize("count,minimum,repeat", [(3, 1, True), (4, 1, False), (4, 2, True)])
+def test_alternative_wording_is_exploratory_only_after_a_stop(monkeypatch, count, minimum, repeat):
+    from app.chat import site_trial
+
+    texts = ["Book a call", "BOOK  A CALL", "A different offer", "Book a call"]
+    pages = [dict(url=f"https://co{i}.example", title=f"Co{i}", excerpt=text) for i, text in enumerate(texts)]
+    review = AsyncMock(return_value={"sites": [
+        dict(site=i, business=f"Co{i}", quote="Book a call" if i == 2 else text,
+             verdict="third_party" if i == 3 else "absent")
+        for i, text in enumerate(texts)]})
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=pages[:count]))
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    monkeypatch.setattr(site_trial, "_llm_json", review)
+    reply = asyncio.run(site_trial.run("v", f"Check {count} public websites of plumbers for the phrase “call me”. "
+                                      f"Stop if fewer than {minimum} sites qualify."))
+    assert reply["measured"] == {"events": 3, "phrase_matches": 0}
+    assert ('2 businesses used “Book a call” (co0.example, co1.example)' in reply["body_md"]) is repeat
+    assert ("exploratory" in reply["body_md"].lower()) is repeat
+    review.assert_awaited_once()
 
 
 def test_print_sample_shows_every_verdict_and_excludes_unverified_firms(monkeypatch):
@@ -197,7 +220,7 @@ def test_print_sample_shows_every_verdict_and_excludes_unverified_firms(monkeypa
     assert review.await_count == 1
 
 
-@pytest.mark.parametrize("interrupted,matches", [(False, 6), (False, 5), (False, 0), (False, 1), ("cancel", 6), ("crash", 6), ("pivot", 6)])
+@pytest.mark.parametrize("interrupted,matches", [(False, 6), (False, 5), (False, 0), (False, 1), ("cancel", 6), ("crash", 6), ("pivot", 6), ("unreadable", 6)])
 def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_app, monkeypatch, interrupted, matches):  # noqa: F811
     from app.chat import site_trial, execute
     from app.chat.conversations import ConversationScope
@@ -264,7 +287,13 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
                 assert not current(session, session.get(Venture, vid))["evidence"]
                 assert session.query(Experiment).filter_by(venture_id=vid, state="concluded").count() == 1
             return
-        if interrupted:
+        failure = "No readable sites" if interrupted == "unreadable" else "interrupted"
+        if interrupted == "unreadable":
+            read.return_value = []
+            result = asyncio.run(site_trial.delegated(vid, "a"))
+            assert failure in result["body_md"] and "new test" in result["body_md"]
+            assert result["actions"] == [{"label": "Check capabilities", "href": "/settings/local/capabilities"}]
+        elif interrupted:
             read.side_effect = asyncio.CancelledError
             with monkeypatch.context() as m:
                 if interrupted == "crash":
@@ -283,7 +312,7 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             result = asyncio.run(site_trial.delegated(vid, "a"))
             assert f"{matches} matching" in result["body_md"]
             if matches == 1:
-                assert "Check 5 more distinct businesses before deciding." in result["body_md"]
+                assert "5 more distinct businesses" in result["body_md"] and "1 more match" in result["body_md"]
             action, = result["actions"]
             assert action.get("action") == "chat.new_conversation", result["body_md"]
             assert action["payload"] == {"privatePrompt": "Run a founder review now."}
@@ -294,7 +323,7 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             assert "**Next**" not in detail["learning"]
         assert asyncio.run(site_trial.delegated(vid, "a")) is None
         again = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
-        assert ("interrupted" if interrupted else f"{matches} matching") in again["body_md"]
+        assert (failure if interrupted else f"{matches} matching") in again["body_md"]
         path = f"/ventures/{vid}/chat"
         thread = client.post(path + "/conversations", json={"idempotency_key": "private-site-sample"}).json()
         with db()() as session:
@@ -304,8 +333,11 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
         monkeypatch.setattr("app.chat.router.local_capability_reply", lambda name: None)
         replay = client.post(path, json={"message": "Run the first test.", "conversation_id": thread["id"],
             "idempotency_key": "replay-site-test"})
-        assert replay.status_code == 200 and ("interrupted" if interrupted else f"{matches} matching") in replay.json()["body_md"]
+        assert replay.status_code == 200 and (failure if interrupted else f"{matches} matching") in replay.json()["body_md"]
         assert read.await_count == 1
+        if interrupted:
+            assert "new test" in replay.json()["body_md"]
+            assert replay.json()["actions"][0]["href"] == "/settings/local/capabilities"
         if matches == 1:
             run_review = AsyncMock(return_value={"body_md": "Review of the partial sample", "actions": [], "kind": "founder_review"})
             monkeypatch.setattr("app.tasks.founder_review.run_now", run_review)
@@ -322,6 +354,7 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             if matches == 5:
                 assert review["experiment"]["measured"] == {"events": 5, "signal_matches": 5}
                 assert "Unknown · supporting quote not verified" in result["body_md"]
+                assert "1 more distinct business" in plan["next"] and "match target is met" in plan["next"]
             assert ("no verified sample" if interrupted else f"{matches} of {assessed}") in plan["why"] and plan["next"] != selected
 
             assert review["market_plan"] == plan
@@ -329,7 +362,8 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             if not interrupted:
                 if not matches:
                     learning = review["experiment"]["untrusted"]["learning"]
-                    assert learning.count("We repair leaking taps.") == 5
+                    assert learning.count("Other wording: “We repair leaking taps.”") == 5
+                    assert "5 businesses used" in learning and "exploratory" in learning.lower()
                     assert "Ask for an estimate" not in learning
                     assert "0 matching sites" in learning
                 assert "cannot establish demand" in plan["why"]

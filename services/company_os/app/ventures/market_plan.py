@@ -124,6 +124,10 @@ def unreachable_target(matches: int, assessed: int, goal: int, target: int) -> s
     return f"Even if every remaining site qualifies, at most {maximum:g} of {goal:g} can match."
 
 
+NO_SAMPLE_NEXT = ("Check website access and the customer criteria before requesting a new test. "
+                  "Reopening this result will not read sites again.")
+
+
 def _website_result(saved, measured):
     rule = saved["spec"]
     goal = rule.get("min_sample")
@@ -132,8 +136,7 @@ def _website_result(saved, measured):
     total, matches = saved["collected"], measured.get(rule["metric"])
     if (not ledger._number(matches, integer=True) or not goal or not total or not matches <= total <= goal
             or target is not None and (not ledger._number(target, integer=True) or not 0 < target <= goal)):
-        return ("The website check is incomplete.", "There is no verified sample.",
-                "Check the search results and the access settings before retrying.")
+        return ("The website check is incomplete.", "There is no verified sample.", NO_SAMPLE_NEXT)
     signal = "showed the phrase in the title or excerpt" if literal else "met the stated criterion"
     detail = f"{matches:g} of {total:g} assessed sites {signal}."
     if target is None:
@@ -144,8 +147,11 @@ def _website_result(saved, measured):
         reason = unreachable_target(matches, total, goal, target)
         if not reason:
             unit = "business" if goal - total == 1 else "businesses"
+            needed = max(0, target - matches)
+            remaining = (f"The sample needs at least {needed:g} more {'match' if needed == 1 else 'matches'}."
+                         if needed else "The match target is met, but the sample is incomplete.")
             return ("The sample is incomplete.", detail,
-                    f"Check {goal - total:g} more distinct {unit} before deciding.")
+                    f"Check {goal - total:g} more distinct {unit} against the same rule. {remaining}")
         detail += " " + reason
     if matches < target:
         return ("Stop using this phrase to find buyers." if literal else "Stop this test before building.", detail,
