@@ -800,7 +800,7 @@ def test_db_contention_never_blocks_the_tick_event_loop(inbox_db, monkeypatch):
     data = inbox_db
     consent_all(data)
     main_thread = get_ident()
-    calls, waiting, release = set(), Event(), Event()
+    calls, release = set(), Event()
     for module, names in ((data.store, ("enabled", "cleanup")), (data.briefing,
             ("_snapshot", "_mailbox_ref", "_claim", "_authority", "_reserve", "_target_workspace", "_store_poll", "_release", "deliver", "offer_consent"))):
         for name in names:
@@ -810,18 +810,25 @@ def test_db_contention_never_blocks_the_tick_event_loop(inbox_db, monkeypatch):
                 calls.add(_name)
                 return _original(*args, **kwargs)
             monkeypatch.setattr(module, name, checked)
-    original_lock = data.store.serialize_writes
-    def contended(session, **kwargs):
-        if not waiting.is_set():
-            waiting.set()
-            assert release.wait(5)
-        return original_lock(session, **kwargs)
-    monkeypatch.setattr(data.store, "serialize_writes", contended)
-
     async def heartbeat_while_locked():
+        from concurrent.futures import ThreadPoolExecutor
+
+        loop = asyncio.get_running_loop()
+        # The heartbeat must not need a free worker while the database owns the only one.
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        waiting = asyncio.Event()
+        original_lock = data.store.serialize_writes
+
+        def contended(session, **kwargs):
+            if not release.is_set():
+                loop.call_soon_threadsafe(waiting.set)
+                assert release.wait(5)
+            return original_lock(session, **kwargs)
+
+        monkeypatch.setattr(data.store, "serialize_writes", contended)
         task = asyncio.create_task(data.briefing.tick(now=NOW))
         try:
-            assert await asyncio.to_thread(waiting.wait, 5)
+            await asyncio.wait_for(waiting.wait(), timeout=30)
             await asyncio.sleep(0)
             assert not task.done()
         finally:
