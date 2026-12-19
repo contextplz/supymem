@@ -287,13 +287,15 @@ def test_page_refresh_keeps_queued_and_running_search_snapshot_and_founder_edit_
         notices = list(session.scalars(select(ChatMessage).where(ChatMessage.venture_id == data["vid"])))
         assert len(notices) == 1
         notice = notices[0]
+        assert "found nothing usable" in notice.body_md
         if is_local():
-            assert "You found 0 contacts. You have 0 email drafts. Nothing was sent." in notice.body_md
-            assert "Search again" in notice.body_md
-            assert any(action.get("action") == "gtm.find" and action["payload"]["retry"] is True
-                       for action in json.loads(notice.actions_json))
-        else:
-            assert "found nothing usable" in notice.body_md
+            assert data["audience"] in notice.body_md
+            assert "Nothing is posted or sent." in notice.body_md
+            actions = json.loads(notice.actions_json)
+            searches = [a["payload"]["query"] for a in actions if a.get("action") == "openworker_search"]
+            assert len(searches) == 2 and all(data["audience"] in query for query in searches)
+            assert any(a.get("action") == "contacts.preview" for a in actions)
+            assert not any(a.get("action") == "gtm.find" for a in actions)
     assert calls == [(data["audience"], data["problem"])]
 
     _expire_search_replay(data, payload["_job_id"])
