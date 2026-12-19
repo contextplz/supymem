@@ -43,6 +43,8 @@ async def test_teardown_refuses_connected_workspace(tmp_path, monkeypatch) -> No
         workspace_id=ws.id,
         provider="linear",
         auth_kind="api_key",
+        external_account="test-team",
+        token="synthetic-teardown-only",
     )
     with pytest.raises(ConnectionBackedTeardown):
         await teardown_venture(vid)
