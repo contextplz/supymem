@@ -549,6 +549,8 @@ def test_local_read_uses_current_details_before_optional_report_refresh(env, mon
     assert "Old " not in json.dumps(page) and "PRIVATE" not in json.dumps(data)
     assert page["summary"] == next(item["summary"] for item in data["history"] if item["current"])
     assert "Law firms" in data["market_plan"]["plan"]
+    assert page["offer"] not in data["market_plan"]["next"]
+    assert "private" in data["market_plan"]["next"]
 
 
 @pytest.mark.parametrize("origin", ["studios", "copy"])

@@ -65,9 +65,9 @@ def current(session, venture):
 
         customer, offer = (_shown(fields.get(key)) for key in ("customer", "offer"))
         if customer and offer:
-            plan["plan"] = f"Test whether {customer} will commit to a pilot."
-            plan["next"] = (f"Prepare a pilot offer for “{offer}”. Before contacting anyone, "
-                            "choose how many buyers to ask and how many bookings would justify building.")
+            plan["plan"] = f"Test the offer for {customer} before asking for a commitment."
+            plan["next"] = ("Run a private example against the success criteria. "
+                            "Show where it fails and what a real buyer would still need to confirm.")
         elif customer and fields.get("_pivot"):
             plan["plan"] = f"Find a recurring problem for {customer} before choosing an offer."
             plan["next"] = (f"Look for a task that {customer} repeatedly do by hand. "
