@@ -225,3 +225,16 @@ async def test_local_stream_refuses_captured_platform_provider(local_app, monkey
     with pytest.raises(ProviderCallError, match="Keys and connections"):
         sole.require_env_api_key(cfg)
     network.assert_not_called()
+
+
+async def test_tool_needs_an_installed_handler_even_when_allowed(local_app, monkeypatch):
+    from app.runtime.handlers import install_handlers
+    from app.runtime.toolbus import ToolBus
+
+    policy = SimpleNamespace(check=AsyncMock(return_value=SimpleNamespace(decision="allow")))
+    bus = ToolBus(warden=policy)
+    assert await bus.call("list_agents", {}) == {"ok": False, "error": "unknown_tool", "tool": "list_agents"}
+    monkeypatch.setattr("app.org.summary.resolve_org", lambda _: {"agents": [{"name": "Charlie"}]})
+    install_handlers(bus)
+    reply = await bus.call("list_agents", {})
+    assert reply["ok"] and reply["result"]["agents"][0]["name"] == "Charlie"
