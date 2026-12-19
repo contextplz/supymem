@@ -255,3 +255,19 @@ def test_long_homepage_includes_observed_workflow_and_eligibility(sample, audien
     assert quote in excerpt and "Independent business in Leeds." in excerpt
     assert "Acorn Services Ltd." in excerpt and len(excerpt) <= 1800
     assert condition not in excerpt
+
+
+@pytest.mark.parametrize("business,location", [
+    ("independent tailors in France", "A family-owned studio based in Lyon."),
+    ("independent couriers in Australia", "Our headquarters are located in Perth."),
+])
+def test_eligibility_can_come_from_a_company_description_not_the_country_name(business, location):
+    from app.research.site_sample import _passages
+
+    query = f"public websites of {business} for evidence that customers can track their orders"
+    quote = "You can track your order online."
+    page = ("Services " * 160 + business + " directory " * 150 + location
+            + " services" * 180 + quote + " delivery" * 200)
+    excerpt = _passages(page, "", query)
+    assert location in excerpt and quote in excerpt
+    assert len(excerpt) <= 1800

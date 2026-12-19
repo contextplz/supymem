@@ -99,10 +99,14 @@ def _evidence_passages(text: str, audience: str, condition: str) -> str:
     # Prefer distinctive terms over repeated navigation and category labels.
     frequency = Counter(word for _, words in windows for word in words)
     business = terms(audience)
-    for wanted in (terms(condition) - business, business):
+    # A business may name its city without naming the country in the query.
+    location = re.search(r"\b(?:based in|headquartered in|located in|head office in)\b", text, re.I)
+    if location:
+        spans.append((max(0, location.start() - 100), location.start() + 120))
+    for wanted, padding in ((terms(condition) - business, 110), (business, 0 if location else 110)):
         start, found = max(windows, key=lambda item: sum(1 / frequency[w] for w in wanted & item[1]))
         if wanted & found:
-            spans.append((max(0, start - 110), min(len(text), start + 330)))
+            spans.append((max(0, start - padding), start + 220 + padding))
             for left, right in spans:
                 business -= terms(text[left:right])
     merged = []
