@@ -235,6 +235,38 @@ def start_product(core, native, domain, *, legacy_pin=None):
 
 
 @pytest.mark.parametrize("domain", DOMAINS, ids=["b2b", "consumer"])
+def test_value_gate_admits_both_builds_with_pinned_codex(local_stack, monkeypatch, domain):
+    core, _, bin_dir = local_stack
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    from local_value_journey import AcceptanceFailure, Client, ValueJourney, prepare_fake_coding_tool
+
+    monkeypatch.setenv("SUPYMEM_TEST_FAKE_CODING_TOOL", "1")
+    prepare_fake_coding_tool(bin_dir, [True])
+    client = Client(str(core.base_url), 30)
+    journey = ValueJourney(client, SimpleNamespace(timeout=30))
+    journey.venture = saved_venture(core, domain)
+    journey.connect(bin_dir / "codex")
+    journey.capability_list()
+    journey.build_page()
+
+    page = client.request("GET", journey.path(f"/pagebuilder/jobs/{journey.page_job_id}"))
+    order_path = journey.path(f"/device-work-orders/{page['order_id']}")
+    order = client.request("GET", order_path)
+    assert order["state"] == "approved" and not order.get("claimed_at")
+    with pytest.raises(AcceptanceFailure, match="You already have a build on this computer"):
+        journey.start_product()
+
+    cancelled = client.request("POST", order_path + "/cancel", {"review_digest": order["review_digest"]})
+    assert cancelled["state"] == "cancelled"
+    try:
+        journey.start_product()
+        assert journey.product_order
+    finally:
+        if journey.product_order:
+            client.request("POST", journey.product_order + "/cancel")
+
+
+@pytest.mark.parametrize("domain", DOMAINS, ids=["b2b", "consumer"])
 def test_chat_coding_tool_builds_and_previews_product(local_stack, domain):
     core, native, bin_dir = local_stack
     pin = bin_dir / "coding-tools/codex.json"

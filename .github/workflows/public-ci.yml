@@ -49,6 +49,9 @@ jobs:
         run: PUBLIC_CHECK_PYTHON=.venv/bin/python bash scripts/check_public.sh --check-tree
       - name: Provision the sealed landing renderer
         run: .venv/bin/python scripts/ci_install_playwright.py
+      - name: Check both coding tool builds in a fresh server process
+        if: matrix.shard == 1
+        run: .venv/bin/python -m pytest -q tests/integration/test_local_coding_cli.py -k test_value_gate_admits_both_builds_with_pinned_codex
       - name: Local SQLite unit shard
         env:
           COMPANY_OS_DATA_DIR: ${{ runner.temp }}/supymem-unit

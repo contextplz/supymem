@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.test_local_coding_cli import DOMAINS, local_stack, saved_venture
 from tests.unit.test_local_mode import local_owner_app
 
 
@@ -499,40 +498,6 @@ def test_value_gate_builds_with_consent_and_checks_both_results(value_journey, s
     assert requests[2]["message"] == "Build my landing page with Codex"
     assert requests[8]["message"] == f"Build the first version of {name} with Codex"
     assert output.read_text() == page
-
-
-@pytest.mark.parametrize("domain", DOMAINS, ids=["b2b", "consumer"])
-def test_value_gate_admits_both_builds_with_pinned_codex(local_stack, monkeypatch, domain):
-    from types import SimpleNamespace
-
-    core, _, bin_dir = local_stack
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
-    from local_value_journey import AcceptanceFailure, Client, ValueJourney, prepare_fake_coding_tool
-
-    monkeypatch.setenv("SUPYMEM_TEST_FAKE_CODING_TOOL", "1")
-    prepare_fake_coding_tool(bin_dir, [True])
-    client = Client(str(core.base_url), 30)
-    journey = ValueJourney(client, SimpleNamespace(timeout=30))
-    journey.venture = saved_venture(core, domain)
-    journey.connect(bin_dir / "codex")
-    journey.capability_list()
-    journey.build_page()
-
-    page = client.request("GET", journey.path(f"/pagebuilder/jobs/{journey.page_job_id}"))
-    order_path = journey.path(f"/device-work-orders/{page['order_id']}")
-    order = client.request("GET", order_path)
-    assert order["state"] == "approved" and not order.get("claimed_at")
-    with pytest.raises(AcceptanceFailure, match="You already have a build on this computer"):
-        journey.start_product()
-
-    cancelled = client.request("POST", order_path + "/cancel", {"review_digest": order["review_digest"]})
-    assert cancelled["state"] == "cancelled"
-    try:
-        journey.start_product()
-        assert journey.product_order
-    finally:
-        if journey.product_order:
-            client.request("POST", journey.product_order + "/cancel")
 
 
 @pytest.mark.parametrize("opt_in, switch, packaged, frozen, allowed", [
