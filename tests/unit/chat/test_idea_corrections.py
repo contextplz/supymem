@@ -1046,10 +1046,14 @@ def test_a_full_sentence_name_answer_reaches_the_venture(client):
 
 
 @pytest.mark.parametrize("confirmed", [True, False])
-def test_pivot_keeps_the_current_offer_and_requires_an_unconditional_request(client, confirmed):
+@pytest.mark.parametrize("suggested", [False, True])
+def test_pivot_keeps_only_independent_offers_and_requires_an_unconditional_request(client, confirmed, suggested):
     import json
     from datetime import timedelta
 
+    from app.db.models import Venture, VentureDocument
+    from app.idea.agent import SUGGESTED_CHOICE_NOTE
+    from app.ventures.founder_facts import read
     from app.db.supymem_models import IdeaRevision, IdeaSession
     from app.state import db
     from core.clock import utcnow
@@ -1066,9 +1070,19 @@ def test_pivot_keeps_the_current_offer_and_requires_an_unconditional_request(cli
                 confirmed_revision_id=rid if confirmed else None, confirmed_at=now if confirmed else None,
                 created_at=created, updated_at=now - timedelta(days=index)))
             session.flush()
+            fields = {"offer": offer, "customer": "design agencies", "problem": "Overcharges",
+                      "pricing_hypothesis": "$99/month", "first_user_path": "referrals"}
+            if suggested:
+                fields["summary"] = f"{offer} for design agencies"
+                fields["assumptions"] = [f"{SUGGESTED_CHOICE_NOTE}: {fields['summary']}"]
+                fields["_onboarding_completed"] = ["offer", "customer"]
+                if not index:
+                    intake = {"extracted": {"idea": fields["summary"], "audience": fields["customer"]},
+                              "prefill_answers": {key: fields[key] for key in ("offer", "customer", "problem")}}
+                    session.merge(VentureDocument(id=f"intake_decision:{vid}", venture_id=vid,
+                        kind="intake_decision", title="Intake", body_md=json.dumps(intake), created_at=now, updated_at=now))
             session.add(IdeaRevision(id=rid, session_id=sid, workspace_id=wid, venture_id=vid, rev=1,
-                source="agent", summary=offer, structured=json.dumps({"offer": offer, "customer": "design agencies",
-                "problem": "Overcharges", "pricing_hypothesis": "$99/month", "first_user_path": "referrals"}),
+                source="agent", summary=offer, structured=json.dumps(fields),
                 created_at=created))
         session.commit()
 
@@ -1091,7 +1105,20 @@ def test_pivot_keeps_the_current_offer_and_requires_an_unconditional_request(cli
     assert "small law firms" in receipt["body_md"] and "Audit freight" not in receipt["body_md"]
     after = page()
     current = next(item for item in after["history"] if item["current"])
-    assert "small law firms" in current["summary"] and "Check invoices" in current["summary"]
+    assert "small law firms" in current["summary"]
     assert "agencies declined" in current["reason"]
+    if suggested:
+        assert "Check invoices" in next(item for item in after["history"] if item["id"] == "revision0")["summary"]
+        assert after["market_plan"]["next"] in receipt["body_md"]
+        assert "small law firms" in after["market_plan"]["next"]
+        with db()() as session:
+            facts = read(session, session.get(Venture, vid))
+            assert facts["audience"]["value"] == "small law firms"
+            assert not facts["problem"]["value"]
+        for text in (receipt["body_md"], current["summary"], after["market_plan"]["next"],
+                     _say(client, vid, "Show our current market plan")["body_md"]):
+            assert "Check invoices" not in text and "Overcharges" not in text
+        return
+    assert "Check invoices" in current["summary"]
     assert "Check invoices" in after["market_plan"]["next"]
     assert "Check invoices" in _say(client, vid, "Show our current market plan")["body_md"]

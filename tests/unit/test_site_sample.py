@@ -84,12 +84,14 @@ def test_limits_also_bound_fetches(sample, limit, count):
     assert len(rows) == len(calls) == count
 
 
-def test_real_reader_keeps_navigation_and_final_url_with_mock_http(monkeypatch):
+@pytest.mark.parametrize("markup", [b"", b"layout " * 6500], ids=["short", "large-markup"])
+def test_real_reader_keeps_navigation_and_final_url_with_mock_http(monkeypatch, markup):
     import httpx
 
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     load_company_os_app()
     from app.credits import metered
+    from app.signals import local_reader
     from app.research import local_providers, site_sample
     from core.research_web import guard
 
@@ -112,7 +114,11 @@ def test_real_reader_keeps_navigation_and_final_url_with_mock_http(monkeypatch):
             return httpx.Response(302, headers={"location": url + "home"}, stream=httpx.ByteStream(b""))
         body = b"""<html><head><title>Magnolia</title></head><body>
             <nav><a href="/catalog.pdf"><img alt="Our offers"></a></nav>
-            <main>Available in Kochi</main></body></html>"""
+            <main class="LAYOUT">Available in Kochi</main>
+            <aside style="display:none">Hidden block</aside>
+            <script type="application/ld+json">Not visible</script>
+            <section>We provide a digital proof for your approval before printing.</section>
+            </body></html>""".replace(b"LAYOUT", markup)
         return httpx.Response(200, headers={"content-type": "text/html"}, stream=httpx.ByteStream(body))
 
     original = httpx.Client
@@ -121,7 +127,13 @@ def test_real_reader_keeps_navigation_and_final_url_with_mock_http(monkeypatch):
     row, = asyncio.run(site_sample.read_sites("regional suppliers", 1))
     assert row["url"] == url + "home" and row["title"] == "Magnolia"
     assert "Our offers" in row["excerpt"] and "PDF" in row["excerpt"] and "Kochi" in row["excerpt"]
+    assert "We provide a digital proof for your approval before printing." in row["excerpt"]
+    assert "Hidden block" not in row["excerpt"] and "Not visible" not in row["excerpt"]
     assert "/robots.txt" in requests and "/catalog.pdf" not in requests
+    if markup:
+        # A separate raw reader consumer still sees the original, bounded markup.
+        raw = local_reader._basic_read(url, False).json()["data"]["rawHtml"]
+        assert "layout " in raw and len(raw) <= 40000
 
 
 def test_credit_error_stops_later_batches(sample):
@@ -175,8 +187,9 @@ def test_builtin_can_expand_a_short_sample_without_revisiting_sites(sample):
     assert len(set(searches)) == 2 and all("Oregon" in q and "pricing" not in q for q in searches)
 
 
-def test_phrase_check_preserves_the_whole_segment_but_not_the_answer(sample):
-    query = "public websites of advisers for freelancers in Chicago for the phrase “fixed price”"
+@pytest.mark.parametrize("criterion", ["the phrase “fixed price”", "evidence that clients pay a fixed price"])
+def test_search_preserves_the_whole_segment_but_not_the_answer(sample, criterion):
+    query = "public websites of advisers for freelancers in Chicago for " + criterion
     sample({}, 6, query=query)
     sample.search.assert_awaited_once()
     search = sample.search.await_args.args[0]
@@ -224,3 +237,21 @@ def test_clipping_does_not_invent_a_phrase_match(text):
     from app.research.site_sample import _passages
 
     assert not re.search(r"\bsign up\b", _passages(text, "sign up"))
+
+
+@pytest.mark.parametrize("audience,condition,quote", [
+    ("independent custom printers in Leeds", "customers approve a digital proof before printing begins",
+     "We provide a digital proof for your approval before printing."),
+    ("repair shops in Leeds", "customers receive a written estimate before repairs",
+     "You receive a written estimate before repairs start."),
+])
+def test_long_homepage_includes_observed_workflow_and_eligibility(sample, audience, condition, quote):
+    query = f"public websites of {audience} for evidence that {condition}"
+    page = ("<h1>Acorn Services</h1>" + " products" * 350 + "<p>Independent business in Leeds.</p>"
+            + " more products" * 300 + f"<p>{quote}</p>" + " stock" * 750 + "<footer>Acorn Services Ltd.</footer>")
+    rows, calls = sample({"https://acorn.example": (page, {})}, 1, query=query)
+    excerpt = rows[0]["excerpt"]
+    assert calls == ["https://acorn.example"] and condition not in sample.search.await_args.args[0]
+    assert quote in excerpt and "Independent business in Leeds." in excerpt
+    assert "Acorn Services Ltd." in excerpt and len(excerpt) <= 1800
+    assert condition not in excerpt

@@ -59,7 +59,24 @@ def revision_fields(revision):
         fields = json.loads(revision.structured or "{}") if revision else {}
     except (TypeError, ValueError):
         return {}
-    return fields if isinstance(fields, dict) else {}
+    from app.idea.agent import direction_fields
+    return direction_fields(fields) if isinstance(fields, dict) else {}
+
+
+def current_intake(session, venture_id, fields):
+    """Don't reintroduce a superseded offer through the original onboarding answers."""
+    from app.db.models import VentureDocument
+    from app.ventures.startup_review import _json
+
+    row = session.get(VentureDocument, f"intake_decision:{venture_id}")
+    intake = _json(row.body_md) if row and row.venture_id == venture_id and row.kind == "intake_decision" else {}
+    initial = intake.get("prefill_answers") or {}
+    customer = (fields.get("_answered_fields") or {}).get("customer")
+    if (customer and initial.get("customer") and initial.get("offer")
+            and customer.casefold() != initial["customer"].casefold()
+            and (intake.get("extracted") or {}).get("idea") == f"{initial['offer']} for {initial['customer']}"):
+        return {}
+    return intake
 
 
 def _is_idea_control(text):
@@ -119,7 +136,7 @@ def current_idea(venture, *, session=None, for_display=False) -> str:
         parts.append("Earlier creation brief (may be outdated): " + venture.raw_idea)
     if for_display and not parts and isinstance(fields.get("summary"), str) and fields["summary"].strip():
         return shown(fields["summary"].strip())
-    if not founder and revision and not fields.get("_missing_idea_summary") and (revision.summary or "").strip() and not _is_idea_control(revision.summary) and not (for_display and parts):
+    if not founder and revision and not fields.get("_missing_idea_summary") and not fields.get("_pivot") and (revision.summary or "").strip() and not _is_idea_control(revision.summary) and not (for_display and parts):
         parts.append(("Summary (current fields above win on conflict): " if parts else "") + shown(revision.summary.strip()))
     return "\n".join(parts) if parts else shown(venture.raw_idea or "")
 

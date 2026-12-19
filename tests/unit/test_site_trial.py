@@ -197,7 +197,7 @@ def test_print_sample_shows_every_verdict_and_excludes_unverified_firms(monkeypa
     assert review.await_count == 1
 
 
-@pytest.mark.parametrize("interrupted,matches", [(False, 6), (False, 0), (False, 1), ("cancel", 6), ("crash", 6), ("pivot", 6)])
+@pytest.mark.parametrize("interrupted,matches", [(False, 6), (False, 5), (False, 0), (False, 1), ("cancel", 6), ("crash", 6), ("pivot", 6)])
 def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_app, monkeypatch, interrupted, matches):  # noqa: F811
     from app.chat import site_trial, execute
     from app.chat.conversations import ConversationScope
@@ -213,6 +213,9 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
     import json
 
     selected = "Check 6 public websites of plumbers for the phrase “request a callback”. Stop if fewer than 2 sites qualify."
+    if matches == 5:
+        # Five literal quotes support the workflow in other words. The invented sixth cannot count.
+        selected = "Check 6 public websites of plumbers for evidence that customers can ask for a phone call. Stop if fewer than 2 sites qualify."
     with company_os_test_client(local_owner_app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         venture = client.post("/ventures", json={"raw_idea": "Callback tools for plumbers", "start": False}).json()
         vid = venture["id"]
@@ -315,7 +318,10 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             assert session.query(Experiment).filter_by(venture_id=vid, state="concluded").count() == 1
             plan = current(session, session.get(Venture, vid))
             assert plan["state"] == "explore"
-            assessed = 1 if matches == 1 else 6
+            assessed = matches if matches in (1, 5) else 6
+            if matches == 5:
+                assert review["experiment"]["measured"] == {"events": 5, "signal_matches": 5}
+                assert "Unknown · supporting quote not verified" in result["body_md"]
             assert ("no verified sample" if interrupted else f"{matches} of {assessed}") in plan["why"] and plan["next"] != selected
 
             assert review["market_plan"] == plan
@@ -328,7 +334,7 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
                     assert "0 matching sites" in learning
                 assert "cannot establish demand" in plan["why"]
                 assert plan["next"] in result["body_md"] and plan["next"] in replay.json()["body_md"]
-                if matches != 1:
+                if assessed == 6:
                     assert ("interview" if matches else "different observable sign") in plan["next"]
                 private, = replay.json()["actions"]
                 assert private["action"] == "routines.create"

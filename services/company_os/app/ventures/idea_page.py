@@ -174,20 +174,40 @@ def _shown(value) -> str:
     return "" if text == UNKNOWN else text
 
 
-def _decisions(session, venture, summaries: dict[str, str]) -> list[dict]:
+def _past_website_checks(session, venture, current, results) -> dict[str, list[dict]]:
+    """Use the recorded revision, never a similar audience or a matching phrase."""
+    from app.experiments import ledger
+    from app.ventures import market_plan
+
+    groups = {}
+    now = utcnow()
+    for row in results:
+        if not row.ended_at or as_utc(row.ended_at) > now:
+            continue
+        ctx = ledger._ctx(row)
+        spec = ctx.get("spec")
+        if (ctx.get("runner") != "system" or ctx.get("evidence_type") or not isinstance(spec, dict)
+                or spec.get("runner") != "scan" or spec.get("metric") not in ("phrase_matches", "signal_matches")):
+            continue
+        origin = spec.get("direction")
+        if not isinstance(origin, str) or not origin or (current and origin == current.id):
+            continue
+        if (current and row.id == market_plan.website_check_id(venture.id, row.hypothesis)
+                and market_plan.same_website_check(session, current, row)):
+            continue
+        groups.setdefault(origin, []).append(row)
+    return {rid: market_plan.decide(venture.id, rows, rid)["evidence"] for rid, rows in groups.items()}
+
+
+def _decisions(session, venture, summaries: dict[str, str], results) -> list[dict]:
     from urllib.parse import quote
 
-    from app.db.supymem_models import Experiment
-    from app.experiments import ledger
     from app.idea.service import loads
 
     docs = session.scalars(select(VentureDocument).where(
         VentureDocument.venture_id == venture.id, VentureDocument.kind == "experiment_decision")).all()
     if not docs:
         return []
-    results = {test.id: test for test in session.scalars(select(Experiment).where(
-        Experiment.workspace_id == venture.workspace_id, Experiment.venture_id == venture.id,
-        Experiment.kind == ledger.KIND, Experiment.state == "concluded"))}
     entries = []
     for doc in docs:
         data = loads(doc.provenance_json)
@@ -226,10 +246,15 @@ def history(session, venture: Venture) -> list[dict]:
 
 def _directions(session, venture: Venture) -> tuple[list[dict], dict | None]:
     """Read saved directions without chat turns or founder summaries, which can contain raw replies."""
-    from app.db.supymem_models import IdeaRevision, IdeaSession, ValidationRun
+    from app.db.supymem_models import Experiment, IdeaRevision, IdeaSession, ValidationRun
+    from app.experiments import ledger
     from app.ventures.current_idea import current_revision, revision_fields
 
     current = current_revision(venture, session)
+    results = {test.id: test for test in session.scalars(select(Experiment).where(
+        Experiment.workspace_id == venture.workspace_id, Experiment.venture_id == venture.id,
+        Experiment.kind == ledger.KIND, Experiment.state == "concluded"))}
+    checks = _past_website_checks(session, venture, current, results.values())
     details = None
     revisions = session.execute(select(IdeaRevision, IdeaSession).join(IdeaSession).where(
         IdeaRevision.workspace_id == venture.workspace_id, IdeaRevision.venture_id == venture.id,
@@ -279,9 +304,9 @@ def _directions(session, venture: Venture) -> tuple[list[dict], dict | None]:
                     changes.append(f"{label} · {old} → {new}" if old and new else
                                    f"{label} · {new}" if new else f"{label} removed · {old}")
             if not changes and entries[-1]["summary"] == summary:
-                if not is_current and not confirmed:
+                if not is_current and not confirmed and not checks.get(revision.id):
                     continue
-                if not entries[-1]["confirmed"] and not entries[-1]["current"]:
+                if not entries[-1]["confirmed"] and not entries[-1]["current"] and not entries[-1]["evidence"]:
                     duplicate = entries.pop()
                     changes, reason = duplicate["changes"], reason or duplicate["reason"]
         source = "Confirmed idea" if confirmed else "Draft" if is_current else "Idea revision"
@@ -289,14 +314,14 @@ def _directions(session, venture: Venture) -> tuple[list[dict], dict | None]:
             source = "Pivot confirmed" if confirmed else "Pivot draft"
         entries.append({"id": revision.id, "summary": summary, "created_at": as_utc(revision.created_at).isoformat(),
                         "source": source, "changes": changes, "reason": reason, "current": is_current,
-                        "confirmed": confirmed, "evidence": []})
+                        "confirmed": confirmed, "evidence": checks.get(revision.id, [])})
         previous, last_headline, last_reason = values, headline, explicit
     original = _shown(venture.raw_idea)
     if original and (not entries or entries[0]["summary"] != original):
         entries.insert(0, {"id": venture.id, "summary": original, "created_at": as_utc(venture.created_at).isoformat(),
                            "source": "Original idea", "changes": [], "reason": "", "current": not entries,
                            "confirmed": False, "evidence": []})
-    entries.extend(_decisions(session, venture, summaries))
+    entries.extend(_decisions(session, venture, summaries, results))
     return sorted(reversed(entries), key=lambda entry: entry["created_at"], reverse=True), details
 
 
@@ -326,6 +351,11 @@ def read_for(venture_id: str, subject: str | None) -> dict:
                 saved["page"] = {**report, **details}
                 saved["updated_at"] = at
             saved["market_plan"] = market_plan.current(session, venture)
+            if details and saved["page"].get("what_we_know"):
+                # The generated report may still include results from every prior direction.
+                active = {item["href"] for item in saved["market_plan"]["evidence"]}
+                saved["page"]["what_we_know"] = [item for item in saved["page"]["what_we_know"]
+                                                  if item.get("href") in active]
     return {"venture_id": venture_id, **saved}
 
 

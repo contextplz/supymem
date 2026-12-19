@@ -199,6 +199,8 @@ async def run(venture_id, text, *, allow_build=True):
     unit = "site" if n == 1 else "sites"
     lines = [f"**{n} matching {unit} · {assessed} of {count} assessed**" if assessed else "**No verified sample**",
              f"Read {len(pages)} public sites." + (f" Checked for “{_quoted(phrase[1])}”." if phrase else "")]
+    if " for evidence that " in query:
+        lines[1] += " Checked whether " + _quoted(query.partition(" for evidence that ")[2]) + "."
     actions = []
     if assessed < count:
         target = f" The target is {minimum} of {count}." if minimum else ""
@@ -233,9 +235,9 @@ async def delegated(venture_id: str, revision_id: str) -> dict | None:
 
 
 async def requested_run(venture_id: str, text: str, trial: str) -> dict:
-    from app.intake.smart import is_website_test
+    from app.intake.smart import website_test_metric
 
-    if text == trial or not is_website_test(trial):
+    if text == trial or not website_test_metric(trial):
         return await _custom(venture_id, trial, allow_build=text == trial)
     reply = await _selected(venture_id, manual=trial)
     if not reply:
@@ -319,27 +321,14 @@ def _follow_up(session, venture, reply):
     """Keep advice out of the evidence record and refresh it when a result is reopened."""
     if not reply.get("citations"):
         return reply
-    from app.chat.conversations import current_conversation
-    from app.chat.execute import local_capability_reply
-    from app.tasks import founder_review, routines
     from app.ventures.market_plan import current
+    from app.tasks.founder_review import review_action
 
     plan = current(session, venture)
     if not plan["evidence"]:
         return reply
     reply["body_md"] += f"\n\n**Next**\n{plan['next']}"
-    prompt = "Run a founder review now."
-    for name in ("routines", *routines.LOCAL_CAPABILITIES[founder_review.SKILL]):
-        if blocked := local_capability_reply(name):
-            reply["body_md"] += f"\n\nFor a private review: {blocked['body_md']}"
-            return {**reply, "actions": blocked["actions"]}
-    chat = current_conversation()
-    if chat and chat.visibility == "private" and chat.venture_id == venture.id and chat.workspace_id == venture.workspace_id:
-        action = {"label": "Run private review", "action": "routines.create", "payload": {"goal": prompt}}
-    else:
-        action = {"label": "Open review draft in private chat", "action": "chat.new_conversation",
-                  "payload": {"privatePrompt": prompt}}
-    return {**reply, "actions": [action]}
+    return review_action(venture, reply)
 
 
 async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "") -> dict | None:
@@ -353,7 +342,7 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
     from app.db.models import Job, Venture
     from app.db.supymem_models import Experiment, IdeaSession
     from app.experiments import ledger
-    from app.intake.smart import is_website_test
+    from app.intake.smart import website_test_metric
     from app.secrets.detect import looks_like_secret
     from app.state import db
     from app.ventures.current_idea import current_revision, revision_fields
@@ -373,7 +362,7 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
         fields = revision_fields(revision)
         test = fields.get("_selected_test")
         if (not manual and (fields.get("_test_requested") is not True or fields.get("_questions_skipped"))
-                or not isinstance(test, str) or not is_website_test(test) or looks_like_secret(test)):
+                or not isinstance(test, str) or not (metric := website_test_metric(test)) or looks_like_secret(test)):
             return None
         idea = session.get(IdeaSession, revision.session_id)
         if manual:
@@ -410,7 +399,7 @@ async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "")
         for capability in ("research", "run_for_me_experiments"):
             if blocked := local_capability_reply(capability):
                 return blocked
-        session.add(_record(venture, revision_id, key, test, "phrase_matches", utcnow()))
+        session.add(_record(venture, revision_id, key, test, metric, utcnow()))
         try:
             session.commit()
         except IntegrityError:
