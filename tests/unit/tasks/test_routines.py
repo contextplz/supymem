@@ -1691,3 +1691,40 @@ def test_private_chat_controls_one_review_without_pasting_an_id(local_routine_en
         assert "Next run" in send(f"Resume routine {item['id']}")
         assert "deleted" in send(f"Delete routine {item['id']}")
         assert "Private founder review" in send("List my routines", changed=False)
+
+
+def test_failed_private_review_can_be_retried_without_reentering_the_pilot(local_routine_env, monkeypatch):
+    from app.chat.router import _handle_message
+    from app.credits import metered
+    from app.db.models import MoneyLedgerEntry
+    from app.db.supymem_models import ClarifierTurn, Experiment, IdeaSession, IdeaRevision
+    from app.tasks import founder_review, usage
+
+    env, case = local_routine_env, local_routine_env["case"]
+    for table in (ClarifierTurn, Experiment, IdeaSession, IdeaRevision, MoneyLedgerEntry):
+        table.__table__.create(env["factory"].kw["bind"], checkfirst=True)
+    calls = []
+
+    async def model(messages, **options):
+        facts = json.loads(messages[1]["content"])
+        calls.append((facts, options))
+        usage.after_call(usage.before_call(120, 200), 80, 120)
+        review = dict(source="pilot", why="Two developers used the wrong version.", next_step="Hold the release.",
+                      draft="See https://example.invalid" if len(calls) == 1 else "Confirm the version before setup.")
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
+            message=SimpleNamespace(content=json.dumps(review)))])
+
+    monkeypatch.setattr(metered, "llm", model)
+    with founder(case):
+        failed = asyncio.run(_handle_message(case["venture"], "Pilot result: Simulation. 3 of 5 finished.",
+                                             actor_subject=case["actor"]))
+        assert "example.invalid" not in failed["body_md"]
+        for _ in range(2):
+            env["clock"][0] += timedelta(seconds=30)
+            result = asyncio.run(founder_review.run_now(case["venture"]))
+            assert "Hold the release" in result["body_md"], result
+        assert "Run a founder review now" in failed["body_md"]
+        assert len(calls) == 2 and calls[0][0] == calls[1][0]
+        facts, options = calls[1]
+        assert "3 of 5" in facts["pilot"]["reported"]
+        assert set(options["response_schema"]["properties"]["source"]["enum"]) == set(facts)

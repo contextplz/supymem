@@ -3,7 +3,7 @@ from collections import Counter
 import json
 import re
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 
 from app.core.local_mode import is_local, is_sample_workspace
@@ -240,10 +240,11 @@ class Review(BaseModel):
     draft: str = Field(min_length=1, max_length=6000, description="Finish the work in under 700 words.")
 
     @classmethod
-    def response_schema(cls):
+    def response_schema(cls, facts):
         # Constrained generation can close a JSON string mid-sentence at maxLength.
         # Let the model finish, then enforce storage limits in model_validate_json.
         schema = cls.model_json_schema()
+        schema["properties"]["source"]["enum"] = sorted(facts)
         for name in ("next_step", "why", "draft"):
             schema["properties"][name].pop("maxLength")
         return schema
@@ -295,17 +296,21 @@ fictional example of the proposed service, including a failure case. Label the s
 
 Finish the requested private test before suggesting outreach. Use actual supplied inputs and show a compact result
 for every case. Otherwise produce a finished draft the founder could use today. Start directly with the work.
-Include a measurable stop condition and what still needs real evidence. No headings, links or claims of actions taken.
+Include a measurable stop condition and what still needs real evidence. Use plain text. Omit links, square or angle brackets, headings and claims of actions taken.
+Describe missing values in words. For a technical example use a relative path without a host.
 
 Missing data is unknown. Silence does not establish zero activity or demand. A draft is prior AI work.
 Pilots are founder reports. Simulations only test the workflow. Responses are recorded venture totals.
 Only verified receipts establish revenue, never attributable to a specific experiment. Distinguish money from headcount."""},
             {"role": "user", "content": json.dumps(facts)}],
             purpose="task.draft", workspace_id=wid, venture_id=vid, tier="pro", max_tokens=3072,
-            request_id="founder-review:" + rid, response_schema=Review.response_schema())
+            request_id="founder-review:" + rid, response_schema=Review.response_schema(facts))
     if len(result.choices) != 1 or result.choices[0].finish_reason != "stop":
         raise ValueError("founder_review_incomplete")
-    review = Review.model_validate_json(result.choices[0].message.content)
+    try:
+        review = Review.model_validate_json(result.choices[0].message.content)
+    except ValidationError as exc:
+        raise ValueError("founder_review_incomplete") from exc
     if review.source not in facts:
         raise ValueError("founder_review_source_invalid")
     # Normalize new drafts before hashing and saving, preserving older receipts verbatim.
@@ -385,7 +390,7 @@ async def run_now(venture_id):
         return {"kind": "text", "body_md": body, "actions": []}
 
     def saved_review(session, task):
-        run_id = session.scalar(select(TaskRun.id).where(TaskRun.task_id == task.id, TaskRun.run_key == "initial"))
+        run_id = session.scalar(select(TaskRun.id).where(TaskRun.task_id == task.id, TaskRun.state == "completed"))
         if run_id:
             verified = reports.verify_report(session, task_id=task.id, run_id=run_id,
                 workspace_id=task.workspace_id, venture_id=venture_id)
@@ -423,7 +428,12 @@ async def run_now(venture_id):
         scope = json.loads(task.scope_json)
         scope.update(routine_conversation_id=chat.id, review_digest=digest)
         task.scope_json = json.dumps(scope)
-        run = service.start_run(session, task, "initial", inline_review=True)
+        # The same evidence reuses a successful review. Only an explicit request
+        # after failure starts a fresh run, with its own metering and receipt.
+        key = session.scalar(select(TaskRun.run_key).where(TaskRun.task_id == task.id, TaskRun.state != "failed"))
+        if not key:
+            key = service.new_id("retry") if task.state == "failed" else "initial"
+        run = service.start_run(session, task, key, inline_review=True)
         if not run:
             return reply("This review is paused or stopped. Check its saved status in Tasks.")
         payload = {"task_run_id": run.id, "workspace_id": workspace.id, "venture_id": venture_id}
