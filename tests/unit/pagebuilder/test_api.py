@@ -44,8 +44,6 @@ def connect_local_tool(monkeypatch):
     from app.core.local_owner import ensure_owner
     from desktop_runtime import agent_status
     ensure_owner()
-    # Exercise the provider boundary without dispatching a desktop coding order.
-    monkeypatch.setattr("app.pagebuilder.tool.prepare_job", lambda *args: None)
     monkeypatch.setattr(coding_agents_consent, "consents", lambda actor: {"codex": True})
     monkeypatch.setattr(agent_status, "statuses", lambda: [{"name": "codex", "installed": True,
         "signed_in": True, "available": True, "subscription_login": True}])
@@ -2335,6 +2333,13 @@ def test_local_landing_readiness_requires_your_connected_build_tool(setup, monke
             assert "Settings > Keys and connections > Coding tools" in landing["next_step"]
 
 
+def _prepare_model_test(monkeypatch):
+    """Only direct provider tests bypass dispatch to the desktop coding tool."""
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    connect_local_tool(monkeypatch)
+    monkeypatch.setattr("app.pagebuilder.tool.prepare_job", lambda *args: None)
+
+
 @pytest.mark.parametrize("domain", ["b2b", "consumer"])
 def test_local_failure_names_settings_and_has_retry_without_exposing_provider_text(setup, monkeypatch, domain):
     import httpx
@@ -2342,8 +2347,7 @@ def test_local_failure_names_settings_and_has_retry_without_exposing_provider_te
     from app.core.providers_local import save_settings
     from app.pagebuilder import api, runtime
 
-    monkeypatch.setenv("SUPYMEM_MODE", "local")
-    connect_local_tool(monkeypatch)
+    _prepare_model_test(monkeypatch)
     save_settings(provider="azure_openai", base_url="https://provider.example.invalid/v1",
         api_key="synthetic-local-failure-key", models={"chat": "DeepSeek-V4-Pro"})
     started, payload = claimed(setup)
@@ -2393,8 +2397,7 @@ def test_local_spending_limit_names_the_setting_before_provider_dispatch(setup, 
     from app.pagebuilder import api, runtime
     from app.tenancy import bind
 
-    monkeypatch.setenv("SUPYMEM_MODE", "local")
-    connect_local_tool(monkeypatch)
+    _prepare_model_test(monkeypatch)
     save_settings(provider="azure_openai", base_url="https://provider.example.invalid/v1",
         api_key="synthetic-spend-limit-key", models={"chat": "DeepSeek-V4-Pro"})
     update_settings("spend", {"monthly_spend_cap": 0}, {})
@@ -2416,8 +2419,7 @@ def test_local_model_key_is_not_saved_in_generated_output(setup, monkeypatch, do
     from app.pagebuilder import runtime
     from app.tenancy import bind
 
-    monkeypatch.setenv("SUPYMEM_MODE", "local")
-    connect_local_tool(monkeypatch)
+    _prepare_model_test(monkeypatch)
     key = "synthetic-response-echo-key-" + domain
     save_settings(provider="azure_openai", base_url="https://provider.example.invalid/v1",
         api_key=key, models={"chat": "DeepSeek-V4-Pro"})
