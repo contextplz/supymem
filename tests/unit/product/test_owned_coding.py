@@ -85,6 +85,9 @@ def test_win32_probe_and_runner_do_not_import_selectors(monkeypatch, tmp_path, d
     windows = SimpleNamespace(platform="win32")
     monkeypatch.setitem(runtime["launch_identity"].__globals__, "sys", windows)
     monkeypatch.setitem(probe["_probe"].__globals__, "sys", windows)
+    # run_path loads the probe separately. Its imports would otherwise use host OS launch rules.
+    for name in ("launch_identity", "verified_launch"):
+        monkeypatch.setitem(probe["_probe"].__globals__, name, runtime[name])
     monkeypatch.setitem(runtime["launch_identity"].__globals__, "_trusted_git", owned_coding._trusted_git)
     agent_status.atexit.unregister(probe["stop_probes"])
     monkeypatch.setattr(owned_coding, "_windows_acl_safe", lambda _: True)
