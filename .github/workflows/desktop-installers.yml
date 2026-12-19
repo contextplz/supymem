@@ -1,5 +1,7 @@
 name: Build desktop installers
-on: workflow_dispatch
+on:
+  push:
+    branches: [codex/windows-build]
 permissions:
   contents: read
 
@@ -8,13 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: cea38d6ec8aa849406d5ddd607100fb6979d4942
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
