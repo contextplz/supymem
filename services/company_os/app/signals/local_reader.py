@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from contextvars import ContextVar
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
@@ -14,6 +15,7 @@ import httpx
 from app.tools import reader
 
 log = logging.getLogger(__name__)
+site_sample_html = ContextVar("site_sample_html", default=False)
 _USER_AGENT = "LocalPageReader/1.0"
 _HTML_START = re.compile(rb"(?:<\?xml[^>]*>\s*)?(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html|head|body|main|article|section|header|footer|nav|div|p|h[1-6]|ul|table)(?=[\s>])", re.I | re.S)
 
@@ -207,6 +209,14 @@ def _basic_read(url: str, main_only: bool) -> httpx.Response:
             for node in document.xpath("//*[@style]"):
                 if reader._HIDDEN_STYLE.search(node.get("style")):
                     node.drop_tree()
+            if site_sample_html.get():
+                # The sample reader needs visible text and labelled links. Layout markup
+                # and structured metadata can exhaust the character limit before the FAQ.
+                etree.strip_elements(document, etree.Comment, "script", with_tail=False)
+                for node in document.iter():
+                    for key in list(node.attrib):
+                        if key not in {"href", "alt", "aria-label"}:
+                            del node.attrib[key]
             content = html.tostring(document, encoding="unicode")
     elif not content_type.startswith("text/") and content_type not in {"", "application/json", "application/ld+json"} and not content_type.endswith("+json"):
         raise reader.ReaderError("unsupported_content_type", response=response)

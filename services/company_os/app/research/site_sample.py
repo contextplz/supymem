@@ -1,5 +1,6 @@
 """Bounded samples of public sites. Search results supply URLs, never evidence."""
 import asyncio
+from collections import Counter
 from itertools import islice
 import re
 from urllib.parse import urljoin, urlsplit
@@ -87,8 +88,38 @@ def _clip(text: str, start: int, end: int) -> str:
     return part
 
 
-def _passages(text: str, phrase: str) -> str:
+def _evidence_passages(text: str, audience: str, condition: str) -> str:
+    """Find relevant passages, not verdicts. Return only original, contiguous text between gaps."""
+    def terms(value: str) -> set[str]:
+        # Short prefixes let related words like approve and approval select the same passage.
+        return {word.casefold() for word in re.findall(r"\b(?:[A-Z]{2,3}\b|[^\W\d_]{4,5})", value)}
+
+    spans = [(0, 500), (len(text) - 400, len(text))]
+    windows = [(i, terms(text[i:i + 220])) for i in range(0, len(text), 220)]
+    # Prefer distinctive terms over repeated navigation and category labels.
+    frequency = Counter(word for _, words in windows for word in words)
+    business = terms(audience)
+    for wanted in (terms(condition) - business, business):
+        start, found = max(windows, key=lambda item: sum(1 / frequency[w] for w in wanted & item[1]))
+        if wanted & found:
+            spans.append((max(0, start - 110), min(len(text), start + 330)))
+            for left, right in spans:
+                business -= terms(text[left:right])
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return " … ".join(_clip(text, start, end) for start, end in merged)
+
+
+def _passages(text: str, phrase: str, query: str = "") -> str:
     """Keep the business introduction, a literal match and the address within the model budget."""
+    if len(text) > 1800 and not phrase:
+        criterion = re.split(r"\bfor evidence that\b", query, maxsplit=1, flags=re.I)
+        if len(criterion) == 2:
+            return _evidence_passages(text, _segment(query), criterion[1])
     if len(text) <= 1800 or not phrase:
         return _clip(text, 0, 1800)
     match = re.search(r"(?<!\w)" + r"\s+".join(map(re.escape, phrase.split())) + r"(?!\w)", text, re.I)
@@ -102,6 +133,7 @@ def _passages(text: str, phrase: str) -> str:
 async def read_sites(query: str, limit: int) -> list[dict]:
     """Read up to 20 distinct sites. Only unbilled reads can replace failed pages."""
     from app.autopilot.outreach import _AGGREGATORS
+    from app.signals.local_reader import site_sample_html
 
     if limit <= 0 or not query.strip():
         return []
@@ -128,14 +160,18 @@ async def read_sites(query: str, limit: int) -> list[dict]:
             return None
         try:
             async with asyncio.timeout(remaining):
-                page = await local_providers.fetch_page(url, timeout_s=remaining, main_only=False)
+                token = site_sample_html.set(True)
+                try:
+                    page = await local_providers.fetch_page(url, timeout_s=remaining, main_only=False)
+                finally:
+                    site_sample_html.reset(token)
             metadata = getattr(page, "metadata", {})
             final = metadata.get("url", metadata.get("sourceURL", url))
             if not (domain := _domain(final)) or domain in _AGGREGATORS or not page.strip():
                 return None
             title, text = _excerpt(page, final, metadata)
             if text and classify(final, title) == "company":
-                return {"url": final, "title": _clip(_plain(title), 0, 200), "excerpt": _passages(text, phrase)}
+                return {"url": final, "title": _clip(_plain(title), 0, 200), "excerpt": _passages(text, phrase, query)}
         except (ValueError, OSError, httpx.HTTPError, etree.ParserError):
             return None
         return None
