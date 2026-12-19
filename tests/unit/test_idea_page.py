@@ -549,3 +549,56 @@ def test_local_read_uses_current_details_before_optional_report_refresh(env, mon
     assert "Old " not in json.dumps(page) and "PRIVATE" not in json.dumps(data)
     assert page["summary"] == next(item["summary"] for item in data["history"] if item["current"])
     assert "Law firms" in data["market_plan"]["plan"]
+
+
+@pytest.mark.parametrize("origin", ["studios", "copy"])
+def test_pivot_keeps_website_check_on_its_original_revision_only(env, monkeypatch, origin):
+    from app.chat.site_trial import _record
+    from app.db.models import Venture
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+    from app.ventures import market_plan
+    from core.clock import utcnow
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    test = 'Check 6 public websites of dance studios for the phrase “Download registration form”. Stop if fewer than 2 sites qualify.'
+    key = market_plan.website_check_id("ven_a", test)
+    scope = {"venture_id": "ven_a", "workspace_id": "wsp_a"}
+    start = utcnow() - timedelta(minutes=10)
+    with env.factory() as s:
+        venture = s.get(Venture, "ven_a")
+        idea = IdeaSession(id="idea", case="know", state="reviewing", current_revision_id="copy",
+                           created_at=start, updated_at=start, **scope)
+        s.add(idea)
+        s.flush()
+        fields = {"customer": "Dance studios", "offer": "Convert paper forms", "_selected_test": test}
+        for n, rid in enumerate(("studios", "copy"), 1):
+            s.add(IdeaRevision(id=rid, session_id=idea.id, rev=n, source="founder", summary="PRIVATE chat",
+                structured=json.dumps(fields), created_at=start + timedelta(minutes=n), **scope))
+        for eid in (key, "sample", "foreign", "unfinished", "future", "unknown"):
+            row = _record(venture, "unknown" if eid == "unknown" else origin, eid, test, "phrase_matches", start)
+            ctx = json.loads(row.context)
+            ctx.update(sample=eid == "sample", result={"measured": {"phrase_matches": 0, "events": 6},
+                "insight": "PRIVATE raw text", "sources": [{"url": "https://PRIVATE.example"}]})
+            row.context = json.dumps(ctx)
+            if eid == "foreign":
+                row.workspace_id = "wsp_b"
+            if eid != "unfinished":
+                row.state, row.outcome = "concluded", "inconclusive"
+                row.ended_at = utcnow() + timedelta(days=1) if eid == "future" else start + timedelta(minutes=3)
+            s.add(row)
+        s.commit()
+        original = market_plan.current(s, venture)["evidence"]
+        assert [entry["href"] for entry in original] == [f"/v/ven_a/experiments?experiment_id={key}"]
+        assert not any(item["evidence"] for item in env.module.history(s, venture))
+        idea.current_revision_id = "law"
+        s.add(IdeaRevision(id="law", session_id=idea.id, rev=3, source="founder", summary="PRIVATE chat",
+            structured=json.dumps({"customer": "Small law firms", "_pivot": True}),
+            created_at=start + timedelta(minutes=4), **scope))
+        s.commit()
+
+    env.module.save("ven_a", {"summary": "Updated direction", "what_we_know": []})
+    saved = env.module.read_for("ven_a", "usr_a")
+    assert [(item["id"], item["evidence"]) for item in saved["history"] if item["evidence"]] == [(origin, original)]
+    assert saved["market_plan"]["evidence"] == []
+    assert not saved["page"].get("what_we_know")
+    assert "PRIVATE" not in json.dumps(saved)
