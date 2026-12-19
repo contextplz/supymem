@@ -42,7 +42,8 @@ def test_payload_copies_bundled_coaching_packs_and_fingerprints_them(tmp_path, d
     knowledge.mkdir(parents=True)
     names = ("startup_pmf.json.gz", "yc_video_advice.json.gz")
     for name in names:
-        shutil.copy2(ROOT / "services/company_os/app/knowledge" / name, knowledge / name)
+        # Exercise the optional pack allowlist without requiring private datasets.
+        (knowledge / name).write_bytes(f"{domain}/{name}".encode())
     (knowledge / "corpus.json.gz").write_bytes(b"private data")
     destination = tmp_path / "payload/services/company_os/app"
     builder.copy_source(source, destination)
@@ -531,7 +532,7 @@ def test_bundled_backend_entrypoint_loads_dependencies_before_every_role(tmp_pat
     import sys
 
     source = (ROOT / "src-tauri/src/local_stack.rs").read_text()
-    bootstrap = re.search(r'command.args\(\["-I", "-c", r#"(.*?)"#\]\)', source, re.S).group(1)
+    bootstrap = re.search(r'command.args\(\["-I", "-B", "-c", r#"(.*?)"#\]\)', source, re.S).group(1)
     root = tmp_path / domain
     runtime = root / "runtime"
     executable = runtime / ("python.exe" if sys.platform == "win32" else "bin/python3")
@@ -555,11 +556,12 @@ def test_bundled_backend_entrypoint_loads_dependencies_before_every_role(tmp_pat
         arguments = ["--role", "core" if role == "maintenance" else role, "--host", "127.0.0.1", "--port", "3500", "--data-dir", str(root)]
         if role == "maintenance":
             arguments.append("--maintenance")
-        result = subprocess.run([sys.executable, "-I", "-c",
+        result = subprocess.run([sys.executable, "-I", "-B", "-c",
                                  f"import sys\nsys.executable = {str(executable)!r}\n" + bootstrap,
                                  str(root), *arguments], env={}, capture_output=True, text=True, timeout=15)
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == [domain, arguments]
+        assert not list(root.rglob("*.pyc"))
 
 
 @pytest.mark.parametrize("domain", ["procurement.example", "gardening.example"])

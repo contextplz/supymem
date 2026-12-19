@@ -106,6 +106,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="installer-macos-") as temporary:
         installed = Path(temporary) / app.name
         shutil.copytree(app, installed, symlinks=True)
+        verify = ["codesign", "--verify", "--deep", "--strict", str(installed)]
+        subprocess.run(verify, check=True, timeout=120)
         resources = installed / "Contents/Resources"
         with (installed / "Contents/Info.plist").open("rb") as stream:
             executable = installed / "Contents/MacOS" / plistlib.load(stream)["CFBundleExecutable"]
@@ -166,6 +168,9 @@ runpy.run_path(str(root / 'launcher.py'), run_name='__main__')
                     stop()
             if e2e.summary(evidence):
                 return 1
+        # Python subprocesses must leave the signed bundle unchanged across launches.
+        subprocess.run(verify, check=True, timeout=120)
+        print("PASS installed signature intact after startup, journeys and restart")
     return 0
 
 

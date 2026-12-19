@@ -13,7 +13,11 @@ const conversationId = 'thread_contract';
 function setup(onButton) {
   const modules = new Map(), states = [], storage = new Map();
   let cursor, venture, request, history, post, saved, capabilities;
-  const window = {__SUPYMEM__: {mode: 'local'}, setTimeout() {}, matchMedia: () => ({matches: false}), localStorage: {
+  const routineUpdates = [];
+  const window = {dispatchEvent(event) {
+    if (event.type === 'supymem:routines-changed') routineUpdates.push(event.detail.ventureId);
+    return true;
+  }, __SUPYMEM__: {mode: 'local'}, setTimeout() {}, matchMedia: () => ({matches: false}), localStorage: {
     getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   }};
@@ -59,7 +63,7 @@ function setup(onButton) {
         },
         apiLive: async () => { history = true; return saved.promise; },
       };
-      if (dependency === join(src, 'lib/activityRefresh')) return {useActivityRefresh: () => 0};
+      if (dependency === join(src, 'lib/activityRefresh')) return {useActivityRefresh: () => null};
       if (dependency === join(src, 'components/settings/useInboxBriefing')) return {useInboxBriefing: () => ({enabled: true})};
       if (dependency === join(__dirname, 'useChatConversations')) return {useChatConversations: () => ({
         conversationId, conversationDraftId: conversationId, conversationVersion: 0,
@@ -86,11 +90,12 @@ function setup(onButton) {
     reset(nextVenture) {
       venture = nextVenture; request = null; history = false;
       post = Promise.withResolvers(); saved = Promise.withResolvers();
-      states.length = 0; storage.clear(); capabilities = [];
+      states.length = 0; storage.clear(); capabilities = []; routineUpdates.length = 0;
     },
     loadCapabilities(value) { capabilities = value; },
     remount() { states.length = 0; },
     hook,
+    routineUpdates,
     get request() { return request; },
     get history() { return history; },
     answer(message) { post.resolve({ok: true, data: message}); },
@@ -209,6 +214,8 @@ test('server messages and actions survive saved history and the optimistic send 
     assert.equal(count(markup, 'data-message-id="msg_saved_founder"'), 1, `${name}: saved founder message`);
     assert.equal(count(markup, body), 1, `${name}: optimistic placeholder must not duplicate the founder message`);
     assertMessage(markup, message, `${name} reconciled reply`, 1);
+    assert.deepEqual(chat.routineUpdates, message.kind === 'routine_changed' ? [venture] : [],
+      `${name}: only a saved routine change should refresh the current venture once`);
     if (pageStarted) {
       chat.remount();
       await chat.hook().reloadHistory();

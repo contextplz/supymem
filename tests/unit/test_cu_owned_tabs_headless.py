@@ -161,15 +161,19 @@ def test_scroll_reports_observed_distance_and_stops_claiming_progress_at_edge(ow
         document.documentElement.style.scrollBehavior = 'smooth';
         document.body.style.cssText = 'margin:0;height:calc(100vh + 280px);width:calc(100vw + 260px)';
     }""")
+    # A classic horizontal scrollbar consumes viewport height. Overlay scrollbars do not.
+    bottom = backend.page.evaluate("document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight")
+    assert 280 <= bottom < 400
     assert "down 200" in mac.act(down, mac.observe())
-    assert "down 80" in mac.act(down, mac.observe())
+    assert f"down {bottom - 200} pixels" in mac.act(down, mac.observe())
+    assert backend.page.evaluate("scrollY") == bottom
     assert "did not move" in mac.act(down, mac.observe())
     assert "did not move" in mac.did[-1]
     assert "up 200" in mac.act(Action("scroll", direction="up", amount=1), mac.observe())
-    assert backend.page.evaluate("scrollY") == 80
+    assert backend.page.evaluate("scrollY") == bottom - 200
 
     right = Action("scroll", direction="right", amount=1)
     moved = mac.act(right, mac.observe())
     assert "right 200" in moved and acknowledged_effect(right, moved)
     assert "left 200" in mac.act(Action("scroll", direction="left", amount=1), mac.observe())
-    assert backend.page.evaluate("[scrollX, scrollY]") == [0, 80]
+    assert backend.page.evaluate("[scrollX, scrollY]") == [0, bottom - 200]

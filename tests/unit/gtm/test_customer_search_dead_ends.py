@@ -421,7 +421,7 @@ def test_builtin_search_backoff_is_bounded(local_search_domain, monkeypatch):
     monkeypatch.setattr(local_providers, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
     provider = local_providers.LocalHttpResearchProvider("duckduckgo", "")
     for query in (local_search_domain["audience"], local_search_domain["audience"] + " alternatives"):
-        with pytest.raises(local_providers.SearchEngineLimited, match="Try again in 30 minutes.*Your search and page reader"):
+        with pytest.raises(local_providers.SearchEngineLimited, match="Retry in 30 minutes.*Your search and page reader"):
             asyncio.run(provider._search(query))
     engine_count = len(ENGINES["text"])
     assert len(attempts) == engine_count and delays == [1] * engine_count

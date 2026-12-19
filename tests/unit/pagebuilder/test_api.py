@@ -44,6 +44,8 @@ def connect_local_tool(monkeypatch):
     from app.core.local_owner import ensure_owner
     from desktop_runtime import agent_status
     ensure_owner()
+    # Exercise the provider boundary without dispatching a desktop coding order.
+    monkeypatch.setattr("app.pagebuilder.tool.prepare_job", lambda *args: None)
     monkeypatch.setattr(coding_agents_consent, "consents", lambda actor: {"codex": True})
     monkeypatch.setattr(agent_status, "statuses", lambda: [{"name": "codex", "installed": True,
         "signed_in": True, "available": True, "subscription_login": True}])

@@ -188,7 +188,7 @@ function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
   }, [ventureId, refresh]);
   return <AppShell title="Your builds" ventureId={ventureId} subtitle="Build privately and download your work">
     <section className="local-builds" aria-label="Your local builds">
-      <header><Link href={`/v/${encodeURIComponent(ventureId)}`}>← Venture chat</Link>
+      <header><strong>Builds</strong>
         <button type="button" disabled={busy} onClick={() => { setError(""); setRefresh(value => value + 1); }}>Refresh builds</button>
       </header>
       {apps.length > 0 && <section aria-label="Browser apps">

@@ -20,7 +20,7 @@ def test_stop_rule_is_never_a_recruitment_hypothesis():
     assert requested_hypothesis("Check if people will pay $12.50") == "people will pay $12.50"
 
 
-@pytest.mark.parametrize("observed,qualified,build", [(4, 4, False), (20, 4, False), (20, 5, True)])
+@pytest.mark.parametrize("observed,qualified,build", [(4, 4, False), (19, 3, False), (19, 4, False), (20, 4, False), (20, 5, True)])
 def test_private_trial_counts_only_firsthand_quotes_and_honors_the_stop_rule(monkeypatch, observed, qualified, build):
     from app.chat import site_trial
     from app.api import model_apps
@@ -46,6 +46,7 @@ def test_private_trial_counts_only_firsthand_quotes_and_honors_the_stop_rule(mon
         assert "accessible alternative" not in builder.await_args.args[1].prompt
     elif observed < 20:
         assert "Incomplete" in reply["body_md"]
+        assert ("Stop." in reply["body_md"]) == (qualified + 20 - observed < 5)
     else:
         assert "Stop" in reply["body_md"]
 
@@ -196,12 +197,14 @@ def test_print_sample_shows_every_verdict_and_excludes_unverified_firms(monkeypa
     assert review.await_count == 1
 
 
-@pytest.mark.parametrize("interrupted,matches", [(False, 6), (False, 0), ("cancel", 6), ("crash", 6), ("pivot", 6)])
+@pytest.mark.parametrize("interrupted,matches", [(False, 6), (False, 0), (False, 1), ("cancel", 6), ("crash", 6), ("pivot", 6)])
 def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_app, monkeypatch, interrupted, matches):  # noqa: F811
     from app.chat import site_trial, execute
     from app.chat.conversations import ConversationScope
     from app.db.models import ChatConversation, Venture
     from app.db.supymem_models import IdeaRevision, IdeaSession, Experiment
+    from app.core.providers_local import save_settings
+    from app.core.local_secrets import update_settings
     from app.tasks.founder_review import evidence
     from app.state import db
     from app.ventures.market_plan import current
@@ -229,11 +232,17 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
         monkeypatch.setattr(site_trial, "read_sites", read)
         monkeypatch.setattr(site_trial, "_llm_json", AsyncMock(return_value={"sites": [
             dict(site=i, business=f"Co{i}", quote=excerpt if i != 2 else "Ask for an estimate",
-                 verdict="direct" if matches else "absent") for i in range(6)]}))
+                 verdict="location_unknown" if matches == 1 and i else "direct" if matches else "absent")
+            for i in range(6)]}))
+        save_settings(provider="openai_compatible", base_url="http://127.0.0.1:11434/v1",
+                      models={"chat": "local-chat"}, api_key="")
+        update_settings("capabilities", {"routines": True, "background_work": True}, {})
+        check_capability = execute.local_capability_reply
         monkeypatch.setattr(execute, "local_capability_reply", lambda name: {"body_md": "Disabled"})
         assert "Disabled" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
         assert read.await_count == 0
-        monkeypatch.setattr(execute, "local_capability_reply", lambda name: None)
+        monkeypatch.setattr(execute, "local_capability_reply",
+                            lambda name: None if name in {"research", "run_for_me_experiments"} else check_capability(name))
         assert asyncio.run(site_trial.delegated(vid, "stale")) is None
         if interrupted == "pivot":
             def pivot(*_):
@@ -268,11 +277,18 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
                     session.query(Experiment).filter_by(venture_id=vid).one().started_at = now - timedelta(hours=1)
                     session.commit()
         else:
-            assert f"{matches} matching" in asyncio.run(site_trial.delegated(vid, "a"))["body_md"]
+            result = asyncio.run(site_trial.delegated(vid, "a"))
+            assert f"{matches} matching" in result["body_md"]
+            if matches == 1:
+                assert "Check 5 more distinct businesses before deciding." in result["body_md"]
+            action, = result["actions"]
+            assert action.get("action") == "chat.new_conversation", result["body_md"]
+            assert action["payload"] == {"privatePrompt": "Run a founder review now."}
             detail, = client.get(f"/ventures/{vid}/experiments").json()["items"]
             assert detail["sources"] == [
                 {"href": page["url"], "label": f"co{i}.example"} for i, page in enumerate(pages)]
             assert f"{matches} matching" in detail["learning"]
+            assert "**Next**" not in detail["learning"]
         assert asyncio.run(site_trial.delegated(vid, "a")) is None
         again = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
         assert ("interrupted" if interrupted else f"{matches} matching") in again["body_md"]
@@ -287,12 +303,20 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
             "idempotency_key": "replay-site-test"})
         assert replay.status_code == 200 and ("interrupted" if interrupted else f"{matches} matching") in replay.json()["body_md"]
         assert read.await_count == 1
+        if matches == 1:
+            run_review = AsyncMock(return_value={"body_md": "Review of the partial sample", "actions": [], "kind": "founder_review"})
+            monkeypatch.setattr("app.tasks.founder_review.run_now", run_review)
+            reply = client.post(path, json={"message": action["payload"]["privatePrompt"], "conversation_id": thread["id"],
+                "idempotency_key": "requested-private-review"})
+            assert reply.status_code == 200 and reply.json()["kind"] == "founder_review", reply.text
+            run_review.assert_awaited_once_with(vid)
         with db()() as session:
             assert evidence(session, task) == review
             assert session.query(Experiment).filter_by(venture_id=vid, state="concluded").count() == 1
             plan = current(session, session.get(Venture, vid))
             assert plan["state"] == "explore"
-            assert ("no verified sample" if interrupted else f"{matches} of 6") in plan["why"] and plan["next"] != selected
+            assessed = 1 if matches == 1 else 6
+            assert ("no verified sample" if interrupted else f"{matches} of {assessed}") in plan["why"] and plan["next"] != selected
 
             assert review["market_plan"] == plan
             assert review["experiment"]["outcome"] == "inconclusive"
@@ -303,7 +327,18 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
                     assert "Ask for an estimate" not in learning
                     assert "0 matching sites" in learning
                 assert "cannot establish demand" in plan["why"]
-                assert ("interview" if matches else "different observable sign") in plan["next"]
+                assert plan["next"] in result["body_md"] and plan["next"] in replay.json()["body_md"]
+                if matches != 1:
+                    assert ("interview" if matches else "different observable sign") in plan["next"]
+                private, = replay.json()["actions"]
+                assert private["action"] == "routines.create"
+                assert private["payload"] == {"goal": "Run a founder review now."}
+                update_settings("capabilities", {"content": False}, {})
+                blocked = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
+                assert plan["next"] in blocked["body_md"] and "Draft content" in blocked["body_md"]
+                settings, = blocked["actions"]
+                assert settings["href"] == "/settings/local/capabilities"
+                assert read.await_count == 1
 
             def revise(rev, **changes):
                 idea = session.get(IdeaSession, "first")
@@ -323,3 +358,53 @@ def test_approval_runs_the_saved_check_once_and_only_for_its_owner(local_owner_a
         assert asyncio.run(site_trial.delegated(vid, "revision4")) is None
         stale = asyncio.run(site_trial.requested_run(vid, "Run the first test", selected))
         assert f"{matches} matching" not in stale["body_md"] and read.await_count == 1
+
+
+def test_public_site_check_keeps_contacts_and_url_paths_local(monkeypatch):
+    import json
+
+    from app.boundary import Segment
+    from app.boundary.classify import classify
+    from app.boundary.detectors import pii
+    from app.chat import site_trial
+
+    pages = [dict(url=f"https://kennel{i}.example/forms?ref=private{i}",
+                  title=f"Kennel {i} • 202-555-010{i}", excerpt=f"10{i} Main Street, Boston. Print and bring your form.")
+             for i in range(6)]
+    # A single prompt containing the raw excerpts is correctly refused.
+    original = json.dumps(pages)
+    assert classify([Segment(text=original)]).refused
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=pages))
+    check = AsyncMock(return_value={"sites": [
+        dict(site=i, business=f"Kennel {i}", quote="", verdict="direct") for i in range(6)]})
+    monkeypatch.setattr(site_trial, "_llm_json", check)
+    text = "Check 6 public websites of US kennels for the phrase “print and bring”. Stop if fewer than 2 sites qualify."
+    reply = asyncio.run(site_trial.run("v", text))
+    check.assert_awaited_once()
+    payload = check.await_args.args[1]
+    assert not pii.scan(Segment(text=payload)) and not classify([Segment(text=payload)]).refused
+    assert "private" not in payload and "Main Street" not in payload and "202-555" not in payload
+    assert payload.count("Print and bring your form.") == 6 and payload.count("Boston") == 6
+    assert reply["measured"] == {"events": 6, "phrase_matches": 6}
+    assert [source["href"] for source in reply["citations"]] == [page["url"] for page in pages]
+    assert json.dumps(pages) == original
+
+
+def test_privacy_refusal_keeps_the_website_result_unknown(monkeypatch):
+    from app.chat import site_trial
+    from llm_gateway.boundary import BoundaryViolation
+    from llm_gateway.errors import classify_provider_error
+
+    blocked = BoundaryViolation("Protected content")
+    error = classify_provider_error(blocked)
+    error.__cause__ = blocked  # Same wrapping as chat.assistant._complete.
+    review = AsyncMock(side_effect=error)
+    monkeypatch.setattr(site_trial, "is_paused", lambda _: False)
+    monkeypatch.setattr(site_trial, "read_sites", AsyncMock(return_value=[
+        dict(url="https://kennel.example", title="Kennel", excerpt="Our information")]))
+    monkeypatch.setattr(site_trial, "_llm_json", review)
+    answer = asyncio.run(site_trial.run("v", REQUEST))
+    review.assert_awaited_once()
+    assert "privacy" in answer["body_md"].lower() and "unknown" in answer["body_md"].lower()
+    assert "measured" not in answer and not answer.get("actions")

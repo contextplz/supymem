@@ -18,6 +18,16 @@ Ask a narrow audience or problem question. Built-in search and reading need no k
 
 Ask for a small experiment with a measurable result. Your request authorizes that work; saving credentials or enabling a switch authorizes no unrelated work. **Settings > Capabilities** opens **Your capabilities** and names missing fields to complete on Keys and connections.
 
+## Review the results
+
+1. Open **Idea** to compare the current plan with earlier ideas. Ask “Why did we pivot?” in chat to see what influenced the change.
+2. For a one-time review, enable **Routines**, **Background work** and **Draft content** in **Settings > Capabilities**. Choose **New chat** and ask “Run a founder review now.” Check the recommendation against the original target. Use **Add pilot result** to record what happened. Label simulations clearly.
+3. For daily reviews, choose a time and time zone in **Company controls > Your routines**. Keep the computer awake and the app open. Reviews use your model budget and prepare private drafts. Pause them there or ask “Pause my daily founder review.”
+
+## Practice filling a form
+
+With Chrome and a vision model, ask in private chat “Fill the practice YC application. Facts: ParcelLens checks freight bills for duplicate charges.” Check that unknown details stay blank. The draft stays unsubmitted.
+
 ## Known issues
 
 You can ask Charlie to find customers or run a scan. Partial leads, failed page builds, and proposed scans are not completed work. See [what to check before retrying](../../README.md#known-issues).

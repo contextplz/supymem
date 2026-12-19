@@ -1658,12 +1658,13 @@ title (one short original brand name in Latin letters), problem (a hypothesis),
 customer (a specific buyer segment, include location if helpful), offer (a deliverable with price in parentheses).
 Keep offer and customer under 120 characters each. The fifth field is """
 
-_WEBSITE_SIGNAL = """phrase. Pick a service where a visible workflow suggests a problem you could solve.
-Give one short phrase (2 to 6 words) likely to appear verbatim on the buyers' own public websites,
-such as Download application form. No quotes or punctuation. Name the segment independently of this
-signal. Pick a buyer type you can verify on a homepage, such as commercial printers in Leeds.
-Avoid private criteria like headcount or revenue unless the founder requires them.
-Phrase frequency is a clue about a workflow. It cannot establish demand or willingness to pay.
+_WEBSITE_SIGNAL = """phrase. Choose a service whose buyer has a visible manual task you can improve.
+Use 2 to 6 words likely to appear verbatim on buyer websites, without punctuation or quotes.
+Pick wording that reveals the task itself, like Download claim form. A generic invitation to get
+a quote or contact the business tells you nothing about how the work is done. If you cannot name
+a useful signal, choose a different offer. The signal cannot establish willingness to pay.
+Define the customer separately by business type and market. Require only facts a homepage can show.
+Avoid ownership, size or revenue filters unless the founder specifies them.
 If the founder rules out web research, return an empty phrase."""
 
 _OFFLINE = "Use one fictional example to draft the deliverable offline. Stop if it needs real customer data."

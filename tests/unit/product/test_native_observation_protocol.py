@@ -91,7 +91,7 @@ def test_unknown_protocol_refused_before_socket_or_host_access():
 
 def test_host_bridge_protocol_parity_and_no_menu_authority():
     root = Path(__file__).resolve().parents[3]
-    host = (root / "src-tauri/src/cua_host.rs").read_text().split("#[cfg(test)]")[0]
+    host = (root / "src-tauri/src/cua_host.rs").read_text().partition("mod tests {")[0]
     transport = (root / "src-tauri/src/lib.rs").read_text()
     assert cua_session.OBSERVATION_PROTOCOL in host
     assert '"x-supymem-cua-protocol", cua_host::OBSERVATION_PROTOCOL' in transport

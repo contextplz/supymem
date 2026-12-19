@@ -1712,7 +1712,7 @@ def _post_results(wid: str, vid: str, run_id: str) -> bool:
         if (is_local() and view.get("discovery_started") and view.get("can_prepare")
                 and not (view.get("channels") or view.get("need_signals"))
                 and view.get("state") in {"ready", "needs_input"}
-                and view.get("error_code") in {None, "no_public_candidates", "search_engine_limited"}):
+                and view.get("error_code") in {None, "search_engine_limited"}):
             from app.research.local_providers import customer_search_notice
 
             found = len(view["reachable_leads"]) + len(view.get("industry_experts") or [])

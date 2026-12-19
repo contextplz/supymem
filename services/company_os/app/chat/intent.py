@@ -378,6 +378,11 @@ def find_customers_request(text: str) -> bool:
                 or icp_question(raw) or requested_customer_search(raw))
 
 
+def customer_search_retry(text: str) -> bool:
+    return bool(re.fullmatch(_LEAD + r"(?:(?:retry|restart|rerun)\s+(?:(?:the|my|our)\s+)?(?:customer|lead) search|"
+                    r"(?:run|start)\s+(?:(?:the|my|our)\s+)?(?:customer|lead) search again)(?:\s+now)?", text.strip().rstrip(".!?"), re.I))
+
+
 def requested_customer_search(text: str) -> bool:
     from app.chat.guard import _affirmative_clauses, _outreach_requests
     from app.chat.idea_bridge import request_text
@@ -389,8 +394,7 @@ def requested_customer_search(text: str) -> bool:
     raw = request_text(text or "").rstrip(".!?")
     if search_forbidden(raw) or _outreach_requests(raw) or discovery_copy_request(raw):
         return False
-    if re.fullmatch(_LEAD + r"(?:(?:retry|restart|rerun)\s+(?:(?:the|my|our)\s+)?(?:customer|lead) search|"
-                    r"(?:run|start)\s+(?:(?:the|my|our)\s+)?(?:customer|lead) search again)(?:\s+now)?", raw, re.I):
+    if customer_search_retry(raw):
         return True
     evidence = _command_evidence(raw)
     command = re.sub(_LEAD, "", evidence, flags=re.I)

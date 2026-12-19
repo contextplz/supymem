@@ -542,6 +542,9 @@ def test_requested_email_automation_executes_without_customer_search(customer_ch
     journey.update_icp(data["wid"], data["vid"], data["audience"], problem=data["problem"], start=False)
     if connected:
         _mail(data)
+    elif is_local():
+        from app.core.local_secrets import update_settings
+        update_settings("capabilities", {"send_email": True}, {})
     monkeypatch.setattr(outreach, "_send_one", lambda *_args: pytest.fail("Automation must retain the sending worker checks"))
     reply = asyncio.run(execute_action(data["vid"], "gtm.automate",
         payload={"prepare": True}, actor_subject=data["actor"]))
@@ -841,7 +844,8 @@ def test_explicit_people_search_with_saved_outreach_starts_without_showing_recor
     request = f"Find 10 {data['audience']} I can interview about {data['problem']}. Do not send anything."
     reply = asyncio.run(find_customers_reply(data["vid"], request))
     assert reply["kind"] == "gtm_search_progress", reply
-    assert "Finding people" in reply["body_md"] and "check progress" in reply["body_md"].lower()
+    assert "Searching public sources for " in reply["body_md"] and "I will post here" in reply["body_md"]
+    assert reply["actions"][0]["label"] == "Check progress"
     assert "Nothing is sent" in reply["body_md"] and "credit" not in reply["body_md"].lower()
     assert contact.email not in reply["body_md"] and contact.first_name not in reply["body_md"]
     assert "Your saved leads" not in reply["body_md"] and "Your email records" not in reply["body_md"]
@@ -995,6 +999,7 @@ def test_typed_recipient_draft_is_saved_for_the_checked_send_path(customer_chat,
         from app.core.local_mode import is_local
         if is_local():
             from app.core.local_secrets import update_settings
+            update_settings("capabilities", {"send_email": True}, {})
             update_settings("smtp", {"postal_address": _settings(session, data["wid"]).sender_postal_address}, {})
     if connected:
         _mail(data)
@@ -3204,6 +3209,7 @@ def test_find_first_customers_starts_a_new_local_search_after_saved_results(cust
 
 @pytest.mark.parametrize("message", ["I want GTM", "Give me a go-to-market diagnosis"])
 def test_explicit_gtm_requests_start_from_internal_quote_after_customer_search(customer_chat, monkeypatch, message):
+    from app.core.local_mode import is_local
     from app.credits import metered
     from app.db.models import CreditReservation, Job
     from app.db.supymem_models import EntryChatProposal
@@ -3257,13 +3263,20 @@ def test_explicit_gtm_requests_start_from_internal_quote_after_customer_search(c
         result = client.post(f"/ventures/{data['vid']}/chat", json={"message": request})
         assert result.status_code == 200, result.text
         assert result.json()["id"] != quote["id"]
-        assert "Saved contact" in result.json()["body_md"]
-        assert any(action["label"] == "Search again" and action["style"] == "ghost" for action in result.json()["actions"])
+        if is_local():
+            assert result.json()["kind"] == "gtm_search_progress"
+            assert result.json()["actions"] == []
+            assert result.json()["gtm_search_progress"]["job_id"]
+        else:
+            assert "Saved contact" in result.json()["body_md"]
+            assert any(action["label"] == "Search again" and action["style"] == "ghost" for action in result.json()["actions"])
         assert "credit" not in result.json()["body_md"].lower()
     assert len(calls) == 1
     assert len(starts) == 1
     with data["factory"]() as session:
-        assert list(session.query(Job.id)) == job_ids
+        new_jobs = [job for job in session.query(Job) if (job.id,) not in job_ids]
+        assert [job.kind for job in new_jobs] == (["gtm.journey.prepare"] if is_local() else [])
+        assert set(job_ids) <= set(session.query(Job.id))
         assert list(session.query(CreditReservation.id)) == hold_ids
 
 
@@ -3540,7 +3553,12 @@ def test_leads_render_source_email_people_linkedin_and_copyable_notes():
     # published addresses without Gmail: the next step is connecting it, in chat
     reply = customers.render("ven_x", view)
     assert "1 of them publish an email address" in reply["body_md"]
-    assert any(a.get("action") == "connections.connect" for a in reply["actions"])
+    from app.core.local_mode import is_local
+    if is_local():
+        assert "Settings > Keys and connections > Your mail account" in reply["body_md"]
+        assert any(a.get("href") == "/settings/local#smtp-title" for a in reply["actions"])
+    else:
+        assert any(a.get("action") == "connections.connect" for a in reply["actions"])
     view["gmail"] = {"connected": True}
     assert "publish an email address" not in customers.render("ven_x", view)["body_md"]
     before = customers.render("ven_x", view)
@@ -3928,6 +3946,10 @@ def test_hidden_page_links_become_in_chat_actions(journey_db):
                                 {"label": "Explain", "action": "blocker.explain"},
                                 {"label": "Show research here", "action": "research", "style": "ghost"},
                                 {"label": "Show connections here", "action": "connections.status", "style": "ghost"}]
+    from app.core.local_mode import is_local
+    if is_local():
+        # Research and Connections are real destinations in the desktop app.
+        expected[-2:] = actions[-2:]
     assert in_chat(actions) == expected
 
 

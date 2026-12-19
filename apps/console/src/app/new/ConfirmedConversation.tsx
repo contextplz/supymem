@@ -366,6 +366,7 @@ export function ConfirmedConversation({ receipt: initialReceipt, initialName = "
         messages={messages}
         onQuestionBack={directionQuestion ? discardDirectionQuestion : undefined}
         draftPrefill={directionDraft}
+        initialSuggestion={chat.initialSuggestion}
         voiceScreen={direction ? { page: "/new", step: "Review your new direction",
           visible_actions: directionBusy ? ["End voice"] : ["Continue", ...(direction.state === "committing" ? [] : ["Back"])],
           expected_next: directionBusy ? "Wait for the saved outcome." : "Review the direction, then use its continuation button." } : directionQuestion ? {page: "/new", step: "Describe your new direction",

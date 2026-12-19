@@ -817,7 +817,10 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       if (action === "status" && window.__SUPYMEM__?.mode === "local" && typeof (payload as {nonce?: unknown} | null)?.nonce === "string") {
         return Boolean(await load());
       }
-      if (action === "chat.new_conversation") return conversations.newConversation();
+      if (action === "chat.new_conversation") {
+        const draft = (payload as {privatePrompt?: unknown} | null)?.privatePrompt;
+        return conversations.newConversation(typeof draft === "string" ? draft : undefined);
+      }
       if (action === "chat.stop") {
         const retryNonce = (payload as {nonce?: string} | null)?.nonce;
         const currentNonce = confirmationNonce.current || chatRequestRef.current.attempt?.key;

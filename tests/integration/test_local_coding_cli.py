@@ -134,7 +134,8 @@ def serve(app, listener):
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
     try:
-        wait_for(lambda: server.started, bool, timeout=30)
+        wait_for(lambda: server.started or not thread.is_alive(), bool, timeout=30)
+        assert server.started, "Local HTTP server exited before startup completed"
         with httpx.Client(base_url=f"http://127.0.0.1:{listener.getsockname()[1]}", trust_env=False) as client:
             yield client
     finally:
@@ -153,6 +154,8 @@ def local_stack(tmp_path, monkeypatch):
     from tests.coding_tool_fixtures import private_test_install
 
     private_test_install(monkeypatch, tmp_path)
+    # A real server thread needs its own app lifespan and database, even inside a unit shard.
+    monkeypatch.delenv("COS_TEST_APP_REUSE", raising=False)
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("APP_ROLE", "api")
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path))
@@ -229,6 +232,38 @@ def start_product(core, native, domain, *, legacy_pin=None):
     assert native.post(control + "/start", headers={"X-Native-Token": ""}).status_code == 401
     assert body(native.post(control + "/start"))["order_id"] == order_id
     return order, control
+
+
+@pytest.mark.parametrize("domain", DOMAINS, ids=["b2b", "consumer"])
+def test_value_gate_admits_both_builds_with_pinned_codex(local_stack, monkeypatch, domain):
+    core, _, bin_dir = local_stack
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    from local_value_journey import AcceptanceFailure, Client, ValueJourney, prepare_fake_coding_tool
+
+    monkeypatch.setenv("SUPYMEM_TEST_FAKE_CODING_TOOL", "1")
+    prepare_fake_coding_tool(bin_dir, [True])
+    client = Client(str(core.base_url), 30)
+    journey = ValueJourney(client, SimpleNamespace(timeout=30))
+    journey.venture = saved_venture(core, domain)
+    journey.connect(bin_dir / "codex")
+    journey.capability_list()
+    journey.build_page()
+
+    page = client.request("GET", journey.path(f"/pagebuilder/jobs/{journey.page_job_id}"))
+    order_path = journey.path(f"/device-work-orders/{page['order_id']}")
+    order = client.request("GET", order_path)
+    assert order["state"] == "approved" and not order.get("claimed_at")
+    with pytest.raises(AcceptanceFailure, match="You already have a build on this computer"):
+        journey.start_product()
+
+    cancelled = client.request("POST", order_path + "/cancel", {"review_digest": order["review_digest"]})
+    assert cancelled["state"] == "cancelled"
+    try:
+        journey.start_product()
+        assert journey.product_order
+    finally:
+        if journey.product_order:
+            client.request("POST", journey.product_order + "/cancel")
 
 
 @pytest.mark.parametrize("domain", DOMAINS, ids=["b2b", "consumer"])

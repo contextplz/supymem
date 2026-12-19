@@ -166,7 +166,7 @@ export function RoutinesSettings({ ventureId, workspaceId }: { ventureId: string
         <p>Quiet hours from 22:00 to 08:00 move checks to 08:00.</p>
         <button type="submit" className="secondary sm" disabled={disabled}>{busy === "create" ? "Scheduling…" : "Schedule daily review"}</button>
       </form>}
-      {(hasReview || !missing.length) && <p>Keep Supymem open and the computer awake. Charlie skips unchanged reviews.</p>}
+      {(hasReview || !missing.length) && <p>Keep Supymem open and the computer awake. Charlie checks for changes since the last review in this routine’s private chat.</p>}
       {hasReview && <p>Choose “Add pilot result” below a review and send what happened. Charlie runs a new private review.</p>}
     </>}
     {!local && !items.length && !error && <p>You have no saved routines.</p>}

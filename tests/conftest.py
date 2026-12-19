@@ -143,14 +143,8 @@ _PRIVATE_INPUTS = {
         "test_build_my_landing_page_never_offers_a_template_page",
     ), _PRIVATE_HOSTED_CORE),
     "tests/unit/knowledge/test_founder_coaching.py": {
-        "test_real_cards_have_why_do_avoid_metric_sources_and_refresh": _PRIVATE_PMF_PACK,
-        "test_yc_mode_switch_and_real_excerpt": _PRIVATE_COACHING_PACKS[1:],
         "test_compact_runtime_manifest_and_planning_context": _PRIVATE_COACHING_PACKS[1:],
-        "test_idea_references_mode_switch_personal_and_incidental_requirements": _PRIVATE_COACHING_PACKS,
-        "test_local_data_directory_preserves_retrieval_and_hosted_loading": _PRIVATE_COACHING_PACKS,
-        "test_local_integrity_lists_pinned_files_and_detects_damage": _PRIVATE_COACHING_PACKS,
-        "test_local_founder_questions_return_cited_coaching": _PRIVATE_COACHING_PACKS,
-        "test_local_relevance_review_uses_cited_ranking_without_a_provider": _PRIVATE_PMF_PACK,
+        "test_local_integrity_matches_bundled_inventory": _PRIVATE_COACHING_PACKS,
     },
     "tests/unit/local_flows/test_knowledge_flow.py": {
         "test_pmf_retrieval_and_source_record_work_without_a_search_key": _PRIVATE_COACHING_PACKS,

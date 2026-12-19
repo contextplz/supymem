@@ -31,6 +31,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def pytest_runtest_logreport(report) -> None:
+    """With -p scripts.ci_pytest_shard, preserve evidence even if the job times out."""
+    if report.failed or report.duration >= 15:
+        status = "FAILED" if report.failed else "SLOW"
+        print(f"\n{status} {report.nodeid} ({report.when}, {report.duration:.1f}s)", flush=True)
+
+
 def _parse_collect(stdout: str) -> list[str]:
     nodeids: list[str] = []
     for line in stdout.splitlines():
@@ -54,9 +61,8 @@ def collect_nodeids(pytest_parts: list[str], paths: list[str], extra: list[str])
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    sys.stdout.write(proc.stdout or "")
-    sys.stdout.flush()
     if proc.returncode != 0:
+        print(proc.stdout, flush=True)
         raise SystemExit(f"collect-only failed with exit {proc.returncode}")
     nodeids = _parse_collect(proc.stdout or "")
     if len(nodeids) != len(set(nodeids)):
@@ -100,7 +106,7 @@ def split_paths(remainder: list[str]) -> tuple[list[str], list[str]]:
     return extra, paths
 
 
-def pytest_parts_from_bin(pytest_bin: str) -> list[str]:
+def _pytest_parts_from_bin(pytest_bin: str) -> list[str]:
     if not pytest_bin:
         return [sys.executable, "-m", "pytest"]
     parts = pytest_bin.split()
@@ -362,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     if not remainder:
         raise SystemExit("pass pytest paths after --")
 
-    pytest_parts = pytest_parts_from_bin(args.pytest_bin)
+    pytest_parts = _pytest_parts_from_bin(args.pytest_bin)
     extra, paths = split_paths(remainder)
 
     if args.splits < 1:

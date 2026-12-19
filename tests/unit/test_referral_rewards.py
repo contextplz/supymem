@@ -196,6 +196,29 @@ def test_install_cutoff_adjustments_byok_and_unrelated_members(program):
 
 
 def test_claim_replay_self_legacy_usage_and_private_summary(program):
+    from app.db.supymem_models import ReferralAdmission
+
+    factory, referrals, _, clock, code, _ = program
+    with factory() as session, pytest.raises(referrals.ReferralDenied, match="self_invitation"):
+        referrals.claim(session, code=code, person_id="usr_referrer")
+    for _ in range(2):
+        with factory.begin() as session:
+            referrals.claim(session, code=code.lower(), person_id="usr_new")
+    with factory() as session, pytest.raises(referrals.ReferralDenied, match="already_onboarded"):
+        referrals.claim(session, code="OTHER789", person_id="usr_new")
+    with factory.begin() as session:
+        items = referrals.summary(session, "usr_referrer")["referrals"]
+        assert sorted(item["referral_id"] for item in items) == ["usr_friend", "usr_new"]
+        assert "email" not in str(items) and "@private.test" not in str(items)
+        assert referrals.summary(session, "usr_member")["referrals"] == []
+        assert session.get(ReferralAdmission, "usr_member") is None
+        session.add(ReferralAdmission(person_id="usr_member", created_at=clock[0], legacy=True))
+    with factory() as session, pytest.raises(referrals.ReferralDenied, match="ineligible"):
+        referrals.claim(session, code=code, person_id="usr_member")
+
+
+@pytest.mark.hosted_only
+def test_hosted_claim_api(program):
     factory, referrals, usage, clock, code, write = program
     from app.api import beta_api
     from app.db.supymem_models import ReferralAdmission

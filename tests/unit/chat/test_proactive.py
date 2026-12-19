@@ -466,7 +466,7 @@ def test_each_event_type_posts_one_nudge_with_an_action_and_a_notice(env, monkey
     proactive.sweep(vid)
     posted = _messages(vid, proactive.NUDGE)
     keys = {"Research on your idea is done", "I could not finish this step for you", "Building your landing page has been running",
-            "I found 2 people", "1 outreach email is ready", "An outreach email was held back",
+            "I found 2 leads with public contact details", "1 outreach email is ready", "An outreach email was held back",
             "Someone replied", "Your Idea page changed"}
     for start in keys:
         hits = [(b, a) for b, a in posted if start in b]

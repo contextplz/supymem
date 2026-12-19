@@ -472,7 +472,7 @@ test('missing idea fields offer one-tap chat prefill, never send or navigate', (
 });
 
 test('U49 committed conversation keeps its known name while the saved venture read is pending', async () => {
-  setup(); let finish; const statuses = [], chat = { messages: [], contextCurrent: () => true };
+  setup(); let finish; const statuses = [], chat = { messages: [], contextCurrent: () => true, initialSuggestion: 'Run a founder review now.' };
   const h = harness('app/new/ConfirmedConversation.tsx', {
     '@/lib/client': { api: () => new Promise(resolve => { finish = resolve; }) },
     '@/components/chat/useVentureChat': { useVentureChat: () => chat },
@@ -482,6 +482,7 @@ test('U49 committed conversation keeps its known name while the saved venture re
   const render = () => nodes(h.render(h.exports.ConfirmedConversation, props));
   const first = render();
   assert.equal(label(first.find(node => node.type === 'h2')), 'Supymem');
+  assert.equal(first.find(node => node.type === 'chat').props.initialSuggestion, chat.initialSuggestion);
   h.effects.forEach(effect => effect());
   finish({ ok: true, data: { name: 'Supymem Console' } });
   await new Promise(resolve => setImmediate(resolve));
@@ -702,9 +703,10 @@ test('Charlie module CSS matches the PR dimensions, colors and motion without ch
   assert.match(launcher, /\.who > span \{ width: var\(--im-profile, 64px\); height: var\(--im-profile, 64px\);/);
   assert.match(launcher, /\.who strong \{ font: 600 var\(--im-text, 16px\)\/1\.15[^}]*letter-spacing: -0\.01em/);
   assert.doesNotMatch(launcher, /\.toolbar|\.toolRound|\.tool\s*\{/);
-  assert.match(launcher, /\.homePanel \.header \{ position: absolute;[^}]*padding: 36px 12px 8px/);
+  assert.match(launcher, /\.homePanel \.header \{[^}]*padding: 36px 12px 8px/);
+  assert.doesNotMatch(launcher, /\.homePanel \.header \{[^}]*position: absolute/, "An overlay would obscure the first lines of a long reply");
   assert.match(launcher, /\.minimize \{ position: absolute; top: 12px; right: 12px;/);
-  assert.match(launcher, /padding: 8px 12px 4px/);
+  assert.doesNotMatch(launcher + chat, /--im-header-pad/);
   assert.match(launcher, /translateX\(26px\)/);
   assert.match(launcher, /prefers-reduced-motion: reduce/);
   assert.match(chat, /\.homePanel \.imStack \{[^}]*max-width: 78%/);

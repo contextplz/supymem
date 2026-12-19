@@ -24,10 +24,7 @@ def intake_pending(venture_id, *, session=None):
         return True
     if "clarification" in read(venture_id, session=session)["skipped"]:
         return False
-    idea = session.scalar(select(IdeaSession).where(
-        IdeaSession.workspace_id == venture.workspace_id, IdeaSession.venture_id == venture_id,
-        IdeaSession.state != "abandoned",
-    ).order_by(IdeaSession.updated_at.desc(), IdeaSession.created_at.desc(), IdeaSession.id.desc()).limit(1))
+    idea = current_session(venture, session)
     return not idea or idea.state != "confirmed" or idea.current_revision_id != idea.confirmed_revision_id
 
 
@@ -39,11 +36,18 @@ def skipped_questions_confirmed(venture, session):
                 and revision_fields(revision).get("_questions_skipped"))
 
 
-def current_revision(venture, session):
-    idea = session.scalar(select(IdeaSession).where(
+def current_session(venture, session):
+    """An edited session takes precedence over a more recently created draft."""
+    if venture is None:
+        return None
+    return session.scalar(select(IdeaSession).where(
         IdeaSession.workspace_id == venture.workspace_id,
         IdeaSession.venture_id == venture.id, IdeaSession.state != "abandoned",
     ).order_by(IdeaSession.updated_at.desc(), IdeaSession.created_at.desc(), IdeaSession.id.desc()).limit(1))
+
+
+def current_revision(venture, session):
+    idea = current_session(venture, session)
     revision = session.get(IdeaRevision, idea.current_revision_id) if idea and idea.current_revision_id else None
     if revision and (revision.workspace_id, revision.venture_id, revision.session_id) == (venture.workspace_id, venture.id, idea.id):
         return revision

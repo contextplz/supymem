@@ -446,15 +446,14 @@ def test_windows_local_storage_uses_native_permissions_and_locks(local_settings,
 
 
 @pytest.mark.parametrize("available", [False, True])
-def test_windows_wrapping_reference_preserves_recovery(local_settings, monkeypatch, available):
+def test_windows_wrapping_reference_preserves_recovery(vault_settings, monkeypatch, available):
     import base64
     import os
     from types import SimpleNamespace
     from app.core import local_secrets, local_windows
 
-    _, root, domain = local_settings
+    _, root, domain = vault_settings
     local_secrets.update_settings("smtp", {"host": "mail.example"}, {"password": domain + " private"})
-    local_secrets.read_settings("runtime")
     wrapping = (root / "local-key.bin").read_bytes()
     ciphertext = (root / "local-settings.json").read_bytes()
     reference = b"a" * 64
@@ -629,9 +628,17 @@ def local_settings(request, monkeypatch, tmp_path, isolate_app_imports):
     return company_os_test_client(app), root, request.param
 
 
+@pytest.fixture
+def vault_settings(local_settings, monkeypatch):
+    # Desktop reads only the disposable .env. A replay worker may normalize its
+    # own LLM_OFFLINE between reads, unrelated to the encrypted vault.
+    monkeypatch.setenv("SUPYMEM_DESKTOP_INSTANCE_ID", "test-vault")
+    return local_settings
+
+
 @pytest.mark.parametrize("section", ["smtp", "providers"])
-def test_unreadable_keys_are_named_only_after_key_storage_finishes_opening(local_settings, monkeypatch, section):
-    _client, root, domain = local_settings
+def test_unreadable_keys_are_named_only_after_key_storage_finishes_opening(vault_settings, monkeypatch, section):
+    _client, root, domain = vault_settings
 
     from app.api.local_settings import _field_states, _view
     from app.core import local_secrets
@@ -1473,11 +1480,10 @@ def test_settings_wrapping_key_migrates_to_keychain_without_loss(local_settings,
     assert local_secrets.get_secret("smtp", "password") == "test-only-password"
 
 
-def test_pending_credential_read_never_blocks_settings_or_overwrites_secrets(local_settings, monkeypatch):
-    _, root, domain = local_settings
+def test_pending_credential_read_never_blocks_settings_or_overwrites_secrets(vault_settings, monkeypatch):
+    _, root, domain = vault_settings
     from app.core import local_secrets
     local_secrets.update_settings("smtp", {"host": domain}, {"password": "test-only-password"})
-    local_secrets.read_settings("runtime")
     before = (root / "local-settings.json").read_bytes()
     monkeypatch.setattr(local_secrets, "_shell_material", lambda: None)
     assert local_secrets.read_settings("smtp")["values"] == {"host": domain}
@@ -1487,11 +1493,10 @@ def test_pending_credential_read_never_blocks_settings_or_overwrites_secrets(loc
     assert (root / "local-settings.json").read_bytes() == before
 
 
-def test_denied_legacy_wrapping_key_refuses_to_replace_the_encrypted_vault(local_settings):
-    _, root, domain = local_settings
+def test_denied_legacy_wrapping_key_refuses_to_replace_the_encrypted_vault(vault_settings):
+    _, root, domain = vault_settings
     from app.core import local_secrets
     local_secrets.update_settings("smtp", {"host": domain}, {"password": "old-test-password"})
-    local_secrets.read_settings("runtime")
     before = (root / "local-settings.json").read_bytes()
     (root / "local-key.bin").unlink()
     local_secrets._atomic_write(root / "local-key.keychain", b"1")

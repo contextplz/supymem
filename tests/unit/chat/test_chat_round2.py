@@ -462,9 +462,15 @@ def test_f6_recording_creates_the_experiment_and_gives_the_learning_loop(env, mo
     done, _ = _run(vid, report)
     rows = ledger.list_for_venture(vid)
     assert len(rows) == 1 and rows[0]["state"] == "concluded" and rows[0]["outcome"] == "inconclusive"
-    assert rows[0]["result_text"] == report and rows[0]["sample_size"] == 5 and not rows[0]["needs_evidence"]
-    assert "what we learned" in done["body_md"].lower()
-    assert "before you change direction" in done["body_md"] and "refuted" not in done["body_md"].lower()
+    from app.core.local_mode import is_local
+    assert rows[0]["result_text"] == report and rows[0]["sample_size"] == 5
+    assert rows[0]["provenance"]["source"] == "Your invitation log"
+    assert rows[0]["needs_evidence"] is is_local()
+    if is_local():
+        assert "Add evidence" in done["body_md"] and "still inconclusive" in done["body_md"]
+    else:
+        assert "before you change direction" in done["body_md"]
+    assert "what we learned" in done["body_md"].lower() and "refuted" not in done["body_md"].lower()
     assert done["kind"] == "text" and not any(action.get("confirmation") for action in done["actions"])
 
 

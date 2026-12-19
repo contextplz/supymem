@@ -364,7 +364,10 @@ def _onboarding_progress(intake: dict, text: str = "", original_source: str = ""
         if choice.startswith(ASSUMED):
             return {"completed": ["offer", "customer"], "assumptions": [choice]}
     decision = intake.get("next_step")
-    if not decision and is_local() and not original_source and intake.get("path") == "clarify" and delegated_idea(text):
+    last_turn = re.split(r"\n(Audience|Clarification|Context):\s*", text, flags=re.I)[-2:]
+    skipped_context = (len(last_turn) == 2 and last_turn[0].casefold() == "context"
+                       and any(is_skip(line) for line in last_turn[1].splitlines()))
+    if not skipped_context and not decision and is_local() and not original_source and intake.get("path") == "clarify" and delegated_idea(text):
         return {"completed": [], "assumptions": [], "skipped": ["context"], "choices": [],
                 "question": "I couldn’t get a usable recommendation. Check your model in Settings or type an offer to explore."}
     if (intake.get("path") == "clarify" and _URL.search(text)
@@ -372,9 +375,6 @@ def _onboarding_progress(intake: dict, text: str = "", original_source: str = ""
             and not re.search(r"\n(?:Audience|Clarification):\s*", text, re.I)):
         return {"completed": [], "assumptions": [], "field": "offer",
                 "question": intake["founder_line"], "choices": intake.get("choices", [])}
-    last_turn = re.split(r"\n(Audience|Clarification|Context):\s*", text, flags=re.I)[-2:]
-    skipped_context = (len(last_turn) == 2 and last_turn[0].casefold() == "context"
-                       and any(is_skip(line) for line in last_turn[1].splitlines()))
     if (intake.get("path") in {"startup", "research", "clarify"} and no_idea_intent(text)
             and not has_idea_content(text) and (not decision or decision.get("action") != "discover"
                 and (skipped_context or decision.get("situation") != "no_idea"))):
