@@ -509,7 +509,11 @@ def test_supplement_inconclusive_founder_report(market):
     source = {"source": "Ledger", "method": "Checked payments", "observed_at": "2025-01-01T00:00:00Z"}
     first = ledger.record_result(identifier, venture, True, "I checked three payments and all three paid.",
                                  "inconclusive", "Need the daily minimum", sample_size=3, provenance=source)
-    assert first["needs_evidence"]
+    assert first["needs_evidence"] and ledger.finished(first)
+    assert not ledger.finished({**first, "provenance": {}})
+    state = ledger.loop_state(venture)
+    assert [row["id"] for row in state["done"]] == [identifier]
+    assert not state["open"] and not state["failed"] and not state["supported"] and not state["ready"]
     final = ledger.record_result(identifier, venture, True, "I checked all three payments and all three paid every day.",
                                  "supported", "Daily minimum verified", sample_size=3, provenance=source)
     assert final["outcome"] == "supported" and not final["needs_evidence"]

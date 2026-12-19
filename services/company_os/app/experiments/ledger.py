@@ -140,13 +140,24 @@ def _hypothesis_key(direction: str, hypothesis: str) -> str:
     return hashlib.sha256(f"{direction}|{hypothesis.lower()}".encode()).hexdigest()[:24]
 
 
+def _missing_details(context: dict) -> bool:
+    details = context.get("provenance")
+    return (not context.get("sample_size") or not isinstance(details, dict)
+            or any(not details.get(key) for key in ("source", "method", "observed_at")))
+
+
 def _needs_evidence(context: dict, outcome: str | None) -> bool:
     from app.core.local_mode import is_local
 
-    details = context.get("provenance")
     return (context.get("evidence_type") == "founder_reported" and context.get("ran") is True
-            and ((outcome == "inconclusive" and is_local()) or not context.get("sample_size") or not isinstance(details, dict)
-                 or any(not details.get(key) for key in ("source", "method", "observed_at"))))
+            and ((outcome == "inconclusive" and is_local()) or _missing_details(context)))
+
+
+def finished(row: dict) -> bool:
+    """A complete, inconclusive report can accept more evidence without holding the plan open."""
+    from app.core.local_mode import is_local
+
+    return row["state"] == "concluded" and not (row.get("needs_evidence") and is_local() and _missing_details(row))
 
 
 def display_state(row: Experiment, context: dict) -> str:
@@ -560,9 +571,9 @@ def loop_state(venture_id: str) -> dict[str, Any]:
     local = is_local()
     rows = [r for r in (evidence_for_venture(venture_id) if enabled or local else list_for_venture(venture_id))
             if r["direction"] == direction and (enabled or r["runner"] != "system" or r["state"] == "concluded")]
-    done = [r for r in rows if r["state"] == "concluded" and not (local and r["needs_evidence"])]
+    done = [r for r in rows if finished(r)]
     failed = [r for r in done if r["outcome"] in (("refuted",) if enabled else FAILED)]
-    open_ = [r for r in rows if r["state"] not in {"concluded", "blocked"} or (local and r["needs_evidence"])]
+    open_ = [r for r in rows if r["state"] != "blocked" and not finished(r)]
     supported = [r for r in done if r["outcome"] == "supported"]
     ready = bool(failed) and not supported and (not open_ or len(failed) >= FAIL_THRESHOLD)
     revenue = None

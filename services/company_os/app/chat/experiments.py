@@ -1870,7 +1870,7 @@ async def execute(venture_id: str, name: str, payload: dict, actor_subject: str 
                 return _reply("I could not find that result. Choose your test in Experiments.", [_link(venture_id)])
             previous_results = [
                 {**{key: row.get(key) for key in ("hypothesis", "action", "measure", "outcome", "result_text", "learning", "provenance")},
-                 "status": "finished" if row["state"] == "concluded" and not row["needs_evidence"] else "partial",
+                 "status": "finished" if ledger.finished(row) else "partial",
                  "evidence": ("reported by you, not independently verified" if row["runner"] != "system" else "recorded readout"),
                  "sources": row["result"].get("sources", [])}
                 for row in reports]
