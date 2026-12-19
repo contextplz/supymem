@@ -426,7 +426,7 @@ def _snapshot(venture_id: str) -> dict:
         idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture_id,
             IdeaSession.workspace_id == facts["workspace_id"], IdeaSession.state != "abandoned")
             .order_by(IdeaSession.updated_at.desc(), IdeaSession.created_at.desc(), IdeaSession.id.desc()).limit(1))
-        revision = session.get(IdeaRevision, idea.current_revision_id) if idea else None
+        revision = session.get(IdeaRevision, idea.current_revision_id) if idea and idea.current_revision_id else None
         latest = session.scalar(select(ClarifierTurn).where(ClarifierTurn.session_id == idea.id)
             .order_by(ClarifierTurn.turn.desc()).limit(1)) if idea else None
         questions_skipped = bool(revision and json.loads(revision.structured or "{}").get("_questions_skipped"))
