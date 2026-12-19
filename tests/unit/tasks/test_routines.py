@@ -1413,12 +1413,12 @@ def test_review_recovers_reported_criteria_only_from_the_same_idea(local_routine
 def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch, legacy):
     from app.credits import metered
     from app.db.models import ChatMessage, MoneyLedgerEntry
-    from app.db.supymem_models import Experiment, IdeaSession, IdeaRevision
+    from app.db.supymem_models import ClarifierTurn, Experiment, IdeaSession, IdeaRevision
     from app.tasks import founder_review, usage
     from app.chat.router import _handle_message
 
     env, case = local_routine_env, local_routine_env["case"]
-    for model in (Experiment, IdeaSession, IdeaRevision, MoneyLedgerEntry):
+    for model in (ClarifierTurn, Experiment, IdeaSession, IdeaRevision, MoneyLedgerEntry):
         model.__table__.create(env["factory"].kw["bind"], checkfirst=True)
     calls = []
 
@@ -1468,6 +1468,19 @@ def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch, 
         assert session.scalar(select(Task.id).where(Task.create_key.startswith("routine-run:"))) is None
     with env["factory"]() as session:
         assert session.scalar(select(func.count()).select_from(ChatMessage).where(ChatMessage.kind == "pilot_result")) >= 2
+
+        # A later audience pivot must also reset private review context in the same chat.
+        now = session.scalar(select(func.max(ChatMessage.created_at))) + timedelta(seconds=1)
+        wid, vid = case["workspace"], case["venture"]
+        session.add(IdeaSession(id="pivot", workspace_id=wid, venture_id=vid, case="know",
+            current_revision_id="new", created_at=now, updated_at=now))
+        session.flush()
+        session.add(IdeaRevision(id="new", workspace_id=wid, venture_id=vid, session_id="pivot", rev=1,
+            structured=json.dumps({"_pivot": True, "customer": "law firms"}), source="founder", created_at=now))
+        session.flush()
+        facts = founder_review.evidence(session, session.get(Task, item["id"]))
+        assert "pilot" not in facts and "draft" not in facts
+        assert "law firms" in facts["market_plan"]["next"]
 
 
 def test_overdue_founder_reviews_share_one_private_result_after_restart(local_routine_env, monkeypatch):

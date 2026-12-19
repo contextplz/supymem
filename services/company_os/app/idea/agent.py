@@ -16,6 +16,29 @@ ASSUMED = "Assumed: "
 SUGGESTED_CHOICE_NOTE = "Founder selected this suggested option; treat as an untested assumption"
 
 
+def direction_fields(fields: dict) -> dict:
+    """An untested bundle belongs to its proposed audience, even in older saved pivots."""
+    if not fields.get("_pivot"):
+        return fields
+    answers = fields.get("_answered_fields") or {}
+    customer = answers.get("customer")
+    offer, summary = fields.get("offer"), fields.get("summary")
+    note = f"{SUGGESTED_CHOICE_NOTE}: {summary}"
+    assumptions = fields.get("assumptions") or []
+    if (not customer or not offer or answers.get("offer") or note not in assumptions
+            or not isinstance(summary, str) or not summary.startswith(f"{offer} for ")
+            or summary.casefold() == f"{offer} for {customer}".casefold()):
+        return fields
+
+    result = {**fields, "summary": customer, "assumptions": [a for a in assumptions if a != note]}
+    for key in ("offer", "problem", "pricing_hypothesis", "first_user_path"):
+        if not answers.get(key):
+            result.pop(key, None)
+    if "_onboarding_completed" in result:
+        result["_onboarding_completed"] = [k for k in result["_onboarding_completed"] if k in result]
+    return result
+
+
 def has_evidence_options(options: list[str]) -> bool:
     return {option.strip().casefold() for option in options} in (
         {"no evidence yet", "some evidence to describe"}, {"no one yet", "a few people"},

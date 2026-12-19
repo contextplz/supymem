@@ -234,6 +234,15 @@ def apply(venture_id: str, text: str, actor_subject: str | None) -> dict | None:
     if answers:  # It was also the answer to what's being asked, so the conversation moves on.
         service.post_message(session_id, answers, actor_subject=actor_subject, expected_question_id=question_id, reply_in_chat=True)
     lead = correction_receipt(venture_id, {field: current["structured"][field] for field in patch})["body_md"]
+    if pivot and "customer" in patch and fields.get("offer") and not current["structured"].get("offer"):
+        from app.tasks.founder_review import review_action
+        from app.ventures.market_plan import current as market_plan
+        with db()() as session:
+            venture = session.get(Venture, venture_id)
+            plan = market_plan(session, venture)
+            body = (f"Changed the audience to **{patch['customer']}**. The previous offer and its results "
+                    f"are in Idea history.\n\n**Next**\n{plan['next']}")
+            return review_action(venture, {"kind": "text", "body_md": body, "citations": []})
     if state == "confirmed":
         try:
             service.confirm(session_id, revision_id=current["id"], person_id=actor_subject, venture_id=venture_id,

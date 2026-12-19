@@ -297,15 +297,14 @@ def map_priorities(text, model_categories=None):
 
 def evidence_for(session, venture):
     from app.db.supymem_models import ClarifierTurn
-    from app.ventures.current_idea import current_revision, revision_fields
+    from app.ventures.current_idea import current_intake, current_revision, revision_fields
 
     evidence = []
-    intake_row = session.get(VentureDocument, f"intake_decision:{venture.id}")
-    intake = _json(intake_row.body_md) if intake_row and intake_row.venture_id == venture.id else {}
     workspace = session.get(Workspace, venture.workspace_id)
     settings = _json(workspace.settings_json) if workspace else {}
     revision = current_revision(venture, session)
     fields = revision_fields(revision)
+    intake = current_intake(session, venture.id, fields)
     website = fields.get("_website_answers", intake.get("website_answers") or {})
     website = website if isinstance(website, dict) else {}
     website_values = {key: value.get("answer") if isinstance(value, dict) and "answer" in value else value

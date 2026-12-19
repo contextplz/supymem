@@ -68,6 +68,10 @@ def current(session, venture):
             plan["plan"] = f"Test whether {customer} will commit to a pilot."
             plan["next"] = (f"Prepare a pilot offer for “{offer}”. Before contacting anyone, "
                             "choose how many buyers to ask and how many bookings would justify building.")
+        elif customer and fields.get("_pivot"):
+            plan["plan"] = f"Find a recurring problem for {customer} before choosing an offer."
+            plan["next"] = (f"Look for a task that {customer} repeatedly do by hand. "
+                            "Compare public examples and keep the sources before proposing a pilot.")
         if same and check.state == "running":
             plan["plan"] = "The website check has no saved result yet."
             plan["next"] = "Ask for the first test to see its status. It will not run twice."

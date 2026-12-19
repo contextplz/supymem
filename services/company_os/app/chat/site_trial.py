@@ -321,27 +321,14 @@ def _follow_up(session, venture, reply):
     """Keep advice out of the evidence record and refresh it when a result is reopened."""
     if not reply.get("citations"):
         return reply
-    from app.chat.conversations import current_conversation
-    from app.chat.execute import local_capability_reply
-    from app.tasks import founder_review, routines
     from app.ventures.market_plan import current
+    from app.tasks.founder_review import review_action
 
     plan = current(session, venture)
     if not plan["evidence"]:
         return reply
     reply["body_md"] += f"\n\n**Next**\n{plan['next']}"
-    prompt = "Run a founder review now."
-    for name in ("routines", *routines.LOCAL_CAPABILITIES[founder_review.SKILL]):
-        if blocked := local_capability_reply(name):
-            reply["body_md"] += f"\n\nFor a private review: {blocked['body_md']}"
-            return {**reply, "actions": blocked["actions"]}
-    chat = current_conversation()
-    if chat and chat.visibility == "private" and chat.venture_id == venture.id and chat.workspace_id == venture.workspace_id:
-        action = {"label": "Run private review", "action": "routines.create", "payload": {"goal": prompt}}
-    else:
-        action = {"label": "Open review draft in private chat", "action": "chat.new_conversation",
-                  "payload": {"privatePrompt": prompt}}
-    return {**reply, "actions": [action]}
+    return review_action(venture, reply)
 
 
 async def _selected(venture_id: str, *, revision_id: str = "", manual: str = "") -> dict | None:

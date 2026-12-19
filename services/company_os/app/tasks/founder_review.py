@@ -18,6 +18,25 @@ SKILL = "tasks.founder_review"
 TITLE = "Private founder review"
 
 
+def review_action(venture, reply):
+    from app.chat.conversations import current_conversation
+    from app.chat.execute import local_capability_reply
+    from app.tasks import routines
+
+    prompt = "Run a founder review now."
+    for name in ("routines", *routines.LOCAL_CAPABILITIES[SKILL]):
+        if blocked := local_capability_reply(name):
+            reply["body_md"] += f"\n\nFor a private review: {blocked['body_md']}"
+            return {**reply, "actions": blocked["actions"]}
+    chat = current_conversation()
+    if chat and chat.visibility == "private" and chat.venture_id == venture.id and chat.workspace_id == venture.workspace_id:
+        action = {"label": "Run private review", "action": "routines.create", "payload": {"goal": prompt}}
+    else:
+        action = {"label": "Open review draft in private chat", "action": "chat.new_conversation",
+                  "payload": {"privatePrompt": prompt}}
+    return {**reply, "actions": [action]}
+
+
 def requested(work):
     return is_local() and bool(re.fullmatch(
         r"(?:(?:run |prepare )?(?:a |my )?founder review|review (?:my|our) (?:venture|startup|progress)"
@@ -116,7 +135,7 @@ def _latest_test(session, wid, vid, direction):
     return current
 
 
-def _private_work(session, task, *, compare_dates=False):
+def _private_work(session, task, *, since=None, compare_dates=False):
     """Nothing from a different conversation is authority for a review."""
     from app.db.models import ChatConversation, ChatMessage
 
@@ -132,6 +151,8 @@ def _private_work(session, task, *, compare_dates=False):
         ChatConversation.venture_id == task.venture_id, ChatConversation.workspace_id == task.workspace_id,
         ChatMessage.venture_id == task.venture_id, ChatMessage.workspace_id == task.workspace_id,
     ).order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+    if since:
+        messages = messages.where(ChatMessage.created_at >= since)
     work = {}
     result = session.scalar(messages.where(ChatMessage.role == "user", ChatMessage.kind == "pilot_result").limit(1))
     if result:
@@ -181,11 +202,20 @@ def evidence(session, task):
     if not facts:
         return {}
     latest = _latest_test(session, wid, vid, revision.id if revision else "")
-    facts.update(_private_work(session, task, compare_dates=bool(latest)))
+    # A private thread can span multiple ideas. Only reuse work from this direction.
+    pivot = None
+    if revision:
+        from app.ventures.current_idea import revision_fields
+        revisions = session.scalars(select(IdeaRevision).where(
+            IdeaRevision.workspace_id == wid, IdeaRevision.venture_id == vid,
+            IdeaRevision.session_id == revision.session_id, IdeaRevision.rev <= revision.rev,
+        ).order_by(IdeaRevision.rev.desc()))
+        pivot = next((r.created_at for r in revisions if revision_fields(r).get("_pivot")), None)
+    facts.update(_private_work(session, task, since=pivot, compare_dates=bool(latest)))
     if latest:
         facts["experiment"] = latest
     plan = current(session, venture)
-    if plan["evidence"]:
+    if pivot or plan["evidence"]:
         facts["market_plan"] = {**plan, "evidence": plan["evidence"][:6]}
     verified = Counter()
     for entry in session.scalars(select(MoneyLedgerEntry).where(MoneyLedgerEntry.venture_id == vid,

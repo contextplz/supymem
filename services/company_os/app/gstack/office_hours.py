@@ -323,19 +323,18 @@ def saved_snapshot(session, venture_id: str, revision_id: str | None) -> dict:
     from app.db.models import IdeaBrief, Venture, VentureDocument
     revision = session.get(IdeaRevision, revision_id) if revision_id else None
     venture = session.get(Venture, venture_id)
-    snapshot = json.loads(revision.structured or "{}") if revision else {}
+    from app.ventures.current_idea import current_idea, current_intake, revision_fields
+    snapshot = revision_fields(revision)
     classified = session.scalar(select(IdeaBrief).where(IdeaBrief.venture_id == venture_id)
         .order_by(IdeaBrief.created_at.desc()).limit(1))
-    intake_row = session.get(VentureDocument, f"intake_decision:{venture_id}")
     from app.ventures.startup_review import _json, enabled, review
-    intake = (_json(intake_row.body_md).get("extracted") or {}) if intake_row and intake_row.venture_id == venture_id else {}
+    intake = current_intake(session, venture_id, snapshot).get("extracted") or {}
     saved = {"audience": classified.audience, "business_model": classified.business_model, "monetization": classified.monetization} if classified else {}
     journey = session.scalar(select(VentureDocument).where(VentureDocument.venture_id == venture_id, VentureDocument.kind == "gtm_journey"))
     icp = (_json(journey.provenance_json).get("icp") or {}) if journey else {}
     saved.update({key: icp[key] for key in ("business_model", "monetization", "pricing", "pricing_hypothesis", "customer_type", "market_type", "audience_type") if isinstance(icp, dict) and icp.get(key)})
     if venture and enabled(session, venture_id):
         saved.update({key: item["value"] for key, item in review(session, venture)["checklist"].items() if key in {"audience", "business_model"} and item["value"]})
-    from app.ventures.current_idea import current_idea
     result = {**saved, **(intake if isinstance(intake, dict) else {}), **snapshot,
               "idea": current_idea(venture, session=session) if venture else ""}
     answers = dict(snapshot.get("_answered_fields") or {})
@@ -347,7 +346,7 @@ def saved_snapshot(session, venture_id: str, revision_id: str | None) -> dict:
                 .where(ClarifierTurn.session_id == revision.session_id, ClarifierTurn.role == "founder",
                        ClarifierTurn.venture_id == venture.id, ClarifierTurn.workspace_id == venture.workspace_id,
                        IdeaRevision.rev <= revision.rev).order_by(ClarifierTurn.turn.desc())):
-            if changing_idea(turn.text):
+            if snapshot.get("_pivot") or changing_idea(turn.text):
                 break
             metadata = _json(turn.options)
             field = metadata.get("field")

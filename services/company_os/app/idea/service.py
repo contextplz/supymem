@@ -19,7 +19,7 @@ from app.core.jobs import ACTIVE_JOB_STATUSES, enqueue
 from app.core.local_mode import is_local
 from app.db.models import Job, Venture, VentureDocument, Workspace
 from app.db.supymem_models import ClarifierTurn, IdeaClarificationRun, IdeaRevision, IdeaSession, ValidationRun
-from app.idea.agent import founder_description, is_options_request, is_unsure_answer, safe_recommendation
+from app.idea.agent import direction_fields, founder_description, is_options_request, is_unsure_answer, safe_recommendation
 from app.intake.normalizer import question_budget, score_complexity, classify_deterministic
 from app.state import db
 from core.clock import utcnow
@@ -238,6 +238,7 @@ def serialize_session(
 
 def _founder_fields(structured: dict[str, Any]) -> dict[str, Any]:
     """Idea fields without the labels that join answers for the model; older revisions are cleaned on read."""
+    structured = direction_fields(structured)
     return {**structured, **{key: founder_description(structured[key]) for key in (*REQUIRED, "summary")
                              if isinstance(structured.get(key), str)}}
 
