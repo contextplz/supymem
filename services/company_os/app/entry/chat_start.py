@@ -755,9 +755,9 @@ def preview(*, text: str, actor_id: str, target_venture_id: str | None = None,
     onboarding = {}
     if intake and not target_venture_id and not protected_ambiguity and not protected_product_question:
         if selected_test and route == "startup":
-            from app.intake.smart import first_test_requested, is_website_test
+            from app.intake.smart import first_test_requested, website_test_metric
             onboarding = {"completed": ["offer", "customer"], "selected_test": selected_test}
-            if is_website_test(selected_test) and first_test_requested(body.rpartition("\nContext: ")[0]):
+            if website_test_metric(selected_test) and first_test_requested(body.rpartition("\nContext: ")[0]):
                 onboarding["test_requested"] = True
         else:
             onboarding = _onboarding_progress(intake, body, original_source or "", accepted_answers=accepted_answers)

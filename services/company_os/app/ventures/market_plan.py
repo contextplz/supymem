@@ -28,7 +28,7 @@ def same_website_check(session, revision, row):
     if (not revision or ctx.get("runner") != "system" or ctx.get("sample") or ctx.get("evidence_type")
             or row.workspace_id != revision.workspace_id or row.venture_id != revision.venture_id
             or row.kind != ledger.KIND or row.hypothesis != fields.get("_selected_test")
-            or not isinstance(spec, dict) or spec.get("runner") != "scan" or spec.get("metric") != "phrase_matches"):
+            or not isinstance(spec, dict) or spec.get("runner") != "scan" or spec.get("metric") not in ("phrase_matches", "signal_matches")):
         return False
     origin = spec.get("direction")
     if origin == revision.id:

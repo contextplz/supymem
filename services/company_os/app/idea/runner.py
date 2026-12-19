@@ -798,10 +798,10 @@ def _apply(run_id: str, payload: dict):
                         body = (saved_turn.text + _understanding_summary(_loads(rev.structured))
                                 + "\n\nYour idea is ready. Review it, then validate it when you're happy.")
                     from app.chat.idea_proposal import proposal_actions
-                    from app.intake.smart import is_website_test
+                    from app.intake.smart import website_test_metric
 
                     actions = proposal_actions(row.id, rev.id)
-                    website_test = not personal and is_website_test(snapshot.get("selected_test", ""))
+                    website_test = not personal and website_test_metric(snapshot.get("selected_test", ""))
                     if website_test:
                         from app.chat.execute import local_capability_reply
 

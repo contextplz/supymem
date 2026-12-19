@@ -68,7 +68,7 @@ def _excerpt(page: str, url: str, metadata: dict) -> tuple[str, str]:
 
 def _segment(query: str) -> str:
     # Sampling on the condition being tested would bias the observed match rate.
-    prefix = re.split(r"\bfor the phrase\b", query, maxsplit=1, flags=re.I)
+    prefix = re.split(r"\bfor (?:the phrase|evidence that)\b", query, maxsplit=1, flags=re.I)
     audience, *rest = re.split(r"\b(?:websites|sites|pages)\b", prefix[0], maxsplit=1, flags=re.I)
     if not rest:
         return query

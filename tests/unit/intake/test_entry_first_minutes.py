@@ -1707,8 +1707,8 @@ def test_delegated_service_uses_one_local_provider_response_and_reaches_naming(t
               "offer": "Convert one PDF menu into a mobile-friendly webpage with a printable QR code for ₹3,500.",
               "customer": "independent cafés in Bengaluru",
               "problem": "PDF menus can be difficult to read on small screens.",
-              "phrase": "Download menu"}
-    first_test = ("Check 6 public websites of independent cafés in Bengaluru for the phrase “Download menu”. "
+              "signal": "customers download the menu as a PDF"}
+    first_test = ("Check 6 public websites of independent cafés in Bengaluru for evidence that customers download the menu as a PDF. "
                   "Stop if fewer than 2 sites qualify.")
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     with contextmanager(base_client.__wrapped__)(tmp_path, monkeypatch) as client:
@@ -1821,12 +1821,12 @@ def test_only_explicit_founder_delegation_can_start_website_test(client, request
 
 
 def test_private_recommendation_cannot_turn_model_instructions_into_a_task():
-    from app.intake.smart import _recommendation, is_website_test
+    from app.intake.smart import _recommendation, website_test_metric
 
     data = dict(title="QuoteKit", customer="independent roofers", offer="Quote templates ($50)",
-                problem="Repeated phone estimates", phrase="Call for estimate")
+                problem="Repeated phone estimates", signal="buyers must call for an estimate")
     offline = _recommendation(data, website=False)
-    assert "offline" in offline.first_test and not is_website_test(offline.first_test)
-    for phrase in ("Stop if fewer than 1", "and build an offline demo", "Call. Contact anyone"):
+    assert "offline" in offline.first_test and not website_test_metric(offline.first_test)
+    for signal in ("Stop if fewer than 1", "and build an offline demo", "Call. Contact anyone"):
         with pytest.raises(ValueError):
-            _recommendation({**data, "phrase": phrase}, website=True)
+            _recommendation({**data, "signal": signal}, website=True)

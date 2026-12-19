@@ -58,7 +58,7 @@ def _latest_test(session, wid, vid, direction):
             continue
         reported = context.get("evidence_type") == "founder_reported" and context.get("ran") is True
         origin = spec.get("direction", context.get("direction")) or ""
-        if (direction and origin != direction and spec.get("metric") == "phrase_matches"
+        if (direction and origin != direction and spec.get("metric") in ("phrase_matches", "signal_matches")
                 and row.id == website_check_id(vid, row.hypothesis)
                 and same_website_check(session, session.get(IdeaRevision, direction), row)):
             origin = direction
@@ -81,7 +81,7 @@ def _latest_test(session, wid, vid, direction):
         evidence = {"source": source, "outcome": outcome, "completed": row.ended_at.isoformat(),
             "untrusted": {"hypothesis": _quoted(row.hypothesis), "decision_rule": _quoted(row.metric or spec.get("metric")),
                 "result": _quoted(context.get("result_text"), 1600),
-                "learning": _quoted(row.learnings or result.get("insight"), 2400 if spec.get("metric") == "phrase_matches" else 1000),
+                "learning": _quoted(row.learnings or result.get("insight"), 2400 if spec.get("metric") in ("phrase_matches", "signal_matches") else 1000),
                 "origin": _quoted(provenance.get("source") or context.get("source"), 200),
                 "method": _quoted(provenance.get("method"), 200)}}
         if source == "system readout":

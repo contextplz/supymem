@@ -175,8 +175,9 @@ def test_builtin_can_expand_a_short_sample_without_revisiting_sites(sample):
     assert len(set(searches)) == 2 and all("Oregon" in q and "pricing" not in q for q in searches)
 
 
-def test_phrase_check_preserves_the_whole_segment_but_not_the_answer(sample):
-    query = "public websites of advisers for freelancers in Chicago for the phrase “fixed price”"
+@pytest.mark.parametrize("criterion", ["the phrase “fixed price”", "evidence that clients pay a fixed price"])
+def test_search_preserves_the_whole_segment_but_not_the_answer(sample, criterion):
+    query = "public websites of advisers for freelancers in Chicago for " + criterion
     sample({}, 6, query=query)
     sample.search.assert_awaited_once()
     search = sample.search.await_args.args[0]

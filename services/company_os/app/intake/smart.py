@@ -1658,14 +1658,12 @@ title (one short original brand name in Latin letters), problem (a hypothesis),
 customer (a specific buyer segment, include location if helpful), offer (a deliverable with price in parentheses).
 Keep offer and customer under 120 characters each. The fifth field is """
 
-_WEBSITE_SIGNAL = """phrase. Choose a service whose buyer has a visible manual task you can improve.
-Use 2 to 6 words likely to appear verbatim on buyer websites, without punctuation or quotes.
-Pick wording that reveals the task itself, like Download claim form. A generic invitation to get
-a quote or contact the business tells you nothing about how the work is done. If you cannot name
-a useful signal, choose a different offer. The signal cannot establish willingness to pay.
-Define the customer separately by business type and market. Require only facts a homepage can show.
-Avoid ownership, size or revenue filters unless the founder specifies them.
-If the founder rules out web research, return an empty phrase."""
+_WEBSITE_SIGNAL = """signal. Consider unrelated ways to earn the price within the founder's constraints.
+Choose a buyer with a costly task that the offer directly improves. Give a short, factual clause
+after ‘evidence that’ describing what a buyer or their customer actually does. A visitor must be able
+to verify it with a quote from the buyer's site. Generic contact buttons cannot establish a workflow.
+Use 3 to 16 words without punctuation. Define the buyer separately by business type and market,
+using only public criteria unless the founder requires more. Leave signal empty for offline work."""
 
 _OFFLINE = "Use one fictional example to draft the deliverable offline. Stop if it needs real customer data."
 
@@ -1699,30 +1697,40 @@ def first_test_requested(text: str) -> bool:
     return bool(imperative and _website_allowed(text))
 
 
-_SITE_TEST = "Check 6 public websites of {segment} for the phrase “{phrase}”. Stop if fewer than 2 sites qualify."
+_SITE_TEST = "Check 6 public websites of {segment} for {condition}. Stop if fewer than 2 sites qualify."
+# Previously approved proposals retain their exact wording and literal decision rule.
 _SITE_PATTERN = re.compile(_SITE_TEST.replace(".", r"\.").format(
-    segment=r"([\w'’&, –-]{3,120})", phrase=r"([\w'’& -]{3,64})"))
+    segment=r"([\w'’&, –-]{3,120})",
+    condition=r"(?:the phrase “([\w'’& -]{3,64})”|evidence that ([\w'’& –-]{5,120}))"))
 
 
-def is_website_test(text: str) -> bool:
+def website_test_metric(text: str) -> Literal["phrase_matches", "signal_matches"] | None:
     match = _SITE_PATTERN.fullmatch(text)
-    return bool(match and not broad_audience(match[1]) and 2 <= len(match[2].split()) <= 6
-                and not re.search(r"\b(?:stop if|and (?:build|create|make)|sign up|contact anyone)\b", " ".join(match.groups()), re.I))
+    if not match or broad_audience(match[1]):
+        return None
+    segment, phrase, signal = match.groups()
+    condition = phrase or signal
+    if re.search(r"\b(?:stop if|and (?:build|create|make)|sign up|contact anyone)\b", f"{segment} {condition}", re.I):
+        return None
+    words = len(condition.split())
+    if phrase:
+        return "phrase_matches" if 2 <= words <= 6 else None
+    return "signal_matches" if 3 <= words <= 16 else None
 
 
 def _recommendation(data: dict, *, website: bool) -> ExplorationOption:
     # Never promote arbitrary model prose to a runnable instruction.
     fields = dict(data)
-    phrase = fields.pop("phrase", "")
-    if not isinstance(phrase, str) or "first_test" in fields:
+    signal = fields.pop("signal", "")
+    if not isinstance(signal, str) or "first_test" in fields:
         raise ValueError("Invalid website signal")
-    phrase = phrase.strip()
+    signal = signal.strip()
     idea = ExplorationOption.model_validate({**fields, "first_test": _OFFLINE})
     idea.offer = re.sub(r" for ((?:[$£€₹]|USD |INR )[\d,.]*\d)\.?$", r" (\1)", idea.offer.strip(), flags=re.I)
-    if website and phrase:
+    if website and signal:
         segment = idea.customer.strip().rstrip(".")
-        idea.first_test = _SITE_TEST.format(segment=segment, phrase=phrase)
-        if not is_website_test(idea.first_test):
+        idea.first_test = _SITE_TEST.format(segment=segment, condition="evidence that " + signal)
+        if not website_test_metric(idea.first_test):
             raise ValueError("Invalid public website sample")
     return idea
 
@@ -1739,7 +1747,7 @@ async def _call_model(text: str, context: PageContext, *, actor_id: str | None,
     recommend = is_local() and not pages and not context.original_input and delegated_idea(text)
     website = recommend and _website_allowed(text)
     if recommend:
-        system = _RECOMMEND + (_WEBSITE_SIGNAL if website else 'phrase. Set it to "" for an offline example.')
+        system = _RECOMMEND + (_WEBSITE_SIGNAL if website else 'signal. Set it to "" for an offline example.')
     else:
         system = SYSTEM + "\nSchema:\n" + json.dumps(IntakeResult.model_json_schema())
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
