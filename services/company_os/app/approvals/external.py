@@ -569,6 +569,8 @@ def _execute_local_action(
     if quote is not None and (not isinstance(quote, dict) or quote.get("rate_version") != rate.version
             or quote.get("credit_estimate_micro") != rate.amount_micro):
         raise OutboundExecutionError("outbound_rate_version_changed")
+    if not approval_id:
+        raise OutboundExecutionError("external_approval_required")
     digest = action_digest(action, target)
     request_id = _execution_request_id(approval_id, digest)
     with db()() as session:

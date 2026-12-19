@@ -29,6 +29,20 @@ def _fresh_db(monkeypatch, tmp_path):
     return factory
 
 
+def test_new_approval_database_does_not_inherit_previous_sender_policy(monkeypatch, tmp_path):
+    from app.connections import mailboxes
+    from app.credits.policy import set_policy
+
+    for name in ("multi_sender", "single_sender"):
+        (tmp_path / name).mkdir()
+    _fresh_db(monkeypatch, tmp_path / "multi_sender")
+    set_policy("feature_flags", {"multi_gmail_v1": True}, "test")
+    assert mailboxes.enabled()
+
+    _fresh_db(monkeypatch, tmp_path / "single_sender")
+    assert not mailboxes.enabled()
+
+
 def test_ops_routes_leave_database_transactions_in_services():
     import ast
     import inspect
@@ -486,8 +500,9 @@ def test_local_requested_smtp_needs_no_wallet_or_admin_rate(monkeypatch, tmp_pat
     calls = []
     options = {"workspace_id": "ws_metered", "action": "gtm_email_send", "provider": "smtp",
         "target": target, "invoke": lambda: calls.append("send") or {"provider_message_id": "receipt"}}
-    with pytest.raises(external.OutboundExecutionError):
+    with pytest.raises(external.OutboundExecutionError) as missing:
         external.execute_metered_external_action(approval_id=None, **options)
+    assert missing.value.code == "external_approval_required"
     assert calls == []
     assert external.execute_metered_external_action(approval_id="apr_metered", **options).status == "succeeded"
     with pytest.raises(external.OutboundExecutionError, match="already consumed"):

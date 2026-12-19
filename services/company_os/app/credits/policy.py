@@ -7,7 +7,7 @@ import threading
 import time
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.credits._txn import naive_utc, session_factory
 from app.credits.units import MAX_GRANT_MICRO, credits_to_micro
@@ -45,8 +45,7 @@ def person_wallet_enabled(session: Session | None = None) -> bool:
 
 _TTL_SECONDS = 5.0
 _lock = threading.Lock()
-_cache: dict[str, object] | None = None
-_cache_at: float = 0.0
+_cache: tuple[sessionmaker[Session], float, dict[str, object]] | None = None
 
 # Spec §4.1 seeds. Used when a row is missing (create_all test DBs).
 _FALLBACKS: dict[str, object] = {
@@ -105,20 +104,20 @@ _FALLBACKS: dict[str, object] = {
 
 def invalidate() -> None:
     """Drop the cache so the next read hits the DB. ``set_policy`` always calls this."""
-    global _cache, _cache_at
+    global _cache
     with _lock:
         _cache = None
-        _cache_at = 0.0
 
 
 def _load_table() -> dict[str, object]:
-    global _cache, _cache_at
-    now = time.monotonic()
-    with _lock:
-        if _cache is not None and (now - _cache_at) < _TTL_SECONDS:
-            return _cache
-    rows: dict[str, object] = {}
+    global _cache
     factory = session_factory()
+    with _lock:
+        if _cache is not None:
+            cached_factory, loaded_at, cached_rows = _cache
+            if cached_factory is factory and time.monotonic() - loaded_at < _TTL_SECONDS:
+                return cached_rows
+    rows: dict[str, object] = {}
     with factory() as session:
         for pol in session.scalars(select(CreditPolicy).where(CreditPolicy.key != WALLET_PHASE_KEY)).all():
             try:
@@ -126,8 +125,7 @@ def _load_table() -> dict[str, object]:
             except json.JSONDecodeError:
                 rows[pol.key] = pol.value_json
     with _lock:
-        _cache = rows
-        _cache_at = time.monotonic()
+        _cache = (factory, time.monotonic(), rows)
         return rows
 
 
