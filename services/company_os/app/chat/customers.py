@@ -726,7 +726,10 @@ def _send_section(venture_id: str, view: dict, *, review_only: str = "") -> tupl
             actions.append(_card("gtm.resume_sending", "I checked the bounced addresses; resume sending.",
                                  ["Nothing is sent now. Each batch still needs your approval."], {"reviewed_bounced_addresses": True}, "Resume sending"))
         return send_block_message(reason), actions
-    remaining = _remaining_today(venture_id, view)
+    # A saved review already has its limit. Manual sending still needs the shared daily count.
+    remaining = view.get("sends_left_today") if review_only and not reason else None
+    if remaining is None:
+        remaining = _remaining_today(venture_id, view)
     if not remaining:
         from app.autopilot import guard
 
