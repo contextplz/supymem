@@ -15,7 +15,7 @@ _CHANGE = re.compile(r"\b(?:change|changing|update|updating|set|setting|replace|
 _PIVOT = re.compile(r"^(?:please |let['’]s )?pivot\s+(?:" + _OWNER + _FIELD + r"\s+)?to\s+"
                     r"(?P<target>[^?!\n]{2,500}?)(?:,?\s+because\s+(?P<reason>[^?!\n]{1,500}))?\.?$", re.I)
 # Read the whole instruction before _clean removes trailing clauses.
-_PIVOT_HOLD = re.compile(r"[.;]\s+|\b(?:wait|hold off|pending|subject to|not yet|cancel|never mind|scratch that|"
+_PIVOT_HOLD = re.compile(r"[.;]\s+|\b(?:wait|hold off|pending|subject to|later|not now|not yet|cancel|never mind|scratch that|"
                          r"(?:do not|don['’]?t|never)\s+(?:save|apply|change|update|make|pivot|edit|record)|"
                          r"without (?:saving|changing|updating))\b", re.I)
 _FOCUS = re.compile(r"\b(?:focus\s+on|(?:start|begin)\s+with)\s+" + _VALUE, re.IGNORECASE)
@@ -83,8 +83,10 @@ def parse(text: str, fields: dict | None = None) -> dict[str, str] | None:
     if pivot := _PIVOT.fullmatch(text):
         if CONDITIONAL.search(pivot["target"]) or _PIVOT_HOLD.search(text):
             return None
-        field = _field(pivot["field"] or "offer")
+        from app.intake.smart import audience_phrase
         value = _clean(pivot["target"])
+        field = (_field(pivot["field"]) if pivot["field"] else
+                 "customer" if audience_phrase(value, inferred=True) == value else "offer")
         if (_ALSO_REQUESTS.search(text) or not _usable(field, value)
                 or re.fullmatch(r"(?:something|anything)(?: else| different| new)?|another (?:idea|market|direction)|it|that", value, re.I)):
             return None

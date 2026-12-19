@@ -61,8 +61,12 @@ def test_weak_or_wrong_evidence_cannot_drive_a_switch(case):
 def test_explicit_pivot_is_not_a_question_or_a_quote():
     from app.chat.idea_corrections import parse
     assert parse("Pivot our audience to small law firms because agencies declined.") == {"customer": "small law firms"}
+    assert parse("Pivot to independent estate agencies because I want to explore a different market.") == {
+        "customer": "independent estate agencies"}
+    assert parse("Pivot to startup founders in London.") == {"customer": "startup founders in London"}
+    assert parse("Pivot to a service for tax lawyers.") == {"offer": "a service for tax lawyers"}
     assert parse("Pivot to a paid intake audit.") == {"offer": "a paid intake audit"}
-    for text in ("Pivot to something else", "Should we pivot to free reports?", "Don’t pivot to free reports", "They said pivot to free reports"):
+    for text in ("Pivot to independent estate agencies later, not now", "Pivot to something else", "Should we pivot to free reports?", "Don’t pivot to free reports", "They said pivot to free reports"):
         assert not parse(text)
 
 
