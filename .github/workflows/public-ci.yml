@@ -52,6 +52,9 @@ jobs:
       - name: Check both coding tool builds in a fresh server process
         if: matrix.shard == 1
         run: .venv/bin/python -m pytest -q tests/integration/test_local_coding_cli.py -k test_value_gate_admits_both_builds_with_pinned_codex
+      - name: Measure chat responsiveness in a fresh process
+        if: matrix.shard == 1
+        run: .venv/bin/python -m pytest -q --durations=16 tests/unit/chat/test_core_hang.py
       - name: Local SQLite unit shard
         env:
           COMPANY_OS_DATA_DIR: ${{ runner.temp }}/supymem-unit
@@ -61,7 +64,7 @@ jobs:
           .venv/bin/python scripts/ci_pytest_shard.py \
             --splits 16 --group "$SHARD" --pytest-bin ".venv/bin/python -m pytest" \
             --run-args="-p scripts.ci_pytest_shard --tb=short --show-capture=no --durations=20 --durations-min=1" \
-            -- -p no:cacheprovider -m "not hosted" \
+            -- -p no:cacheprovider -m "not hosted" --ignore=tests/unit/chat/test_core_hang.py \
             -o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true "$PWD/tests/unit"
 
   offline-value-journey:
