@@ -312,7 +312,7 @@ def test_voice_cannot_confirm_plan_generation(venture, plans):
     assert r.status_code >= 400 and plans["starts"] == 0
 
 
-def test_milestone_posts_offer_the_chat_actions(venture, monkeypatch):
+def test_milestone_posts_offer_the_chat_actions(venture, plans, monkeypatch):
     client, vid, _ = venture
     from app.chat import milestone_hooks, store
     from app.planning import compiler, execution
@@ -321,7 +321,18 @@ def test_milestone_posts_offer_the_chat_actions(venture, monkeypatch):
     monkeypatch.setattr(compiler, "get_plan", lambda pid: {"proposal": {"milestones": [{}]}, "estimate": {}})
     milestone_hooks.plan_done({"_job_id": "job_1", "venture_id": vid})
     post = [m for m in store.list_messages(vid) if m["kind"] == "plan_ready"][-1]
-    assert post["actions"][0] == {"label": "Show status here", "action": "status", "style": "primary"}  # Execution page is hidden
+    from app.core.local_mode import is_local
+    if is_local():
+        from app.chat import proposals
+        plans["plans"] = [{"id": "pln_1", "state": "founder_review", "version": 1}]
+        monkeypatch.setattr(proposals, "prepare_plan_approval", lambda *a: {"id": "cpr_1"})
+        monkeypatch.setattr(proposals, "confirm", lambda *a: pytest.fail("Review must not approve the plan"))
+        review, = post["actions"]
+        response = confirm(client, vid, review["action"], review["payload"])
+        assert response.status_code == 200, response.text
+        assert card_of(response.json())["resulting_state"] == {"proposal_id": "cpr_1"}
+        return
+    assert post["actions"][0] == {"label": "Show status here", "action": "status", "style": "primary"}
     assert post["actions"][1]["action"] == "plan.approve"
     assert "Nothing has run" not in post["body_md"]
     assert "Background preparation" in post["body_md"]
