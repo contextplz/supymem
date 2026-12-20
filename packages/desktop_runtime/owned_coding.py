@@ -1068,6 +1068,8 @@ class OwnedCoding:
             return
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
+            # Reap the exited leader before checking for remaining group members.
+            process.poll()
             try:
                 os.killpg(process.pid, 0)
             except ProcessLookupError:
@@ -1280,7 +1282,8 @@ class OwnedCoding:
                     if now >= deadline:
                         if not self.loop_mode:
                             raise ValueError("coding_cancelled_or_expired")
-                        timed_out = True
+                        # A terminal error can arrive while saving the last progress event.
+                        timed_out = not self.failure_message
                         break
                     if process.poll() is not None:
                         if not reader.pending:

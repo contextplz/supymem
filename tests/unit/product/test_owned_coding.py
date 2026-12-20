@@ -785,7 +785,9 @@ def test_local_adapter_uses_verified_guarded_session_without_live_flag(
         assert "--bare" not in adapter.build_argv(CodingRequest(prompt=domain, workdir=workspace))
 
 
-def test_claude_uses_only_strict_sandboxed_bash_and_subscription_env(monkeypatch, tmp_path):
+@pytest.mark.parametrize("toolchain", [[], ["/Library/Developer", "/opt/homebrew"]])
+def test_claude_uses_only_strict_sandboxed_bash_and_subscription_env(monkeypatch, tmp_path, toolchain):
+    monkeypatch.setattr(owned_coding, "_toolchain_reads", lambda: toolchain)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "platform-key-must-not-reach-provider")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "must-not-reach-provider")
     monkeypatch.setenv("USER", "qa-founder")
@@ -811,7 +813,7 @@ def test_claude_uses_only_strict_sandboxed_bash_and_subscription_env(monkeypatch
                         str(tmp_path / ".aws"), str(tmp_path / ".ssh"),
                         str(tmp_path / ".codex"), str(tmp_path / ".claude"),
                         str(tmp_path / ".cursor"), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
-                       "allowRead": [str(tmp_path)], "allowWrite": [str(tmp_path / ".tmp")],
+                       "allowRead": [str(tmp_path), *toolchain], "allowWrite": [str(tmp_path / ".tmp")],
                        "denyWrite": ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders", str(tmp_path / ".reference")]},
         "network": {"allowedDomains": [], "deniedDomains": ["*"],
                     "allowLocalBinding": False, "allowAllUnixSockets": False}}
