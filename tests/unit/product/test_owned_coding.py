@@ -298,7 +298,9 @@ def test_coding_temp_is_private_ignored_and_not_source(monkeypatch, tmp_path, do
 
 @pytest.mark.parametrize("domain", DOMAINS)
 @pytest.mark.parametrize("provider", ["codex", "claude"])
-def test_tool_refusal_finishes_fast_with_saved_messages_commands_and_exit_code(monkeypatch, tmp_path, domain, provider):
+@pytest.mark.parametrize("deadline_during_save", [False, True])
+def test_tool_refusal_finishes_fast_with_saved_messages_commands_and_exit_code(
+        monkeypatch, tmp_path, domain, provider, deadline_during_save):
     from desktop_runtime import coding_loop, device_journal, loop_diagnose
 
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path.parent / (tmp_path.name + "-journal")))
@@ -348,8 +350,15 @@ def test_tool_refusal_finishes_fast_with_saved_messages_commands_and_exit_code(m
         device_journal.save(scope, "ven_fixture", "dwo_fixture", worker.last)
         saved.append(json.loads(json.dumps(worker.last)))
     worker.progress = save
-    coding.line_callback = lambda line: coding_loop._event(worker, text, tmp_path) if (
-        text := loop_diagnose.stream_text(line, provider, tmp_path)) else None
+
+    def record(line):
+        if text := loop_diagnose.stream_text(line, provider, tmp_path):
+            coding_loop._event(worker, text, tmp_path)
+        if deadline_during_save and refusal.encode() in line:
+            monkeypatch.setattr(owned_coding, "time", SimpleNamespace(
+                monotonic=lambda: time.monotonic() + 5, sleep=time.sleep))
+
+    coding.line_callback = record
     try:
         result = coding.run(domain, time.monotonic() + 4)
         assert result["outcome"] == "cli_error"

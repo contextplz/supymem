@@ -1069,11 +1069,11 @@ class OwnedCoding:
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             # Reap the exited leader before checking for remaining group members.
-            process.poll()
-            try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
-                return
+            if process.poll() is not None:
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    return
             time.sleep(0.05)
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -1353,7 +1353,9 @@ class OwnedCoding:
                 outcome = {"outcome": "secret_detected"}
             if not self.loop_mode and outcome["outcome"] != "pass":
                 raise ValueError("coding_sandbox_denied" if outcome["outcome"] == "sandbox_denied" else "coding_provider_result_unconfirmed")
-        if self.cancelled() or not (timed_out or stalled) and time.monotonic() >= deadline or not self.authorize():
+        # Never accept late success. Keep the cause of a failed run even if cleanup ran long.
+        late_success = outcome["outcome"] == "pass" and time.monotonic() >= deadline
+        if self.cancelled() or late_success or not self.authorize():
             raise ValueError("coding_cancelled_or_expired")
         changes = {} if self.loop_mode else self._verify_changes(workspace, before)
         if not self.loop_mode and self.failure_message and not changes["changed_files"]:
