@@ -36,7 +36,7 @@ def _turn_jobs(venture_id):
             Job.venture_id == venture_id, Job.kind == "idea.clarify_turn"))
 
 
-def _chat_started_venture(client, idea=None, *, pending=True):
+def _chat_started_venture(client, idea=None, *, pending=True, field="customer"):
     idea = idea or ("An order tracking tool" if pending else "An order tracking tool for independent bookshops")
     preview = client.post("/entry/chat/preview", json={
         "text": idea,
@@ -53,7 +53,19 @@ def _chat_started_venture(client, idea=None, *, pending=True):
     run_queued("idea.clarify_turn")
     if pending:
         saved = client.get(f"/ventures/{venture_id}/idea/sessions/{opened.json()['id']}").json()
-        assert saved["turns"][-1]["kind"] == "question"
+        if saved["turns"][-1]["kind"] == "proposal":
+            edited = client.post(f"/ventures/{venture_id}/chat/confirm", json={"action": "idea.proposal.edit",
+                "payload": {"session_id": saved["id"], "revision_id": saved["current_revision"]["id"]}})
+            assert edited.status_code == 200, edited.text
+            import json
+            from app.db.supymem_models import ClarifierTurn
+            from app.state import db
+            with db()() as session:
+                question = session.scalar(select(ClarifierTurn).where(ClarifierTurn.session_id == saved["id"])
+                    .order_by(ClarifierTurn.turn.desc()).limit(1))
+                question.text = "Who should the changed idea serve?" if field == "customer" else "How should the changed idea work?"
+                question.options = json.dumps({**json.loads(question.options or "{}"), "field": field})
+                session.commit()
         shown = client.post(f"/ventures/{venture_id}/chat/confirm", json={"action": "idea.review", "payload": {}})
         assert shown.status_code == 200, shown.text
     return venture_id

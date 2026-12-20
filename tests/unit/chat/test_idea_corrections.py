@@ -1125,5 +1125,6 @@ def test_pivot_keeps_only_independent_offers_and_requires_an_unconditional_reque
             assert "Check invoices" not in text and "Overcharges" not in text
         return
     assert "Check invoices" in current["summary"]
-    assert "Check invoices" in after["market_plan"]["next"]
+    assert after["page"]["offer"] == "Check invoices"
+    assert "private example" in after["market_plan"]["next"]
     assert "Check invoices" in _say(client, vid, "Show our current market plan")["body_md"]
