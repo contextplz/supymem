@@ -12,7 +12,7 @@ function load(file, imports = require) {
   }).outputText, { exports, require: imports });
   return exports;
 }
-const helpers = load(path.join(__dirname, '../../lib/productBuildCaps.ts'));
+const helpers = require('../../lib/productBuildCaps.ts');
 function fixture(props = {}) {
   let state, prepared = [], dirty = [];
   const { ProductBuildCapsEditor } = load(path.join(__dirname, 'ProductBuildCapsEditor.tsx'), name =>

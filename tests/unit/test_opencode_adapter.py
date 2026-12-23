@@ -27,7 +27,10 @@ async def test_local_tools_share_the_owned_supervisor_and_callbacks(tmp_path, mo
     received = []
     async def receive(event):
         received.append(event)
-    stop = lambda: False
+
+    def stop():
+        return False
+
     transcript = tmp_path / "stream.ndjson"
     expected = CodingResult(ok=True, changed_files=["index.html"])
     async def owned(**options):
@@ -230,7 +233,8 @@ async def test_connected_tools_stop_only_their_owned_processes(tmp_path, monkeyp
     ({"type": "credential", "method": "key"}, False),
     ({"type": "env"}, False),
 ])
-def test_opencode_versioned_connection_metadata(monkeypatch, connection, ready):
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "github-copilot"])
+def test_opencode_versioned_connection_metadata(monkeypatch, connection, ready, provider):
     from desktop_runtime import agent_status, owned_coding
 
     def probe(binary, args, **kwargs):
@@ -238,7 +242,7 @@ def test_opencode_versioned_connection_metadata(monkeypatch, connection, ready):
         if args == ["--version"]:
             return 0, b"opencode v2.2.5\n"
         assert args == ["--standalone", "auth", "list", "--format", "json"]
-        return 0, json.dumps([{"id": "openai", "connections": [
+        return 0, json.dumps([{"id": provider, "connections": [
             {"type": "credential", "method": "oauth"}, connection]}]).encode()
 
     monkeypatch.setattr(agent_status, "_probe", probe)

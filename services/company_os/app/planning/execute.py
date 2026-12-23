@@ -564,7 +564,7 @@ async def _review_drafts(venture_id: str, title: str, detail: str) -> str:
     """
 
     from app.autopilot.outreach import founder_signature, idea_phrase, idea_sentence, preserve_capitalization, product_description, saved_pitch
-    from app.chat.intent import outreach_email_count
+    from app.chat.intent import draft_word_limit, outreach_email_count
     from app.db.models import Venture
     from app.gtm.journey import _clean_problem, _icp
     from app.gtm.relationships.email_compliance import complete_review_text
@@ -590,6 +590,7 @@ async def _review_drafts(venture_id: str, title: str, detail: str) -> str:
     requested_email = bool(request) and not recruitment_post
     count = outreach_email_count(request) if requested_email else 1 if interview_email else 3
     length = re.search(r"\b(\d+)\s*(?:-\s*)?words?\b", request, re.I)
+    word_limit = draft_word_limit(request)
     gtm = brief.get("gtm") or {}
     guidance = [idea_sentence(str(value), 240) for value in [gtm.get("bottleneck") or "", *(gtm.get("now_items") or [])]]
     try:  # the accepted plan's product name is the brand on the landing page
@@ -640,7 +641,8 @@ async def _review_drafts(venture_id: str, title: str, detail: str) -> str:
     if requested_email:
         format_instruction = (
             f"Write exactly {count} email drafts with a Subject line, numbered from Draft 1. "
-            + (f"Each email must contain about {length[1]} words, counting its greeting and signature but excluding "
+            + (f"Keep the body within {word_limit} words including greeting and signature. " if word_limit is not None else
+               f"Each email must contain about {length[1]} words, counting its greeting and signature but excluding "
                "the Subject line, Draft heading and compliance footer. " if length else "Keep each email short. ")
             + "Follow the founder's requested purpose, questions, audience and composition constraints instead of "
               "turning every request into customer discovery or a signup pitch. Preserve every privacy and "
@@ -694,13 +696,15 @@ async def _review_drafts(venture_id: str, title: str, detail: str) -> str:
             subject_number = iter(range(1, len(re.findall(r"(?im)^Subject:", text)) + 1))
             text = re.sub(r"(?im)^Subject:", lambda match: f"Draft {next(subject_number)}\nSubject:", text)
         bodies = re.split(r"(?im)^\s*Draft\s+\d+[^\n]*\n", text)[1:]
+        sizes = [len(re.sub(r"(?im)^Subject:[^\n]*\n?", "", body).split()) for body in bodies]
         checks = {
             "empty": bool(text),
             "post_format": not recruitment_post or not re.search(r"(?im)^\s*(?:subject:|hi \[first name\])", text),
             "interview_format": not interview_email or len(bodies) == 1,
             "count": recruitment_post or count > 0 and len(bodies) == count,
             "email_format": recruitment_post or bool(bodies) and all(len(re.findall(r"(?im)^Subject:", body)) == 1 for body in bodies),
-            "length": not length or all(abs(len(re.sub(r"(?im)^Subject:[^\n]*\n?", "", body).split()) - int(length[1])) <= max(5, int(length[1]) * 0.15) for body in bodies),
+            "length": (all(size <= word_limit for size in sizes) if word_limit is not None else
+                       not length or all(abs(size - int(length[1])) <= max(5, int(length[1]) * 0.15) for size in sizes)),
             "drafts_on_topic": drafts_on_topic(text, {**ctx, "request": request, "link": ""} if interview_email or requested_email else ctx),
         }
         failed = [name for name, passed in checks.items() if not passed]

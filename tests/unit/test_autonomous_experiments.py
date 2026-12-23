@@ -283,7 +283,9 @@ def run_jobs():
     from app.core.jobs import complete_job, lease
     from app.experiments.autonomous import KIND
     from app.state import db
+    from app.tenancy import bind
     from app.worker import handlers
+    from app.worker.main import _job_scope
 
     handlers.install_default_handlers()
     assert KIND in handlers.HANDLERS
@@ -293,7 +295,9 @@ def run_jobs():
     assert len(jobs) == 1
     job = jobs[0]
     payload = {**job.payload, "_job_id": job.id, "_worker_id": job.worker_id, "_job_attempt": job.attempts}
-    with bind_job_conversation(payload, venture_id=job.venture_id, workspace_id=job.workspace_id):
+    scope = _job_scope(job)
+    with bind(workspace_id=scope.workspace_id, venture_id=scope.venture_id, actor=scope.actor), \
+            bind_job_conversation(payload, venture_id=scope.venture_id, workspace_id=scope.workspace_id):
         asyncio.run(handlers.dispatch(job.kind, payload))
         asyncio.run(handlers.dispatch(job.kind, payload))
     with db()() as session:

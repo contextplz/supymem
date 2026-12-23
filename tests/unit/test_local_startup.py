@@ -2532,17 +2532,20 @@ def test_windows_ide_uses_the_installed_executable_without_a_shell(tmp_path, mon
     source = (ROOT / "src-tauri/src/ide.rs").read_text()
     functions = source.split("fn editor_launch_command", 1)[1].split("\npub fn read_venture_landing", 1)[0]
     functions = functions.replace('target_os = "macos"', 'any()')
-    installed = tmp_path / "Your programs ü/Programs/cursor/Cursor.exe"
-    write_startup_tool(installed, '[[ -z "${SUPYMEM_EDITOR_TEST_MARKER+x}" ]] && printf "%s\\n" "$@"')
+    for executable in ("Programs/cursor/Cursor.exe", "Programs/Microsoft VS Code/Code.exe"):
+        write_startup_tool(tmp_path / "Your programs ü" / executable, '[[ -z "${SUPYMEM_EDITOR_TEST_MARKER+x}" ]] && printf "%s\\n" "$@"')
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Your programs ü"))
     monkeypatch.setenv("SUPYMEM_EDITOR_TEST_MARKER", "synthetic")
     run_startup_rust_test(tmp_path, "use std::path::{Path, PathBuf};\nuse std::process::Command;\nfn editor_launch_command" + functions + '''
 #[test]
 fn open_owned_folder() {
-    let installed = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Programs/cursor/Cursor.exe");
-    for domain in ["warehouse.example", "hiking.example"] {
-        let folder = std::env::temp_dir().join(format!("folder {domain} ü"));
-        let mut command = editor_command("Cursor", &folder).unwrap();
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    assert!(editor_command("cmd.exe", &root).is_none());
+    for (editor, executable) in [("Cursor", "Programs/cursor/Cursor.exe"), ("Visual Studio Code", "Programs/Microsoft VS Code/Code.exe")] {
+        let installed = root.join(executable);
+        assert_eq!(editor_path(editor).unwrap(), installed);
+        let folder = std::env::temp_dir().join(format!("folder {editor} ü & (Q1)"));
+        let mut command = editor_command(editor, &folder).unwrap();
         assert_eq!(command.get_program(), installed.as_os_str());
         let result = command.output().unwrap();
         assert!(result.status.success());

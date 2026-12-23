@@ -21,12 +21,54 @@ function load(filename, overrides = {}) {
       ErrorNotice: ({ error, id }) => error ? React.createElement("p", { role: "alert", id }, error) : null,
     } : id === "@/components/desktop/CharlieIntro" ? { CharlieIntroWelcome: () => null
     } : id === "next/navigation" ? { usePathname: () => "/", useRouter: () => ({ push() {} })
-    } : id === "../settings/local/LocalSettings" ? { LocalSettings: () => null }
+    } : id === "./ModelChooser" ? { ModelChooser: () => null }
+      : id === "../settings/local/LocalSettings" ? { LocalSettings: () => null }
       : id === "@/lib/client" ? { api: async () => ({ ok: true, data: { sections: [] } }) }
       : id === "@/lib/chatStop" ? require("../../lib/chatStop.ts") : require(id)),
   });
   return exported;
 }
+
+test("listing models uses only the draft provider and never saves or tests it", async () => {
+  const calls = [];
+  const { listModels } = load("localProviders.ts", { fetch: async (path, options) => {
+    calls.push([path, options.method, JSON.parse(options.body)]);
+    return Response.json({models: ["usable", "bad name", 5, "local:13b"]});
+  } });
+  const draft = {provider: "openai_compatible", base_url: "http://localhost:11434/v1"};
+  assert.deepEqual([...await listModels(draft, new AbortController().signal)], ["usable", "local:13b"]);
+  assert.deepEqual(calls, [["/api/local/providers/models", "POST", draft]]);
+});
+
+test("a model list from a previous account cannot replace the current choices", async () => {
+  const states = [], pending = {current: null}, requests = [], picked = [];
+  let cursor, effect;
+  const { ModelChooser } = load("ModelChooser.tsx", {modules: {
+    react: {
+      useState(value) { const id = cursor++; states[id] ??= value; return [states[id], next => { states[id] = next; }]; },
+      useRef() { return pending; }, useEffect(fn) { effect = fn; },
+    },
+    "./localProviders": {listModels: (body, signal) => new Promise(resolve => requests.push({body, signal, resolve}))},
+  }});
+  const render = address => {
+    cursor = 0;
+    return ModelChooser({provider: "openai_compatible", address, disabled: false, onChoose: id => picked.push(id)}).props.children;
+  };
+  const a = "https://a.invalid", b = "https://b.invalid";
+  const button = render(a)[1], clear = effect();
+  button.props.onClick(); button.props.onClick();
+  assert.equal(requests.length, 1);
+  clear();
+  render(b); effect(); render(b)[1].props.onClick();
+  assert.equal(requests[0].signal.aborted, true);
+  requests[1].resolve(["second"]); requests[0].resolve(["first"]);
+  await new Promise(resolve => setImmediate(resolve));
+  const [select, refresh] = render(b);
+  assert.equal(select.props.children[1][0].props.value, "second");
+  select.props.onChange({target: {value: "second"}});
+  assert.deepEqual(picked, ["second"]);
+  assert.equal(refresh.props.children, "Refresh models");
+});
 
 test("saved ventures open with key recovery instead of first-run setup", async () => {
   for (const domain of ["industrial purchasing", "family meal planning"]) for (const failure of [false, true]) {

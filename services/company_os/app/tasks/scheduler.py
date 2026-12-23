@@ -132,4 +132,7 @@ def run_due(session, *, now: datetime | None = None) -> dict:
             result["ids"].extend(tick["ids"])
         row.next_fire_at = latest + timedelta(seconds=seconds)
         row.updated_at = moment
+    if is_local():
+        from app.tasks import pilot
+        result["ids"].extend(pilot.fire_due(session, moment))
     return result

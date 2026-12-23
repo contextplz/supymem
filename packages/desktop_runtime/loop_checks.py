@@ -233,7 +233,9 @@ def _launch(workspace, temporary, node, argv, env, output, *, readonly=False):
 
 
 def sandbox_profile(workspace: Path, temporary: Path, node: str, *, listener: Path | None = None, readonly=False) -> str:
-    quote = lambda value: json.dumps(str(value))
+    def quote(value: str | Path) -> str:
+        return json.dumps(str(value))
+
     workspace, temporary = workspace.resolve(), temporary.resolve()
     roots = [workspace, temporary, Path("/usr/lib"), Path("/System/Library"), Path("/Library/Apple/System/Library"),
         Path("/System/Volumes/Preboot/Cryptexes/OS/usr/lib"), Path("/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld")]
@@ -447,10 +449,8 @@ class _PreviewProcesses(OwnedProcesses):
                         continue
                     owned = group is not None and os.getpgid(process.pid) == group
                     if not owned and workspaces and process.uids().real == os.getuid():
-                        # As in OwnedProcesses, a pre-existing app cannot be a
-                        # detached preview child. Never inspect or adopt its cwd.
                         identity = process.pid, process.create_time()
-                        if identity in self.baseline or identity[1] < self.started_at - .1:
+                        if not self._possible_workspace_child(process, identity):
                             continue
                         cwd = Path(process.cwd()).resolve()
                         owned = any(cwd == root or root in cwd.parents for root in workspaces)
@@ -590,13 +590,8 @@ class OwnedProductPreview:
 
     def _monitor(self):
         while not self._stopped.wait(1):
-            try:
-                if time.time() >= self.receipt["expires_at"] or not self._source_current():
-                    self.stop(status="expired")
-                elif self.process.poll() is not None or not self._listening() or os.fstat(self.output.fileno()).st_size > MAX_OUTPUT:
-                    self.stop(status="failed")
-            except (ValueError, OSError, psutil.Error) as error:
-                self.stop(status="failed", error=error)
+            if not self.status()["ready"]:
+                return
 
     def status(self) -> dict:
         with self._lock:
@@ -604,7 +599,7 @@ class OwnedProductPreview:
                 try:
                     if time.time() >= self.receipt["expires_at"] or not self._source_current():
                         return self.stop(status="expired")
-                    if self.process.poll() is not None or not self._listening():
+                    if self.process.poll() is not None or not self._listening() or os.fstat(self.output.fileno()).st_size > MAX_OUTPUT:
                         return self.stop(status="failed")
                 except (ValueError, OSError, psutil.Error) as error:
                     return self.stop(status="failed", error=error)

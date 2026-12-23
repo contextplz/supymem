@@ -1,13 +1,15 @@
 import type { ApiResult } from "./client";
+import { CODING_AGENTS } from "./codingAgents.ts";
 
 export type ProductBuildCaps = {
   max_iterations: number; max_wall_seconds: number; per_call_seconds: number; max_turns: number | null;
 };
 export type ProductBuildPhase = "plan" | "implement";
-export type ProductBuildProvider = "claude" | "codex";
+export type ProductBuildProvider = (typeof CODING_AGENTS)[number]["name"];
 export type ProductBuildLoop = ProductBuildCaps & {
   operation: "workspace_loop_v1"; provider: ProductBuildProvider; workspace_slug: string;
-  profile: "web_app_vercel_v1" | "static_landing_v1"; check_recipe: "web_app_vercel_checks_v1" | "static_landing_checks_v1"; phase: ProductBuildPhase;
+  profile: "web_app_vercel_v1" | "static_landing_v1" | "workspace_utility_v1";
+  check_recipe: "web_app_vercel_checks_v1" | "static_landing_checks_v1" | "workspace_utility_checks_v1"; phase: ProductBuildPhase;
   network: "none"; read_scope: "venture_workspace"; write_scope: "venture_workspace";
   plan_order_id: string | null; plan_digest: string | null;
 };
@@ -23,7 +25,7 @@ const digest = (value: unknown): value is string => typeof value === "string" &&
 export function parseProductBuildCaps(value: unknown, provider: unknown, phase: unknown): ProductBuildCaps | null {
   const caps = record(value);
   if (!caps || Object.keys(caps).length !== capKeys.length || !capKeys.every(key => Object.hasOwn(caps, key))
-    || (provider !== "claude" && provider !== "codex") || (phase !== "plan" && phase !== "implement")
+    || !CODING_AGENTS.some(agent => agent.name === provider) || (phase !== "plan" && phase !== "implement")
     || !integer(caps.max_iterations, phase === "plan" ? 2 : 10) || !integer(caps.max_wall_seconds, 5400)
     || !integer(caps.per_call_seconds, Math.min(1200, caps.max_wall_seconds))
     || (provider === "claude" ? !integer(caps.max_turns, 60) : caps.max_turns !== null)) return null;
@@ -35,20 +37,27 @@ export function parseProductBuildLoop(value: unknown): ProductBuildLoop | null {
   const loop = record(value);
   if (!loop) return null;
   const savedCaps = Object.fromEntries(capKeys.map(key => [key,
-    key === "max_turns" && loop.provider === "codex" && !Object.hasOwn(loop, key) ? null : loop[key]]));
+    key === "max_turns" && loop.provider !== "claude" && !Object.hasOwn(loop, key) ? null : loop[key]]));
   const caps = parseProductBuildCaps(savedCaps, loop.provider, loop.phase);
-  const landing = loop.profile === "static_landing_v1";
-  if (landing && (loop.check_recipe !== "static_landing_checks_v1" || loop.phase !== "implement"
-    || !caps || caps.max_iterations > 2 || loop.plan_order_id != null || loop.plan_digest != null)) return null;
+  if (!caps) return null;
+  const app = loop.profile === "web_app_vercel_v1";
+  if (app) {
+    if (loop.check_recipe !== "web_app_vercel_checks_v1") return null;
+    if (loop.phase === "plan") {
+      if (loop.plan_order_id != null || loop.plan_digest != null) return null;
+    } else if (typeof loop.plan_order_id !== "string" || !/^dwo_[A-Za-z0-9]{1,124}$/.test(loop.plan_order_id) || !digest(loop.plan_digest)) return null;
+  } else {
+    if (loop.phase !== "implement" || loop.plan_order_id != null || loop.plan_digest != null) return null;
+    const page = loop.profile === "static_landing_v1" && loop.check_recipe === "static_landing_checks_v1" && caps.max_iterations <= 4;
+    const utility = loop.profile === "workspace_utility_v1" && loop.check_recipe === "workspace_utility_checks_v1" && caps.max_iterations === 1;
+    if (!page && !utility) return null;
+  }
   const keys = ["operation", "provider", "workspace_slug", "profile", "check_recipe", "phase", "network",
     "read_scope", "write_scope", ...capKeys, "plan_order_id", "plan_digest"];
-  if (!caps || Object.keys(loop).some(key => !keys.includes(key)) || loop.operation !== "workspace_loop_v1"
-    || (!landing && (loop.profile !== "web_app_vercel_v1" || loop.check_recipe !== "web_app_vercel_checks_v1"))
+  if (Object.keys(loop).some(key => !keys.includes(key)) || loop.operation !== "workspace_loop_v1"
     || loop.network !== "none" || loop.read_scope !== "venture_workspace" || loop.write_scope !== "venture_workspace"
     || typeof loop.workspace_slug !== "string" || loop.workspace_slug.length > 64
-    || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(loop.workspace_slug)
-    || (!landing && (loop.phase === "plan" ? loop.plan_order_id != null || loop.plan_digest != null
-      : typeof loop.plan_order_id !== "string" || !/^dwo_[A-Za-z0-9]{1,124}$/.test(loop.plan_order_id) || !digest(loop.plan_digest)))) return null;
+    || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(loop.workspace_slug)) return null;
   return { ...caps, operation: loop.operation, provider: loop.provider as ProductBuildProvider,
     workspace_slug: loop.workspace_slug, profile: loop.profile as ProductBuildLoop["profile"], check_recipe: loop.check_recipe as ProductBuildLoop["check_recipe"],
     phase: loop.phase as ProductBuildPhase, network: loop.network, read_scope: loop.read_scope,
@@ -115,12 +124,13 @@ export function mergeProductOrderDetails(reviewed: unknown, details: unknown): R
     || native.id !== core.id || native.review_digest !== core.review_digest || !sameCustody(native, core)
     || native.expires_at !== core.expires_at || !sameValue(manifest, fullManifest)
     || (native.task_snapshot != null && !sameValue(native.task_snapshot, snapshot))
-    || !["pending", "approved", "claimed", "waiting_for_device", "cancelled", "stopped"].includes(String(core.state))
+    || !["pending", "approved", "claimed", "waiting_for_device", "cancelled", "stopped", "failed"].includes(String(core.state))
+    || (native.state === "failed" && core.state !== "failed")
     || (native.claimed_at && !core.claimed_at) || (native.state === "stopped" && core.state !== "stopped")
     || (native.state !== "pending" && core.state === "pending")) return null;
   // Copy only metadata. Native manifest and custody stay authoritative.
   const keys = ["state", "claimed_at", "execution_id", "closed_at", "reviewed_at", "task_snapshot", "native_stop",
-    "approved_plan", "stop_reconciliation_required", "inference_reconciliation_required", "events"];
+    "approved_plan", "stop_reconciliation_required", "inference_reconciliation_required", "failure_code", "events"];
   try {
     const metadata = structuredClone(Object.fromEntries(keys.map(key => [key, core[key]])));
     return { ...native, ...metadata, manifest: native.manifest };

@@ -87,7 +87,9 @@ export function useChatConversations(ventureId: string) {
       if (!startedSelection && !catalog.items.some(item => item.id === selected)) {
         try {selected = window.sessionStorage.getItem(conversationSelectionKey(owner.actor!, ventureId));} catch {selected = null;}
       }
-      if (!catalog.items.some(item => item.id === selected) && startedSelection?.id !== selected) selected = catalog.legacy_conversation_id;
+      if (!catalog.items.some(item => item.id === selected) && startedSelection?.id !== selected) {
+        selected = isLocalConsole() && catalog.default_conversation_id || catalog.legacy_conversation_id;
+      }
       const version = selection.current?.owner === owner && selection.current.id === selected ? selection.current.version : ++counter.current;
       if (selection.current?.owner === owner && selection.current.id !== selected) composerVersion.current++;
       selection.current = {owner, id: selected, version};
@@ -138,10 +140,11 @@ export function useChatConversations(ventureId: string) {
     const loaded = catalogRef.current;
     const item = loaded?.catalog?.items.find(item => item.id === id) || loaded?.archivedItems?.find(item => item.id === id);
     if (!current() || loaded?.owner !== owner || !loaded.catalog || !item) return;
+    try {window.sessionStorage.setItem(conversationSelectionKey(owner.actor!, ventureId), id);} catch { /* Selection works without storage. */ }
+    if (selection.current?.owner === owner && selection.current.id === id) return;
     const version = ++counter.current;
     composerVersion.current++;
     selection.current = {owner, id, version};
-    try {window.sessionStorage.setItem(conversationSelectionKey(owner.actor!, ventureId), id);} catch { /* Selection works without storage. */ }
     setState({...loaded, initialSuggestion: undefined, catalog: {...loaded.catalog, items: [...loaded.catalog.items.filter(row => row.id !== id), item]}, selected: id, version, error: ""});
   }, [current, owner, ventureId]);
 

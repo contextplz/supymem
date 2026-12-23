@@ -271,3 +271,20 @@ test("a named site with no Mac is a chat read; Mac asks and site actions keep th
   }
   assert.equal(reviewableDeviceRequest("Open Calculator and tell me exactly what number is shown. Do not press any buttons."), true);
 });
+
+test("local app, document and form commands reach private chat instead of a Mac work order", () => {
+  for (const goal of [
+    "Use my model to build an app that checks API docs.",
+    "Revise my latest app to export a CSV.",
+    "Open my latest app",
+    "Open my app in my browser",
+    "Turn that into a tracker in Numbers.",
+    "Put your last answer in Pages.",
+    "Copy this into TextEdit.",
+    "Test my latest app in Chrome: enter four hours of Setup. Expect: $100. Open the report in TextEdit.",
+    "Fill the application at https://example.org/apply. Facts: We flag duplicate invoices.",
+    "Fill the form in Chrome. Questions: What do you do? Facts: We flag duplicate invoices."
+  ]) assert.equal(reviewableDeviceRequest(goal, true), false, goal);
+  assert.equal(reviewableDeviceRequest("Open my app in my browser", false), true);
+  assert.equal(reviewableDeviceRequest("Open my app in my browser and click Settings", true), true);
+});

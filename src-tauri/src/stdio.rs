@@ -451,19 +451,20 @@ pub fn list_local_clis(shell_path: Option<String>) -> Vec<LocalCli> {
     out
 }
 
-pub fn open_coding_ide(provider: &str, cwd: &std::path::Path) -> Result<String, String> {
-    let name = provider.trim().to_lowercase();
-    let apps: &[&str] = match name.as_str() {
-        "hermes" => return Ok("Use this pane to watch your work. You can select Open folder in Builds to see your files.".into()),
-        "cursor" => &["Cursor"],
-        "claude" | "codex" => &["Cursor", "Visual Studio Code"],
-        "opencode" => &["Visual Studio Code", "Cursor"],
-        _ => return Err("Open Keys and connections, select a coding tool, then retry opening your editor.".into()),
-    };
-    for app in apps {
-        if crate::ide::editor_command(app, cwd).is_some_and(|mut command| command.status().is_ok_and(|status| status.success())) {
-            return Ok("Your editor is open. Open Builds to watch or stop your build.".into());
+pub fn open_coding_ide(editor: &str, cwd: &std::path::Path) -> Result<(), String> {
+    let failure = "Your editor could not open. Choose Open result folder to see your files.";
+    let mut command = crate::ide::editor_command(editor, cwd).ok_or(failure)?;
+    #[cfg(target_os = "macos")]
+    {
+        if !command.status().is_ok_and(|status| status.success()) {
+            return Err(failure.into());
         }
     }
-    Err("Your editor could not open. Open Builds and select Open folder, or open that folder in your installed editor.".into())
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut editor = command.spawn().map_err(|_| failure)?;
+        // Keep Stop available even if the editor stays open for hours.
+        std::thread::spawn(move || { let _ = editor.wait(); });
+    }
+    Ok(())
 }

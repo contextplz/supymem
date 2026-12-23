@@ -7,11 +7,27 @@ import styles from "./BrowserDraft.module.css";
 
 type Draft = {
   id: string;
-  state: "opening" | "reading" | "drafting" | "checking" | "ready" | "failed" | "closed";
+  state: "opening" | "waiting" | "reading" | "questions" | "drafting" | "review" | "checking" | "ready" | "failed" | "closed";
   message: string;
+  site?: string;
+  review_id?: string;
+  questions?: string[];
+  facts?: string;
+  notes?: { review_id: string; count: number; missing: number; message: string } | null;
   skipped: string[];
   answers: { label: string; value: string; evidence?: string }[];
 };
+
+const pending = {
+  start: "Opening Chrome…", inspect: "Checking blank fields…", draft: "Drafting answers…",
+  fill: "Filling and checking answers…", save: "Saving checked answers in TextEdit…", stop: "Closing the window…",
+};
+type Action = keyof typeof pending;
+
+function readDraft(path: string, signal: AbortSignal) {
+  // A new review must not join an earlier request still reading the previous page.
+  return api(path, { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+}
 
 function outsideDialog(event: React.MouseEvent<HTMLDialogElement>) {
   if (event.target !== event.currentTarget) return false;
@@ -22,7 +38,7 @@ function outsideDialog(event: React.MouseEvent<HTMLDialogElement>) {
 function publicLink(value: string) {
   try {
     const url = new URL(value);
-    return /^https:\/\//i.test(value) && !url.username && !url.password && !/[?#]/.test(value) &&
+    return /^https:\/\//i.test(value) && !url.username && !url.password && !url.port && value.length <= 2048 && !/[?#\\\s]/.test(value) &&
       !/^(localhost|127\.|0\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[)/i.test(url.hostname) &&
       url.hostname.includes(".") && !/\.(local|localhost)$/i.test(url.hostname);
   } catch { return false; }
@@ -53,8 +69,14 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
   const [draft, setDraft] = useState<Draft | null>(null);
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const writing = useRef(false);
+  const [action, setAction] = useState<Action | null>(null);
+  const busy = action !== null;
+  const writing = useRef<{action: Action; controller: AbortController} | null>(null);
+  const [notice, setNotice] = useState("");
+  const [onSite, setOnSite] = useState(false);
+  const [omitted, setOmitted] = useState<number[]>([]);
+  const [approved, setApproved] = useState(false);
+  const latest = useRef<Draft | null>(null);
   const path = `/api/ventures/${encodeURIComponent(ventureId)}/browser-draft`;
   const active = draft && draft.state !== "failed" && draft.state !== "closed";
   const [pasted, setPasted] = useState(false);
@@ -63,7 +85,37 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
   const invalidQuestions = pasted && (!questions.length || questions.length > 32 || questions.some(q => q.length > 240));
   const address = pasted ? "" : url.trim();
   const invalid = !!address && !publicLink(address);
-  const canStart = !active && !checking && !error && !invalid && !invalidQuestions && facts.trim().length >= 8 && facts.length <= 4000;
+  const sensitive = !!facts.trim() && !publicFact(facts);
+  const canStart = !active && !checking && !error && !invalid && !invalidQuestions && !sensitive && facts.trim().length >= 8 && facts.length <= 4000;
+  const guided = !!address && !invalid && onSite;
+  const site = active && draft?.site && publicLink(draft.site) ? new URL(draft.site).origin : "";
+  const choosing = !!site && draft?.state === "questions";
+  const reviewing = !!site && draft?.state === "review";
+  const inspecting = !!site && (choosing || reviewing || draft?.state === "waiting" || draft?.state === "ready");
+  const notes = site && draft?.notes?.review_id && draft.notes.count > 0 && /^Mac/.test(navigator.platform)
+    && (draft.state === "ready" || draft.state === "waiting") ? draft.notes : null;
+  const noteCount = notes && [
+    `${notes.count} checked answer${notes.count === 1 ? "" : "s"} across this form`,
+    notes.missing ? `${notes.missing} unanswered` : "",
+  ].filter(Boolean).join(" · ");
+  const labels = choosing ? draft.questions || [] : reviewing ? draft.answers.map(answer => answer.label) : [];
+  const selected = labels.map((_, index) => index).filter(index => !omitted.includes(index));
+  const count = `${selected.length} answer${selected.length === 1 ? "" : "s"}`;
+  const canChoose = !!draft?.review_id && selected.length > 0 && (reviewing ? approved : choosing && !!draft.facts);
+  const progress = action ? pending[action] : checking ? "Checking for a draft…" :
+    draft && ["opening", "reading", "drafting", "checking"].includes(draft.state) ? draft.message : "";
+
+  function receive(next: Draft | null) {
+    // Identical status polls keep the selection. Any new review needs fresh consent.
+    if (JSON.stringify(latest.current) === JSON.stringify(next)) return;
+    latest.current = next;
+    setApproved(false);
+    setOmitted([]);
+    setCopy(null);
+    setNotice("");
+    dialog.current?.scrollTo(0, 0);
+    setDraft(next);
+  }
 
   useEffect(() => { setDesktop(/^Win/.test(navigator.platform) || (/^Mac/.test(navigator.platform) && (navigator.maxTouchPoints || 0) < 2)); }, []);
 
@@ -72,22 +124,23 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
     const controller = new AbortController();
     let timer: number;
     async function refresh() {
-      const result = await api(path, { signal: controller.signal });
-      if (controller.signal.aborted || writing.current) return;
+      const previous = latest.current;
+      const result = await readDraft(path, controller.signal);
+      if (controller.signal.aborted || writing.current || previous !== latest.current) return;
       setChecking(false);
       if (!result.ok) {
         setError(draftError(result.data, "Couldn’t check the Chrome window. Check again before starting another draft."));
         return;
       }
       const current = result.data as Draft | null;
-      setDraft(current);
+      receive(current);
       if (current && current.state !== "closed" && current.state !== "failed") {
-        timer = window.setTimeout(refresh, current.state === "ready" ? 5000 : 1500);
+        timer = window.setTimeout(refresh, ["waiting", "questions", "review", "ready"].includes(current.state) ? 5000 : 1500);
       }
     }
     void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [open, path, busy, error]);
+  }, [open, path, busy, error, draft?.id, draft?.state]);
 
   useEffect(() => {
     if (copy?.state !== "done") return;
@@ -105,23 +158,57 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
     }
   }
 
-  async function change(action: "start" | "stop") {
-    const stop = action === "stop";
-    if (writing.current || (stop ? !active : !canStart)) return;
-    if (!stop) setCopy(null);
-    writing.current = true;
-    setBusy(true);
+  async function change(next: Action) {
+    const stop = next === "stop";
+    if (draft !== latest.current || writing.current?.action === "stop") return;
+    if (!stop && (writing.current || checking || error)) return;
+    let target = path;
+    let body: string | undefined;
+    if (next === "start") {
+      if (!canStart) return;
+      body = JSON.stringify({facts: facts.trim(), ...(pasted ? {questions} : {url: address}), ...(guided ? {on_site: true} : {})});
+    } else {
+      if (!active || !draft || (next === "inspect" && !inspecting)) return;
+      target += `/${encodeURIComponent(draft.id)}/${next}`;
+      if (next === "draft" || next === "fill") {
+        if (!canChoose || (next === "draft" ? !choosing : !reviewing)) return;
+        body = JSON.stringify({review_id: draft.review_id, selected});
+      } else if (next === "save") {
+        if (!notes || notes.message) return;
+        body = JSON.stringify({review_id: notes.review_id});
+      }
+    }
+    // Stop owns the window even if a previous operation completes late.
+    writing.current?.controller.abort();
+    const controller = new AbortController();
+    writing.current = {action: next, controller};
+    setAction(next);
+    setApproved(false);
+    setCopy(null);
     setError("");
+    setNotice("");
     try {
-      const result = stop && draft
-        ? await api(`${path}/${encodeURIComponent(draft.id)}/stop`, { method: "POST" })
-        : await api(path, { method: "POST", body: JSON.stringify({ facts: facts.trim(), ...(pasted ? { questions } : { url: address }) }) });
-      if (result.ok) setDraft(result.data as Draft);
-      else setError(draftError(result.data, stop ? "Couldn’t confirm the draft window closed. Check the window or try again." :
-        "Couldn’t confirm the draft started. Check its status before trying again."));
+      const result = await api(target, { method: "POST", body, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (result.ok) {
+        receive(result.data as Draft);
+        setOnSite(false);
+      } else if (result.status === 409 || (result.status === 404 && draft?.site)) {
+        // A stale approval must never be replayed against a different page.
+        const fresh = await readDraft(path, controller.signal);
+        if (controller.signal.aborted) return;
+        if (fresh.ok) {
+          receive(fresh.data as Draft | null);
+          setNotice(draftError(result.data, "The form changed. Check the current step before continuing."));
+        } else setError("Couldn’t reload the form. Check again before continuing.");
+      } else setError(draftError(result.data, stop ? "Couldn’t confirm the window closed. Check again or stop it in Chrome." :
+        "Couldn’t confirm this step. Check the window before continuing."));
     } finally {
-      writing.current = false;
-      setBusy(false);
+      if (!controller.signal.aborted) {
+        writing.current = null;
+        setChecking(false);
+        setAction(null);
+      }
     }
   }
 
@@ -134,7 +221,11 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
       setOpen(true);
       dialog.current?.showModal();
     }}>Fill a form</button>
-    <dialog className={styles.dialog} ref={dialog} aria-labelledby="draft-title" onClose={() => setOpen(false)}
+    <dialog className={styles.dialog} ref={dialog} aria-labelledby="draft-title" onClose={() => {
+      setOpen(false);
+      setApproved(false);
+      setOnSite(false);
+    }}
       onPointerDown={event => { backdrop.current = outsideDialog(event); }}
       onClick={event => { if (backdrop.current && outsideDialog(event)) event.currentTarget.close(); }}
       onKeyDown={event => event.stopPropagation()}>
@@ -142,19 +233,54 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
         <h2 id="draft-title">Fill a form</h2>
         <button type="button" onClick={() => dialog.current?.close()}>Close</button>
       </header>
-      <p role="status">{busy ? (active ? "Closing the window…" : "Starting a draft…") :
-        checking ? "Checking for a draft…" : draft?.state === "failed" ? null : draft?.message}</p>
+      {site && <div className={styles.origin}><span>Original form</span><bdi>{site}</bdi></div>}
+      {!active && progress && <div role="status"><p>{progress}</p><progress aria-label="Form progress" /></div>}
+      {!progress && !choosing && !reviewing && draft?.state !== "failed" && <p role="status">{draft?.message}</p>}
+      {notice && <p role="status">{notice}</p>}
       {!busy && !checking && !error && draft?.state === "failed" && <ErrorNotice source="browser.draft" error={draft.message} />}
       {error && <div><ErrorNotice source="browser.draft" error={error} /><button type="button" onClick={() => {
         setChecking(true);
+        setApproved(false);
         setError("");
       }}>Check again</button></div>}
-      {active && <div className={styles.actions}>
-        <p>Closing this dialog leaves the private copy open. Review the answers here or in Chrome.</p>
-        <button type="button" disabled={busy} onClick={() => void change("stop")}>Stop and close window</button>
-      </div>}
-      {draft && <>
-        {!!draft.answers.length && <section><h3>Draft answers</h3>
+      {site && draft && !checking && !error && <>
+        {notes?.message && <p role="status">{notes.message}</p>}
+        {draft.state === "waiting" && <p>Charlie waits for you to choose Inspect questions before reading any blank field labels.</p>}
+        {choosing && <>
+          <h3>Choose questions</h3>
+          <p>These labels are still on this computer. Your model gets the selected questions and public facts.
+            Screenshots and sign-in details stay out of the model.</p>
+          {draft.facts && <details><summary>Review public facts</summary><p className={styles.value}>{draft.facts}</p></details>}
+        </>}
+        {reviewing && <h3>Review answers</h3>}
+        {(choosing || reviewing) && <div className={styles.choices}>
+          {labels.map((label, index) => {
+            const answer = reviewing ? draft.answers[index] : undefined;
+            return <label className={styles.pick} key={index}>
+              <input type="checkbox" checked={!omitted.includes(index)} aria-label={label} disabled={busy}
+                onChange={event => {
+                  setApproved(false);
+                  setOmitted(event.target.checked ? omitted.filter(i => i !== index) : [...omitted, index]);
+                }} />
+              <span>{label}
+                {answer && <span className={styles.value}>{answer.value}</span>}
+                {answer?.evidence && <small>From your facts <q>{answer.evidence}</q></small>}
+              </span>
+            </label>;
+          })}
+        </div>}
+        {reviewing && <>
+          <p>The site may save edits immediately. Charlie never clicks Submit.</p>
+          <label className={styles.pick}>
+            <input type="checkbox" checked={approved} disabled={busy || !selected.length}
+              aria-label={`I approve filling ${count} on ${site}`} onChange={event => setApproved(event.target.checked)} />
+            <span>I approve filling {count} on <bdi>{site}</bdi></span>
+          </label>
+        </>}
+      </>}
+      {draft && (!draft.site || (!checking && !error)) && <>
+        {!!draft.answers.length && (!draft.site || draft.state === "ready") && <section>
+          <h3>{site ? "Verified on the site" : "Draft answers"}</h3>
           <dl>{draft.answers.map(({ label, value, evidence }, index) => <div key={`${draft.id}:${index}`}>
             <dt><span>{label}</span>
               <button type="button" aria-label={`Copy answer for ${label}`} disabled={copy?.state === "busy"}
@@ -169,27 +295,54 @@ export function BrowserDraft({ ventureId, name, currentIdea }: { ventureId: stri
         </section>}
         {!!draft.skipped.length && <p><strong>Skipped</strong> {draft.skipped.join(", ")}</p>}
       </>}
+      {site && draft?.state === "ready" && <p>Open the next page in Chrome to keep filling. You handle submission there.</p>}
+      {notes && !notes.message && !checking && !error && <>
+        <p>{noteCount}</p>
+        <button type="button" disabled={busy} onClick={() => void change("save")}>Save checked answers in TextEdit</button>
+      </>}
+      {inspecting && !checking && !error && <div className={styles.actions}>
+        <button type="button" className={choosing || reviewing ? undefined : styles.primary} disabled={busy}
+          onClick={() => void change("inspect")}>{draft?.state === "ready" ? "Inspect next page" :
+            draft?.state === "waiting" ? "Inspect questions" : "Inspect again"}</button>
+        {(choosing || reviewing) && <button type="button" className={styles.primary} disabled={busy || !canChoose}
+          onClick={() => void change(choosing ? "draft" : "fill")}>{`${choosing ? "Draft" : "Fill"} ${count}`}</button>}
+      </div>}
+      {active && <div className={styles.stop}>
+        {progress ? <div role="status"><p>{progress}</p><progress aria-label="Form progress" /></div> :
+          <p>{draft?.site ? "Closing this dialog keeps Chrome open." :
+          "Closing this dialog leaves the private copy open. Review the answers here or in Chrome."}</p>
+        }
+        <button type="button" disabled={action === "stop"} onClick={() => void change("stop")}>Stop and close window</button>
+      </div>}
       {!active && !checking && <form onSubmit={event => { event.preventDefault(); void change("start"); }}>
-        <p>Charlie drafts in a private Chrome window. Nothing is sent to the form website.</p>
+        <p>{guided ? "Sign in yourself in a temporary Chrome window. You choose which questions to share and which answers to fill." :
+          "Charlie fills a private copy in Chrome. No answers go to the website."}</p>
         <label>Public company facts (8 to 4,000 characters)
           <textarea required rows={4} value={facts} disabled={busy} minLength={8} maxLength={4000} onChange={event => setFacts(event.target.value)}
             placeholder="Company name, website and what you do for your customers" />
         </label>
+        {sensitive && <ErrorNotice source="browser.draft" error="Remove credentials from the public facts before continuing." />}
         {pasted ? <label>Application questions
           <textarea aria-label="Application questions" rows={5} value={text} disabled={busy}
             placeholder="One question per line" onChange={event => setText(event.target.value)} />
           <small>Up to 32 questions, 240 characters each.</small>
         </label> : <label>Public form URL (optional)
           <input type="url" value={url} disabled={busy} placeholder="https://…" autoComplete="off"
-            aria-invalid={invalid} onChange={event => setUrl(event.target.value)} />
+            aria-invalid={invalid} onChange={event => {setUrl(event.target.value); setOnSite(false);}} />
         </label>}
-        <button type="button" disabled={busy} onClick={() => setPasted(!pasted)}>
+        {address && !invalid && <label className={styles.pick}>
+          <input type="checkbox" aria-label="Use the original form" checked={onSite} disabled={busy}
+            onChange={event => setOnSite(event.target.checked)} />
+          <span>Use the original form <small>{new URL(address).origin}</small></span>
+        </label>}
+        <button type="button" disabled={busy} onClick={() => {setPasted(!pasted); setOnSite(false);}}>
           {pasted ? "Use a link or practice" : "Paste questions"}
         </button>
         {invalid && <ErrorNotice source="browser.url" error="Use a public HTTPS link without login details, a query (?) or a fragment (#). Clear it to practice." />}
-        <p>Your vision model receives the facts, questions and a screenshot of the blank draft. Remove private details first.</p>
+        <p>{guided ? "Charlie waits for your permission to inspect blank questions. Only public facts and selected questions go to your model." :
+          "Your vision model receives the facts, questions and a screenshot of the blank draft. Remove private details first."}</p>
         <button className={styles.primary} type="submit" disabled={busy || !canStart}>
-          {pasted ? "Draft answers" : address ? "Fill private copy" : "Start practice application"}
+          {guided ? "Open guided form" : pasted ? "Draft answers" : address ? "Fill private copy" : "Start practice application"}
         </button>
       </form>}
     </dialog>

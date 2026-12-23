@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { desktopInvokeQuiet } from "@/lib/desktop";
 import { codingToolLabel, productBuildStatus, safeLoopText, type ProductBuildWatch } from "@/lib/loopProgress";
 import { ChatAnchor } from "@/components/chat/ChatLink";
 import { renderLightMd, splitFences } from "@/lib/chatMarkdown";
@@ -47,20 +49,38 @@ function ProductSpec({ spec }: { spec: string }) {
   </div>;
 }
 
+const projectEditors = ["Cursor", "Visual Studio Code"] as const;
+export type ProjectEditor = typeof projectEditors[number];
+
+function ProjectEditors({ open, busy }: {open: (editor: ProjectEditor) => void; busy: boolean}) {
+  const [installed, setInstalled] = useState<ProjectEditor[]>([]);
+  useEffect(() => {
+    let active = true;
+    void desktopInvokeQuiet<{name: string}[]>("list_local_tools", {editorsOnly: true}).then(tools => {
+      if (active && Array.isArray(tools)) setInstalled(projectEditors.filter(name => tools.some(tool => tool?.name === name)));
+    });
+    return () => { active = false; };
+  }, []);
+  return installed.map(editor => <button type="button" key={editor} disabled={busy} onClick={() => open(editor)}>
+    Open in {editor === "Visual Studio Code" ? "VS Code" : editor}
+  </button>);
+}
+
 export function ProductBuildReview({ loop, deploy, scope, plan, receipt, preview, onStopPreview, onRetryPreview,
-  local = false, watch, busy = false, onStopBuild, onRetryBuild, onStartBuild, onRevealFolder,
+  local = false, watch, busy = false, onStopBuild, onRetryBuild, onStartBuild, onRevealFolder, onOpenEditor,
   inlineStage, previewHref, exportHref, reviewHref, browserPreview = false, checksPassed }: {
   loop?: ProductLoopReview; deploy?: ProductDeployReview; scope?: ProductScope;
   plan?: ProductPlan | null; receipt?: ProductDeployReceipt | null;
   preview?: ProductPreviewReceipt | null; onStopPreview?: () => void; onRetryPreview?: () => void;
   local?: boolean; watch?: ProductBuildWatch; busy?: boolean; onStopBuild?: () => void;
-  onRetryBuild?: () => void; onStartBuild?: () => void; onRevealFolder?: () => void;
+  onRetryBuild?: () => void; onStartBuild?: () => void; onRevealFolder?: () => void; onOpenEditor?: (editor: ProjectEditor) => void;
   inlineStage?: string; previewHref?: string; exportHref?: string; reviewHref?: string;
   browserPreview?: boolean; checksPassed?: number;
 }) {
   const product = !!loop && (local || loop.profile === "web_app_vercel_v1");
   const utility = loop?.profile === "workspace_utility_v1";
   if (!product && !deploy) return null;
+  const editor = onOpenEditor && <ProjectEditors open={onOpenEditor} busy={busy} />;
   const watchedStatus = productBuildStatus(watch);
   const status = ["ready", "running"].includes(watchedStatus)
     ? inlineStage === "Needs you" ? "failed" : inlineStage === "Stopped" ? "stopped"
@@ -79,7 +99,7 @@ export function ProductBuildReview({ loop, deploy, scope, plan, receipt, preview
     cancelled: "Your build request was cancelled. Choose Retry build when you want to start a new build.",
     failed: "Your build needs another try. Open your result folder to check the saved work, then choose Retry build.",
     finished: loop?.phase === "plan" ? "Your build plan is finished. Open your venture chat and ask Charlie to run it with your coding tool."
-      : utility ? "Your files passed the workspace checks. Open your result folder to review them and your tool's test notes."
+      : utility ? "Your files passed the workspace checks. The code’s behavior was not verified. Open your result folder to review the changes."
       : "Your build is finished. Nothing is published.",
     missing: "Your coding tool is missing. In Settings > Keys and connections > Coding tools, follow its installation steps, then check the connection and retry your build.",
     signed_out: "Your coding tool is signed out. In Settings > Keys and connections > Coding tools, sign in with your own login, then check the connection and retry your build.",
@@ -104,13 +124,14 @@ export function ProductBuildReview({ loop, deploy, scope, plan, receipt, preview
       <p role="status" aria-live="polite"><strong>{utility && inlineStage === "Checking the page" ? "Checking your files" : inlineStage}</strong></p>
       <p>{status === "ready" ? "Your requested build is getting ready. Keep this card open to watch your tool." : inlineCopy}</p>
       {remaining != null && inlineStage !== "Checking the page" && <p role="timer">Time left for your tool: {Math.floor(remaining / 60)}m {remaining % 60}s.</p>}
-      {["missing", "signed_out", "disconnected"].includes(status) && <a href="/settings/local">Open Keys and connections</a>}
+      {["missing", "signed_out", "disconnected"].includes(status) && <a href="/settings/local#coding-tools">Open Keys and connections</a>}
       {onStopBuild && !["finished", "stopped", "cancelled", "failed"].includes(status) && <button type="button"
         disabled={busy || status === "stopping"} onClick={onStopBuild}>
         {status === "stop_unconfirmed" ? "Check Stop" : status === "stopping" ? "Stopping…" : "Stop"}</button>}
       <div style={{display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8}}>
       {(pagePreview || previewUrl) && <ChatAnchor href={pagePreview || previewUrl} target="_blank" rel="noopener noreferrer">Open preview</ChatAnchor>}
       {onRevealFolder && <button type="button" disabled={busy} onClick={onRevealFolder}>Open folder</button>}
+      {editor}
       {source && <ChatAnchor href={source} download>Export</ChatAnchor>}
       </div>
     </section>;
@@ -129,8 +150,8 @@ export function ProductBuildReview({ loop, deploy, scope, plan, receipt, preview
       <p role="status" aria-live="polite">{statusCopy[status]}</p>
       {!finishedBuild && <p>You use your own coding-tool login. {utility ? "Your work stays in this venture's folder."
         : "Your work stays in this venture's folder until you choose to publish it."}</p>}
-      {["missing", "signed_out", "disconnected"].includes(status) && <a href="/settings/local">Open Keys and connections</a>}
-      {status === "ready" && !onStartBuild && <a href="/settings/local">Check your coding-tool connection</a>}
+      {["missing", "signed_out", "disconnected"].includes(status) && <a href="/settings/local#coding-tools">Open Keys and connections</a>}
+      {status === "ready" && !onStartBuild && <a href="/settings/local#coding-tools">Check your coding-tool connection</a>}
       {status === "ready" && onStartBuild && <button type="button" disabled={busy} onClick={onStartBuild}>Start build</button>}
       {["running", "stopping", "stop_unconfirmed"].includes(status) && <button type="button" disabled={busy && status !== "running" || status === "stopping" || !onStopBuild}
         onClick={onStopBuild}>{status === "stopping" ? "Stopping build…" : status === "stop_unconfirmed" ? "Check Stop" : "Stop build"}</button>}
@@ -139,6 +160,7 @@ export function ProductBuildReview({ loop, deploy, scope, plan, receipt, preview
         {showPreview && (previewUrl ? <a href={previewUrl}>Open preview</a>
           : preview?.stop_available !== true && onRetryPreview && <button type="button" disabled={busy} onClick={onRetryPreview}>Open preview</button>)}
         {onRevealFolder && <button type="button" disabled={busy} onClick={onRevealFolder}>Open result folder</button>}
+        {editor}
         {showPreview && preview?.stop_available === true && <button type="button" disabled={busy || !onStopPreview} onClick={onStopPreview}>Stop preview</button>}
       </div>
       {showPreview && browserPreview && <p>In Terminal, open your result folder and run <code>PORT=4173 HOST=127.0.0.1 node dev-server.mjs</code>.
@@ -162,7 +184,7 @@ export function ProductBuildReview({ loop, deploy, scope, plan, receipt, preview
         {loop.max_turns != null ? ` Claude Code is limited to ${loop.max_turns} turns per call.`
           : " Codex is bounded by the time limits; it has no reviewed turn limit."}</p>
     </>}</>}
-    {finishedBuild && <section aria-label="Build summary">
+    {finishedBuild && !utility && <section aria-label="Build summary">
       <h3>What you built</h3>
       <p>{(scope?.in_scope.length ? scope.in_scope : plan?.tasks.map(task => task.title))?.slice(0, 3)
         .map(text => safeLoopText(text)).join(" · ") || "Your coding tool saved the finished work in your result folder."}</p>

@@ -4,19 +4,26 @@
   padding: clamp(14px, 3vw, 32px);
   overflow-wrap: anywhere;
 }
-.local-builds :is(header, section > div, li) {
+.local-builds :is(header, section > div, li, li > div) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
 }
-.local-builds :is(header, li) { justify-content: space-between; }
+.local-builds header { justify-content: flex-end; }
+.local-builds li { justify-content: space-between; }
 .local-builds section { margin-block: 28px; }
 .local-builds h2 { font-size: 1.08rem; margin-block: 0 12px; }
 .local-builds ul { padding: 0; margin: 0; list-style: none; }
 .local-builds li { padding-block: 12px; border-bottom: 1px solid #8884; }
+.local-builds small { font-weight: 400; opacity: .72; }
+.local-builds .app-check { width: 100%; font-size: .9rem; }
+.local-builds summary { cursor: pointer; }
+.local-builds .app-history > summary { padding-block: 10px; font-weight: 500; }
+.local-builds p.app-result { width: 100%; margin: 0; }
+.local-builds .app-check li { display: list-item; padding-block: 2px; border: 0; }
 .local-builds p { margin-block: 10px; font-size: .9rem; line-height: 1.5; }
 .local-builds textarea { display: block; width: 100%; resize: vertical; padding: 12px; margin-bottom: 12px; }
-.local-builds button { padding: 8px 12px; border-radius: 8px; }
-.local-builds button:not(.primary) { border: 1px solid #8886; background: transparent; color: inherit; }
-.local-builds button:not(.primary):enabled:hover { background: #8881; }
+.local-builds > :is(header, section) button { padding: 8px 12px; border-radius: 8px; }
+.local-builds > :is(header, section) button:not(.primary) { border: 1px solid #8886; background: transparent; color: inherit; }
+.local-builds > :is(header, section) button:not(.primary):enabled:hover { background: #8881; }

@@ -6,7 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.company_os_harness import configure_local_test_model, local_owner_clients
+from tests.company_os_harness import (
+    configure_local_test_model,
+    founder_messages,
+    local_owner_clients as local_owner_clients,
+)
 from tests.unit import test_autonomous_experiments
 
 
@@ -27,7 +31,6 @@ venture = test_autonomous_experiments.venture
 ])
 def test_minimal_entry_exploration_handler(venture, monkeypatch, caplog, domain, name, audience, problem, autopilot, missing):
     from sqlalchemy import select
-    from app.chat.store import list_messages
     from app.core.local_mode import is_local
     from app.credits.policy import set_policy
     from app.db.models import Job, Venture, Workspace
@@ -36,7 +39,7 @@ def test_minimal_entry_exploration_handler(venture, monkeypatch, caplog, domain,
     from app.state import db
     from app.worker.handlers import dispatch, install_default_handlers
 
-    _client, _vid, workspace_id = venture
+    client, _vid, workspace_id = venture
     set_policy("feature_flags", {"exploration_v1": True, "experiments_autopilot_v1": autopilot}, updated_by="test")
     if is_local():
         from app.core.local_secrets import update_settings
@@ -92,7 +95,7 @@ def test_minimal_entry_exploration_handler(venture, monkeypatch, caplog, domain,
     install_default_handlers()
     asyncio.run(dispatch("experiment.exploration.prepare", payload))
     asyncio.run(dispatch("experiment.exploration.prepare", payload))
-    cards = [item for item in list_messages(venture_id) if item["kind"] in {"exploration_options", "experiments"}]
+    cards = [item for item in founder_messages(client, venture_id) if item["kind"] in {"exploration_options", "experiments"}]
     assert len(cards) == 1
     if missing in {"audience", "both"}:
         assert cards[0]["kind"] == "experiments"
@@ -121,13 +124,13 @@ def test_minimal_entry_exploration_handler(venture, monkeypatch, caplog, domain,
             asyncio.run(dispatch("experiment.exploration.prepare", payload))
             asyncio.run(dispatch("experiment.exploration.prepare", payload))
             assert prepared == []
-            assert not [item for item in list_messages(venture_id) if item["kind"] == "market_beliefs"]
+            assert not [item for item in founder_messages(client, venture_id) if item["kind"] == "market_beliefs"]
             assert not [record for record in caplog.records if record.getMessage() == "entry_exploration_failed"]
             return
         assert any(action["action"] == "experiment.exploration.next" for action in cards[0]["actions"])
         asyncio.run(dispatch("experiment.exploration.prepare", payload))
         asyncio.run(dispatch("experiment.exploration.prepare", payload))
-        ready = [item for item in list_messages(venture_id) if item["kind"] == "exploration_options"]
+        ready = [item for item in founder_messages(client, venture_id) if item["kind"] == "exploration_options"]
         assert len(ready) == 1 and len(ready[0]["options"]) == 3
         assert all(item["audience"] and item["problem"] for item in exploration._load(venture_id)["beliefs"])
         waiting = {key: cards[0][key] for key in ("kind", "body_md", "actions", "citations")}

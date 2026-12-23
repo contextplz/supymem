@@ -319,6 +319,29 @@ def disabled_reason(name: str | None) -> str | None:
     return "You cannot use this action in chat yet. Ask me for your next step."
 
 
+_MODEL_SETUP = "Choose a model in Settings > Keys and connections before building your app."
+
+
+def button_disabled_reason(button: dict, *, check_readiness: bool = True) -> str | None:
+    """The private first test uses the founder's model. Other builds use the connected coding tool."""
+    confirmation = button.get("confirmation") if isinstance(button.get("confirmation"), dict) else {}
+    name = confirmation.get("action") or button.get("action") or button.get("name")
+    previous = button.get("disabled_reason")
+    if name == "build.tool.start" and not confirmation and is_local():
+        payload = button.get("payload")
+        if (isinstance(payload, dict) and set(payload) == {"first_test_revision"}
+                and isinstance(payload["first_test_revision"], str) and payload["first_test_revision"].strip()):
+            # Recover earlier saved cards that incorrectly required a coding subscription.
+            if previous and previous != _MODEL_SETUP and "Coding tools" not in str(previous):
+                return previous
+            if check_readiness or previous:
+                from app.core.local_capabilities import _model_missing
+
+                return _MODEL_SETUP if _model_missing() else None
+            return None
+    return (disabled_reason(name) if check_readiness else None) or previous
+
+
 def social_post_enabled() -> bool:
     """Your local capability controls posting; hosted posting uses its flag."""
     import os

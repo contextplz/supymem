@@ -146,6 +146,8 @@ PUBLIC_FAILURE_CODES = frozenset({
     'coding_authority_unconfirmed',
     'coding_cancelled_or_expired',
     'coding_change_set_invalid',
+    'coding_project_unsupported',
+    'coding_syntax_invalid',
     'coding_changed_bytes_exceeded',
     'coding_changed_path_invalid',
     'coding_diff_check_failed',

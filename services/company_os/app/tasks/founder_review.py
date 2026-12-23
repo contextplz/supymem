@@ -361,6 +361,38 @@ def receipt(task, row, data):
             "evidence": [{"ref": "venture_document:" + row.id, "state": "verified"}]}
 
 
+def chat_reports(session, chat):
+    """Only completed, verified reports belonging to the owner of this private conversation."""
+    from app.db.models import ChatConversation
+
+    if not is_local() or chat.visibility != "private" or not chat.actor_id:
+        return
+    current = session.get(ChatConversation, chat.id)
+    if (not current or current.archived_at or current.visibility != "private"
+            or (current.workspace_id, current.venture_id, current.creator_person_id)
+            != (chat.workspace_id, chat.venture_id, chat.actor_id)
+            or not service._active_custody(session, chat.workspace_id, chat.venture_id, chat.actor_id)):
+        return
+    candidates = select(Task, TaskRun, VentureDocument).join(TaskRun, TaskRun.task_id == Task.id).join(
+        VentureDocument, VentureDocument.id == reports._identifier(TaskRun.id)).where(
+        Task.workspace_id == chat.workspace_id, Task.venture_id == chat.venture_id,
+        Task.owner_person_id == chat.actor_id, Task.state == "completed", TaskRun.state == "completed",
+        Task.scope_json.contains(chat.id, autoescape=True), VentureDocument.kind == reports.KIND,
+        VentureDocument.venture_id == chat.venture_id)
+    for task, run, document in session.execute(candidates):
+        try:
+            scope = reports._json(task.scope_json)
+            if (scope.get("routine_conversation_id") != chat.id or not scope.get("review_digest")
+                    or reports._json(document.provenance_json).get("skill") != SKILL):
+                continue
+            verified = reports.verify_report(session, task_id=task.id, run_id=run.id,
+                                             workspace_id=chat.workspace_id, venture_id=chat.venture_id)
+        except (TypeError, ValueError, IndexError):
+            continue  # A malformed historical report cannot restore missing text.
+        if verified["verified"]:
+            yield document
+
+
 def review_key(workspace, venture, owner, conversation, digest):
     return "review-now:v2:" + reports.payload_digest([workspace, venture, owner, conversation, digest])
 

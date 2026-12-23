@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from tests.unit.chat.test_proactive import NOON, env
+from tests.unit.chat.test_proactive import NOON, env as env
 
 
 DOMAINS = [
@@ -498,6 +498,7 @@ def test_send_cap_confirmation_is_explicit_and_supplied_cards_require_unchanged_
     from app.chat.store import append_message
     from app.db.models import EventLog
     from app.state import db
+    from tests.company_os_harness import founder_chat
 
     venture_id, _ = venture
     client = env[0]
@@ -507,10 +508,11 @@ def test_send_cap_confirmation_is_explicit_and_supplied_cards_require_unchanged_
         assert invalid.status_code == 200 and "not valid" in invalid.json()["body_md"]
         assert not guard.get_settings(venture_id)["allow_send"]
     reply = jarvis.send_cap(venture_id, "allow sending up to 40 a day")
-    saved = append_message(venture_id, role="assistant", body_md=reply["body_md"],
-        kind=reply["kind"], actions=reply["actions"])
-    unrelated = append_message(venture_id, role="assistant", body_md="Your test is ready.")
-    user_copy = append_message(venture_id, role="user", body_md=reply["body_md"], actions=reply["actions"])
+    with founder_chat(client.get(f"/ventures/{venture_id}/chat/conversations").json()):
+        saved = append_message(venture_id, role="assistant", body_md=reply["body_md"],
+            kind=reply["kind"], actions=reply["actions"])
+        unrelated = append_message(venture_id, role="assistant", body_md="Your test is ready.")
+        user_copy = append_message(venture_id, role="user", body_md=reply["body_md"], actions=reply["actions"])
     for message_id, maximum in (("missing_card", 40), (unrelated["id"], 40), (user_copy["id"], 40),
                                 (saved["id"], 1000), (saved["id"], 41)):
         denied = client.post(endpoint, json={"action": "autopilot.send_cap", "message_id": message_id,

@@ -7,13 +7,13 @@ import re
 from datetime import datetime
 from urllib.parse import quote
 
+from core.clock import as_utc, utcnow
+from core.copy import founder_copy
 from sqlalchemy import select
 
 from app.db.supymem_models import Experiment, IdeaRevision
 from app.experiments import ledger
 from app.ventures.current_idea import current_revision, revision_fields
-from core.clock import as_utc, utcnow
-from core.copy import founder_copy
 
 
 def website_check_id(venture_id, test):
@@ -25,9 +25,15 @@ def same_website_check(session, revision, row):
     fields = revision_fields(revision)
     ctx = ledger._ctx(row)
     spec = ctx.get("spec")
+    selected = fields.get("_selected_test")
+    if row.hypothesis != selected:
+        from app.intake.smart import website_goal
+        goal = website_goal(row.hypothesis or "")
+        if not goal or goal.fixed_test != selected or ctx.get("source_id") != website_check_id(row.venture_id, selected):
+            return False
     if (not revision or ctx.get("runner") != "system" or ctx.get("sample") or ctx.get("evidence_type")
             or row.workspace_id != revision.workspace_id or row.venture_id != revision.venture_id
-            or row.kind != ledger.KIND or row.hypothesis != fields.get("_selected_test")
+            or row.kind != ledger.KIND
             or not isinstance(spec, dict) or spec.get("runner") != "scan" or spec.get("metric") not in ("phrase_matches", "signal_matches")):
         return False
     origin = spec.get("direction")
@@ -50,16 +56,22 @@ def same_website_check(session, revision, row):
 
 
 def current(session, venture):
+    from app.research import site_goal
+
     revision = current_revision(venture, session)
     fields = revision_fields(revision)
     selected = fields.get("_selected_test")
-    check = session.get(Experiment, website_check_id(venture.id, selected)) if isinstance(selected, str) and selected else None
+    check = None
+    if isinstance(selected, str) and selected:
+        key = website_check_id(venture.id, selected)
+        check = site_goal.extension(session, venture, revision, key) or session.get(Experiment, key)
     same = check is not None and same_website_check(session, revision, check)
     rows = session.scalars(select(Experiment).where(
         Experiment.workspace_id == venture.workspace_id, Experiment.venture_id == venture.id,
         Experiment.kind == ledger.KIND, Experiment.state == "concluded", Experiment.ended_at <= utcnow(),
     ))
     plan = decide(venture.id, rows, revision.id if revision else "", copied_check=check.id if same else None)
+    from app.core.local_mode import is_local
     if plan["state"] == "explore" and revision and not plan["evidence"]:
         from app.ventures.idea_page import _shown
 
@@ -78,7 +90,37 @@ def current(session, venture):
         elif check is None and (instruction := _shown(selected)):
             plan["plan"] = "Check the proposed offer before investing more."
             plan["next"] = instruction
+        if is_local() and check is None and customer and offer and _worked_example(session, revision):
+            plan["plan"] = f"Check the offer against a real case from {customer}."
+            plan["why"] = "The worksheet used sample data. It cannot show whether a buyer would pay."
+            plan["next"] = ("Use one real, anonymized case with permission. Compare the outcome and time "
+                            "against the current process before offering a pilot.")
+    if is_local():
+        from app.tasks.pilot import apply_to_plan
+        plan = apply_to_plan(session, venture, revision.id if revision else "", plan)
+    if (plan["state"] == "explore" and (active := site_goal.extension(session, venture, revision))
+            and (checkpoint := site_goal.progress(session, active))):
+        return {**plan, **checkpoint}
     return plan
+
+
+def _worked_example(session, revision) -> bool:
+    """A private illustration can change the next question, never the market verdict."""
+    from app.chat.conversations import actor_id, current_conversation
+    from app.chat.router import _EXAMPLE_LABEL
+    from app.db.models import ChatConversation, ChatMessage
+
+    actor = actor_id()
+    if not actor:
+        return False
+    query = select(ChatMessage.id).join(ChatConversation, ChatMessage.conversation_id == ChatConversation.id).where(
+        ChatMessage.workspace_id == revision.workspace_id, ChatMessage.venture_id == revision.venture_id,
+        ChatMessage.created_at >= revision.created_at, ChatMessage.role == "assistant", ChatMessage.kind == "text",
+        ChatConversation.visibility == "private", ChatConversation.creator_person_id == actor,
+        ChatConversation.archived_at.is_(None), ChatMessage.body_md.contains(_EXAMPLE_LABEL))
+    if chat := current_conversation():
+        query = query.where(ChatConversation.id == chat.id)
+    return session.scalar(query.limit(1)) is not None
 
 
 def _measurement(spec, saved, result):
@@ -134,17 +176,25 @@ def _website_result(saved, measured):
     target = (rule.get("success_threshold") or {}).get("value")
     literal = rule.get("metric") == "phrase_matches"
     total, matches = saved["collected"], measured.get(rule["metric"])
+    screened, limit = measured.get("screened"), measured.get("screen_limit")
+    bounded = (ledger._number(screened, integer=True) and ledger._number(limit, integer=True)
+               and goal and total is not None and total <= screened <= limit <= 20 and goal <= limit)
     if (not ledger._number(matches, integer=True) or not goal or not total or not matches <= total <= goal
             or target is not None and (not ledger._number(target, integer=True) or not 0 < target <= goal)):
         return ("The website check is incomplete.", "There is no verified sample.", NO_SAMPLE_NEXT)
     signal = "showed the phrase in the title or excerpt" if literal else "met the stated criterion"
     detail = f"{matches:g} of {total:g} assessed sites {signal}."
+    if bounded:
+        detail += f" Used {screened:g} of {limit:g} allowed site checks."
     if target is None:
         return ("Review the observations before choosing a target.", detail,
                 "Set a stop rule before a fresh sample. Keep this one exploratory.")
     detail += f" The target was {target:g} of {goal:g}."
     if total < goal:
         reason = unreachable_target(matches, total, goal, target)
+        if not reason and bounded:
+            return ("Hold the next step. The sample is incomplete.", detail,
+                    "Review which customer criteria can be verified on public sites before choosing another test.")
         if not reason:
             unit = "business" if goal - total == 1 else "businesses"
             needed = max(0, target - matches)
@@ -166,6 +216,7 @@ def decide(venture_id, rows, direction="", *, copied_check=None):
     evidence, results = [], {}
     updated = None
     sample = None
+    sources = set()
     for row in sorted(rows, key=lambda item: (as_utc(item.ended_at), item.id), reverse=True):
         ctx = ledger._ctx(row)
         if row.venture_id != venture_id or ctx.get("sample") or ctx.get("evidence_type") == "sample":
@@ -190,6 +241,12 @@ def decide(venture_id, rows, direction="", *, copied_check=None):
         if ctx.get("evidence_type") == "founder_reported":
             label = "Reported by you"
         elif spec.get("runner") == "scan":
+            # An extended check contains its earlier observations. Show the latest count once.
+            source = ctx.get("source_id")
+            if row.id in sources or isinstance(source, str) and source in sources:
+                continue
+            if isinstance(source, str):
+                sources.add(source)
             label = "Public research"
             measured = result.get("measured")
             if isinstance(measured, dict):
@@ -198,10 +255,9 @@ def decide(venture_id, rows, direction="", *, copied_check=None):
                 complaints, retrieved = measured.get("qualifying_complaints"), measured.get("retrieved_sources")
                 if ledger._number(complaints, integer=True) and ledger._number(retrieved, integer=True):
                     label += f" · {complaints:g} qualifying complaints from {retrieved:g} search results"
-        elif ctx.get("runner") == "system" and not ctx.get("error"):
-            if measurement := _measurement(spec, saved, result):
-                cohort, passed, label = measurement
-                results.setdefault((cohort, title.casefold()), (passed, title))
+        elif ctx.get("runner") == "system" and not ctx.get("error") and (measurement := _measurement(spec, saved, result)):
+            cohort, passed, label = measurement
+            results.setdefault((cohort, title.casefold()), (passed, title))
         label = f"{as_utc(row.ended_at).astimezone().date()} · {label}"
         evidence.append({"text": f"{label} · {title}", "href": f"/v/{venture_id}/experiments?experiment_id={quote(row.id, safe='')}"})
         updated = updated or as_utc(row.ended_at).isoformat()

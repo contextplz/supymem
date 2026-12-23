@@ -20,7 +20,7 @@ cd supymem
 
 Install any tools the check lists. First launch downloads dependencies and can take several minutes. See [installation](docs/self-hosting/install.md) for Linux and installer details.
 
-Choose **Connect a model** and enter your provider’s model name and API key, or [run a local model](docs/self-hosting/keys.md#your-ai-provider) with Ollama or LM Studio. **Try without a key** uses fictional data.
+Choose **Connect a model**. Enter your key and choose **List available models** if your provider supports it, or enter the model name yourself. You can also [run a local model](docs/self-hosting/keys.md#your-ai-provider) with Ollama or LM Studio. **Try without a key** uses fictional data.
 
 ## Try one experiment
 
@@ -30,7 +30,7 @@ Start a venture with a goal and a limit. For example,
 
 > I have five hours a week and no audience. Pick a B2B service I could sell on my own. Choose a customer and a price. Run the first test. Don’t build anything, contact anyone, publish or create accounts.
 
-Review the proposed test and its stop rule. After it runs, ask **“What’s our plan and why?”** Check the sources in chat. If Charlie read six sites but only one fit the customer description, you have one observation. You still need evidence that someone will pay.
+Review the proposed test and its stop rule. After it runs, ask **“What’s our plan and why?”** Check the sources in chat. If Charlie read six sites but only one fit the customer description, you have one observation. You can [draft a question based on that match](docs/self-hosting/first-venture.md#research-one-question). You still need evidence that someone will pay.
 
 [Run a private review or schedule the next one](docs/self-hosting/first-venture.md#review-the-results). Scheduled work uses your model budget and needs the app open and the computer awake.
 
@@ -38,15 +38,18 @@ Review the proposed test and its stop rule. After it runs, ask **“What’s our
 
 | Task | What you get |
 | --- | --- |
-| **Builds > Build with my model** | A small browser app without a coding subscription. Try “Flag duplicate invoice numbers in a pasted list.” Extract the ZIP from **Supymem Exports** in your home folder, review the code and open **index.html**. Reloading clears the data. |
-| **Fill a form** | A private Chrome draft. Your vision model receives your facts, the questions and a screenshot of the blank draft. Review missing answers yourself. Supymem cannot submit forms. |
+| **Builds > Build with my model** | A private, single-user app. Try “Flag duplicate invoice numbers in a pasted list.” **Open app** keeps records on this computer. **Test my app** in private chat tries an example in a fresh copy. |
+| **Watch my pilot** | Give Charlie a target and deadline. [Enter observations or drop a file](docs/self-hosting/first-venture.md#watch-a-private-pilot) to see which checks passed and what still blocks release. |
+| **Fill a form** | Practice in an offline copy, or [review answers on the original site](docs/self-hosting/first-venture.md#practice-filling-a-form). You control sign-in, what the model sees and which answers Charlie types. Websites can autosave. You submit. |
 | **Use on Mac** | A saved reply in a new Numbers, Pages or TextEdit file. **Revise a copy** starts from Charlie’s last draft and preserves your original file. |
 
 ## Build with your own coding tool
 
 Codex, Claude Code, Cursor and OpenCode support builds. Sign in and approve the tool in **Settings > Keys and connections > Coding tools**. Cursor requires a CLI that supports its sandbox. [Check tool requirements and permissions](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools).
 
-Choose **Builds > Build with your coding tool**. If a named tool is unavailable, Supymem does not fall back to its own builder. General app requests can use your model.
+Open **Builds** and choose a tool, such as **Build with Codex**. If a named tool is unavailable, Supymem does not fall back to its own builder. Your model can build a separate prototype. It won’t edit an existing project.
+
+Already have code? Ask **“Open my project folder”** in private chat and [edit a copy with your tool](docs/self-hosting/QUICKSTART.md#change-existing-code). Check the build report to see which tests ran. On Windows, connected tools support static pages. Runnable web-app checks are unavailable there.
 
 ## Your data
 

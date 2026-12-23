@@ -1,13 +1,19 @@
-import { loopIterationLabel, safeLoopText, safeChangedFiles, type ChangedFile, type LoopEvent, type LoopIteration } from "@/lib/loopProgress";
+import { activityTimeMs, loopIterationLabel, safeLoopText, safeChangedFiles, type ChangedFile, type LoopEvent, type LoopIteration } from "@/lib/loopProgress";
 
-export function LoopProgress({ maximum, events = [], iterations = [], files, compact = false, collapsed = false, onOpenActivity }: {
+export function LoopProgress({ maximum, events = [], iterations = [], files, compact = false, collapsed = false, live = false, now, onOpenActivity }: {
   maximum: number; events?: LoopEvent[]; iterations?: LoopIteration[]; files?: ChangedFile[];
-  compact?: boolean; collapsed?: boolean; onOpenActivity?: () => void;
+  compact?: boolean; collapsed?: boolean; live?: boolean; now?: number; onOpenActivity?: () => void;
 }) {
   const changed = safeChangedFiles(files);
+  const latest = events.at(-1);
+  const quietMinutes = latest && now ? Math.floor((now - activityTimeMs(latest.at)) / 60_000) : 0;
+  const describe = (event: LoopEvent) => {
+    const text = safeLoopText(event.text, 280);
+    return /^Running:/i.test(text) ? "Your tool ran a command." : text;
+  };
   const activity = events.length ? <ol aria-live="polite" aria-relevant="additions">
     {(collapsed ? events : events.slice(compact ? -5 : -50)).map((event, index) => <li key={`${event.at}:${index}`}>
-      {collapsed && /^Running:/i.test(event.text) ? "Your tool ran a command." : safeLoopText(event.text, 280)}
+      {describe(event)}
     </li>)}
   </ol> : <p role="status">Your tool has not sent an activity update yet. Keep this screen open to watch your build.</p>;
   const changedFiles = changed.length ? <ul>{changed.map(file => <li key={file.path}><code>{file.path}</code>{file.deleted ? " (removed)" : ""}</li>)}</ul>
@@ -24,6 +30,10 @@ export function LoopProgress({ maximum, events = [], iterations = [], files, com
     </ol>;
   return <section aria-label="Coding progress" style={{ overflowWrap: "anywhere" }}>
     {collapsed ? <>
+      {live && <p role="status" aria-label="Latest coding update">
+        {latest ? describe(latest) : "Waiting for the first update from your coding tool…"}
+        {quietMinutes > 0 && <small> · Last update {quietMinutes} min ago</small>}
+      </p>}
       <details><summary>Files changed</summary>{changedFiles}</details>
       <details><summary>Saved tries</summary>{iterations.length ? savedTries : <p>No tries have been saved yet. Choose Refresh build to check again.</p>}</details>
       <details onToggle={onOpenActivity && (event => { if (event.currentTarget.open) onOpenActivity(); })}>

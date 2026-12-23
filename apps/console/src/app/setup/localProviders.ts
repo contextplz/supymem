@@ -60,8 +60,15 @@ const connectionErrors: Record<string, string> = {
   provider_timeout: "Start your model server and load your model, then test again in Keys and connections > Your AI provider.",
 };
 
-function modelIds(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && /^[^\s\p{C}]{1,256}$/u.test(id)).slice(0, 50) : [];
+function modelIds(value: unknown, limit = 50): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && /^[^\s\p{C}]{1,256}$/u.test(id)).slice(0, limit) : [];
+}
+
+export async function listModels(provider: Omit<LocalProvider, "model">, signal: AbortSignal): Promise<string[]> {
+  const { data } = await providerRequest("/api/local/providers/models", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(provider), signal,
+  });
+  return modelIds(data && typeof data === "object" && "models" in data ? data.models : [], 1000);
 }
 
 export function installedModelsMessage(models: string[] = []): string {

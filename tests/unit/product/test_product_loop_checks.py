@@ -418,6 +418,17 @@ def test_preview_inventory_captures_only_its_own_children(domain, denied):
     assert set(tracker.observed) == ({(111, 1)} if denied else {(111, 1), (112, 2)})
 
 
+def test_preview_monitor_releases_the_workspace_after_an_unconfirmed_stop(tmp_path, monkeypatch):
+    preview = loop_checks.OwnedProductPreview(workspace=tmp_path, build={}, closed={})
+    preview.receipt.update(status="failed", ready=False, stop_available=True, processes_stopped=False, expires_at=float("inf"))
+    wake = iter([False, True])
+    monkeypatch.setattr(preview._stopped, "wait", lambda _: next(wake))
+    monkeypatch.setattr(preview, "_source_current", lambda: pytest.fail("An inactive preview must not keep reading the repository"))
+    preview._monitor()
+    assert preview.status()["stop_available"] is True
+    assert preview.status()["processes_stopped"] is False
+
+
 @pytest.mark.parametrize("domain", ["Coordinate warehouse shipments", "Plan meals at home"])
 @pytest.mark.parametrize("invalid", ["processes_stopped", "task_verified", "product_build", "inventory"])
 def test_preview_requires_a_clean_bound_stop_before_starting(tmp_path, monkeypatch, domain, invalid):
@@ -573,8 +584,50 @@ def test_preview_skips_unrelated_older_apps_but_checks_reused_pids(tmp_path, mon
     tracker.workspaces, tracker.started_at, tracker.baseline = {tmp_path}, 2, baseline
     tracker.complete, tracker.observed = True, {}
     process = SimpleNamespace(pid=111, create_time=lambda: created,
-        uids=lambda: SimpleNamespace(real=os.getuid()), cwd=inaccessible)
+        uids=lambda: SimpleNamespace(real=os.getuid()), cwd=inaccessible, parent=lambda: None)
     monkeypatch.setattr(psutil, "process_iter", lambda: [process])
     tracker._capture_workspace_processes()
     assert tracker.complete is complete
     assert not tracker.observed
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process ownership")
+@pytest.mark.parametrize("parent_pid,created,unrelated", [(222, 1, True), (222, 3, False), (1, 1, False), (100, 1, False), (None, 0, False)])
+def test_mac_preview_checks_only_possible_detached_children(tmp_path, monkeypatch, parent_pid, created, unrelated):
+    import os
+
+    def inaccessible():
+        if unrelated:
+            pytest.fail("A new helper from an older Mac app is outside the preview.")
+        raise psutil.AccessDenied(111)
+
+    tracker = loop_checks._PreviewProcesses.__new__(loop_checks._PreviewProcesses)
+    tracker.owner, tracker.baseline, tracker.started_at = SimpleNamespace(pid=100), set(), 2
+    tracker.workspaces, tracker.complete, tracker.observed = {tmp_path}, True, {}
+    parent = SimpleNamespace(pid=parent_pid, create_time=lambda: created) if parent_pid else None
+    process = SimpleNamespace(pid=111, create_time=lambda: 4, parent=lambda: parent,
+        uids=lambda: SimpleNamespace(real=1000), cwd=inaccessible)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(psutil, "process_iter", lambda: [process])
+    tracker._capture_workspace_processes()
+    assert tracker.complete is unrelated
+    assert not tracker.observed
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process ownership")
+@pytest.mark.parametrize("parent_pid,expected", [(222, set()), (1, {(111, 4)}), (100, {(111, 4)})])
+def test_mac_build_leaves_existing_editor_helpers_alone(tmp_path, monkeypatch, parent_pid, expected):
+    import os
+
+    tracker = OwnedProcesses.__new__(OwnedProcesses)
+    tracker.owner, tracker.baseline, tracker.started_at = SimpleNamespace(pid=100), set(), 2
+    tracker.workspaces, tracker.observed, tracker._lock = {tmp_path.resolve()}, {}, threading.RLock()
+    parent = SimpleNamespace(pid=parent_pid, create_time=lambda: 1)
+    process = SimpleNamespace(pid=111, create_time=lambda: 4, parent=lambda: parent,
+        uids=lambda: SimpleNamespace(real=1000), cwd=lambda: str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(psutil, "process_iter", lambda fields: [process])
+    tracker._capture_workspace_processes()
+    assert set(tracker.observed) == expected

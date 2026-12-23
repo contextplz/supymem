@@ -679,6 +679,24 @@ async def _experiment_run(payload: dict[str, Any]) -> None:
     await run_job(payload)
 
 
+async def _site_sample(payload: dict[str, Any]) -> None:
+    from app.research.site_goal import run_job
+
+    await run_job(payload)
+
+
+async def _pilot_check(payload: dict[str, Any]) -> None:
+    from app.tasks.pilot import check
+
+    await check(payload["venture_id"], watch_id=payload["watch_id"], scheduled=True)
+
+
+async def _pilot_revision(payload: dict[str, Any]) -> None:
+    from app.tasks.pilot_revision import revise
+
+    await revise(payload)
+
+
 async def _market_beliefs_tick(payload: dict[str, Any]) -> None:
     from app.experiments.belief_autopilot import run_job
     await run_job(payload)
@@ -790,6 +808,9 @@ def install_default_handlers() -> None:
         "idea.generate_candidates": _idea_candidates,
         "idea.validate": _idea_validate,
         "research.deep": _research_deep,
+        "research.sample": _site_sample,
+        "pilot.check": _pilot_check,
+        "pilot.revise": _pilot_revision,
         "browse.web": lambda payload: __import__("app.tools.browse", fromlist=["handle"]).handle(payload),
         "knowledge.loot_drop_refresh": _loot_drop_refresh,
         "pagebuilder.build": _pagebuilder_build,

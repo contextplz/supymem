@@ -5,7 +5,7 @@ import json
 import pytest
 from sqlalchemy import select
 
-from tests.unit.gtm.test_journey import journey_db
+from tests.unit.gtm.test_journey import journey_db as journey_db
 
 
 @pytest.mark.parametrize("mode", ["idea", "product", "existing_company"])
@@ -61,6 +61,7 @@ def test_entry_creation_keeps_its_receipt_without_a_welcome(journey_db, idea, au
 ])
 def test_welcome_only_starts_main_chat(journey_db, monkeypatch, idea, audience):
     from types import SimpleNamespace
+    from app.core.local_mode import is_local
     from app.api.schemas import CreateVenture
     from app.api.ventures import create_venture
     from app.chat import conversations, store
@@ -80,7 +81,11 @@ def test_welcome_only_starts_main_chat(journey_db, monkeypatch, idea, audience):
     for receipt, start in zip(receipts, (False, True, None)):
         assert (receipt["onboarding"] is not None) == (start is not False)
         with service.venture_scope(receipt["id"], actor_id=data["actor"], workspace_id=receipt["workspace_id"]):
-            main = conversations.list_conversations(receipt["id"])["legacy_conversation_id"]
+            catalog = conversations.list_conversations(receipt["id"])
+            main = catalog["default_conversation_id" if is_local() else "legacy_conversation_id"]
+            if is_local():
+                assert main != catalog["legacy_conversation_id"]
+                assert store.list_messages(receipt["id"], conversation_id=catalog["legacy_conversation_id"]) == []
             messages = store.list_messages(receipt["id"])
             assert [message["kind"] for message in messages] == (["workspace_welcome"] if start else [])
             assert all(message["conversation_id"] == main for message in messages)

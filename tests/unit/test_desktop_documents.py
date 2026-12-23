@@ -2,7 +2,7 @@ from types import SimpleNamespace
 import json
 import pytest
 
-from tests.unit.chat.test_build_routing import venture
+from tests.unit.chat.test_build_routing import venture as venture
 
 
 def test_local_desktop_document_opens_only_the_selected_venture_answer(venture, monkeypatch, tmp_path):
@@ -82,7 +82,7 @@ def test_revise_a_copy_uses_the_last_generated_sheet_and_keeps_both_files(ventur
     opened[0].write_text("private changes on Mac")
     edit = {**base, "previous": first["draft"], "instruction": "Keep only B."}
     assert client.post(endpoint, json={**edit, "instruction": " "}).status_code == 422
-    assert len(calls) == 1
+    assert calls == []  # No model call to copy a ready-to-use CSV.
     for bad in ["", "item,amount\nA,12\nB,5", "item,amount\nB,=5"]:
         output["content"] = bad
         assert client.post(endpoint, json=edit).status_code == 422

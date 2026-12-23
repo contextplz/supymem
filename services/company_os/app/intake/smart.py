@@ -13,7 +13,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -658,9 +658,9 @@ def _prefill(text: str, *, explicit_only: bool = False, infer_offer: bool = True
         from app.ventures.startup_review import problem_prefill
         out["problem"] = problem_prefill(out["problem"], stated=True)
     if not out.get("desired_outcome"):
-        from app.entry.chat_start import _GTM, _PRE_PRODUCT
+        from app.entry.chat_start import _GTM, _PRE_PRODUCT, _gtm_request
         goal = next((sentence.strip() for sentence in sentences
-                     if _GTM.search(sentence) and not _PRE_PRODUCT.search(sentence)), "")
+                     if _GTM.search(sentence) and not _PRE_PRODUCT.search(sentence) and _gtm_request(sentence)), "")
         if goal:
             out["desired_outcome"] = goal[:2000]
     from app.idea.agent import described_mechanism
@@ -1374,10 +1374,11 @@ Greetings, thanks, help requests and route/category chips are not product ideas;
 discover what you want to work on without asking audience or naming first.
 Choose a single path: startup (new idea); gtm (existing product or actual customers);
 landing_gtm (prelaunch landing/waitlist already up); repo_build (existing code or next
-feature); personal_build (internal/personal automation, no marketing page); research
+feature); personal_build (only for the founder or their own team); research
 (explicit research/validation only); multiple_ideas (ask which); clarify (one short
 question, 2-3 choices of at most 3 words); refuse (unsafe). Explicit research or
-internal intent wins over references. A competitor/inspiration/docs/badge URL is
+internal intent wins over references. A private prototype for outside customers
+is a startup even when the first test must stay local. A competitor/inspiration/docs/badge URL is
 not the founder's website. No failed/private fetch counts as read or as a live site.
 For a new idea whose latest audience is everyone, anyone, all people, or people who
 like something, keep path startup and put exactly three distinct, specific starting
@@ -1698,12 +1699,19 @@ def first_test_requested(text: str, *, selected_test: str | None = None) -> bool
             return False
         # The stop rule and the customer's approval process describe evidence, not consent.
         # Keep all surrounding instructions and any first-person approval condition intact.
-        signal = sample[3] or ""
+        signal = sample["signal"] or ""
         if not re.search(r"\b(?:I|me|my|we|us|our|you|your|founder|ask|require|obtain|seek)\b", signal, re.I):
             signal = re.sub(r"\b(?:approval|approve|before)\b", " ", signal, flags=re.I)
-        command = text[:sample.start()] + "Check " + sample[1] + " " + signal + "." + text[sample.end():]
+        command = text[:sample.start()] + "Check " + sample["segment"] + " " + signal + "." + text[sample.end():]
     raw = _command_evidence(command)
     original = re.split(r"\n(?:Audience|Clarification|Context):", raw, maxsplit=1, flags=re.I)[0]
+    if re.search(r"\bscreen up to\b", original, re.I):
+        scope = _founder_scope(original)
+        if (not scope or not selected_test or not website_goal(selected_test)
+                or website_goal(extend_website_test(scope, selected_test) or "") != website_goal(selected_test)):
+            return False
+    elif not sample and selected_test and website_goal(selected_test):
+        return False  # Only the founder's own instruction can grant additional reads.
     if re.search(
         r"\b(?:if|unless|wait|until|approval|approve|consent|confirm|before|permission|later|hold|pause|ask me|cancel)\b"
         r"|\b(?:not|don['’]?t|no|never|without|skip|avoid)\b[^.!?;\n]*"
@@ -1718,17 +1726,31 @@ def first_test_requested(text: str, *, selected_test: str | None = None) -> bool
 
 
 _SITE_TEST = "Check 6 public websites of {segment} for {condition}. Stop if fewer than 2 sites qualify."
-# Previously approved proposals retain their exact wording and literal decision rule.
-_SITE_PATTERN = re.compile(_SITE_TEST.replace(".", r"\.").format(
-    segment=r"([\w'’&, –-]{3,120})",
-    condition=r"(?:the phrase “([\w'’& -]{3,64})”|evidence that ([\w'’& –-]{5,120}))"))
+_NUMBERS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+            "sixteen seventeen eighteen nineteen twenty").split()
+_SIZE = r"(?:[1-9]|1\d|20|" + "|".join(_NUMBERS) + ")"
+_SCOPE = rf"(?i:Assess (?P<goal>{_SIZE}) qualified (?:businesses|firms)[,.;] screen up to (?P<limit>{_SIZE}))"
+_SHORT_SCOPE = re.compile(_SCOPE + r"(?: (?:sites|websites))?")
+_SITE_PATTERN = re.compile(
+    rf"(?:Check 6|{_SCOPE}) (?P<query>public websites of (?P<segment>[\w'’&, –-]{{3,120}}) for "
+    r"(?:the phrase “(?P<phrase>[\w'’& -]{3,64})”|evidence that (?P<signal>[\w'’& –-]{5,120})))"
+    r"\. Stop if fewer than (?P<minimum>\d{1,2}) sites qualify\.")
+
+
+def _size(number: str) -> int:
+    return int(number) if number.isdecimal() else _NUMBERS.index(number.lower()) + 1
 
 
 def website_test_metric(text: str) -> Literal["phrase_matches", "signal_matches"] | None:
     match = _SITE_PATTERN.fullmatch(text)
-    if not match or broad_audience(match[1]):
+    if not match or broad_audience(match["segment"]):
         return None
-    segment, phrase, signal = match.groups()
+    if match["goal"]:
+        if not 1 <= int(match["minimum"]) <= _size(match["goal"]) <= _size(match["limit"]):
+            return None
+    elif match["minimum"] != "2":  # Keep the exact stop rule of previously approved proposals.
+        return None
+    segment, phrase, signal = match["segment"], match["phrase"], match["signal"]
     condition = phrase or signal
     if re.search(r"\b(?:stop if|and (?:build|create|make)|sign up|contact anyone)\b", f"{segment} {condition}", re.I):
         return None
@@ -1738,10 +1760,54 @@ def website_test_metric(text: str) -> Literal["phrase_matches", "signal_matches"
     return "signal_matches" if 3 <= words <= 16 else None
 
 
+class SiteGoal(NamedTuple):
+    query: str
+    goal: int
+    limit: int
+    minimum: int
+
+    @property
+    def fixed_test(self) -> str:
+        return f"Check {self.goal} {self.query}. Stop if fewer than {self.minimum} sites qualify."
+
+
+def website_goal(text: str) -> SiteGoal | None:
+    """Only the founder can expand a fixed read into a qualified-business goal."""
+    match = _SITE_PATTERN.fullmatch(text)
+    if match and match["goal"] and website_test_metric(text):
+        return SiteGoal(match["query"], _size(match["goal"]), _size(match["limit"]), int(match["minimum"]))
+    return None
+
+
+def extend_website_test(text: str, saved: str) -> str | None:
+    scope = _SHORT_SCOPE.fullmatch(text.rstrip(".!"))
+    if not scope or not isinstance(saved, str) or not website_test_metric(saved):
+        return None
+    match = _SITE_PATTERN.fullmatch(saved)
+    candidate = (f"Assess {_size(scope['goal'])} qualified businesses, screen up to {_size(scope['limit'])} "
+                 f"{match['query']}. Stop if fewer than {match['minimum']} sites qualify.")
+    return candidate if website_goal(candidate) else None
+
+
+def _founder_scope(text: str) -> str:
+    """A short, standalone instruction can leave the buyer and signal up to Charlie."""
+    from app.chat.llm_router import _command_evidence
+
+    raw = re.split(r"\n(?:Audience|Clarification|Context):", _command_evidence(text), maxsplit=1, flags=re.I)[0]
+    scope = _SHORT_SCOPE.search(raw)
+    if not scope or len(re.findall(r"\bscreen up to\b", raw, re.I)) != 1:
+        return ""
+    prefix = raw[:scope.start()].rstrip(" \t")
+    if prefix and prefix[-1] not in ".!?;\n":
+        return ""
+    return scope[0] if not raw[scope.end():] or raw[scope.end()] in ".!;\n" else ""
+
+
 def _founder_sample(text: str) -> re.Match[str] | None:
     """Only a single complete, unquoted runnable sample can override the model's suggestion."""
     from app.chat.llm_router import _command_evidence
 
+    text = re.split(r"\n(?:Audience|Clarification|Context):", text, maxsplit=1, flags=re.I)[0]
     sample = _SITE_PATTERN.search(text)
     if not sample or not website_test_metric(sample[0]) or _SITE_PATTERN.search(text, sample.end()):
         return None
@@ -1749,12 +1815,12 @@ def _founder_sample(text: str) -> re.Match[str] | None:
     prefix = text[:start].rstrip(" \t")
     if prefix and prefix[-1] not in ".!?;\n":
         return None
-    if not _command_evidence(text, preserve_length=True).startswith("Check", start):
+    if not _command_evidence(text, preserve_length=True).startswith(sample[0].split()[0], start):
         return None
     return sample
 
 
-def _recommendation(data: dict, *, website: bool, sample: re.Match[str] | None = None) -> ExplorationOption:
+def _recommendation(data: dict, *, website: bool, sample: re.Match[str] | None = None, scope: str = "") -> ExplorationOption:
     # Never promote arbitrary model prose to a runnable instruction.
     fields = dict(data)
     signal = fields.pop("signal", "")
@@ -1764,10 +1830,14 @@ def _recommendation(data: dict, *, website: bool, sample: re.Match[str] | None =
     idea = ExplorationOption.model_validate({**fields, "first_test": _OFFLINE})
     idea.offer = re.sub(r" for ((?:[$£€₹]|USD |INR )[\d,.]*\d)\.?$", r" (\1)", idea.offer.strip(), flags=re.I)
     if website and sample:
-        idea.customer, idea.first_test = sample[1], sample[0]
+        idea.customer, idea.first_test = sample["segment"], sample[0]
     elif website and signal:
         segment = idea.customer.strip().rstrip(".")
         idea.first_test = _SITE_TEST.format(segment=segment, condition="evidence that " + signal)
+        if scope:
+            idea.first_test = extend_website_test(scope, idea.first_test) or _OFFLINE
+            if idea.first_test == _OFFLINE:
+                return idea
         if not website_test_metric(idea.first_test):
             raise ValueError("Invalid public website sample")
     return idea
@@ -1808,7 +1878,7 @@ async def _call_model(text: str, context: PageContext, *, actor_id: str | None,
                 from app.chat.claims import claims_action
                 from app.chat.reply_safety import contains_internal_prompt
 
-                idea = _recommendation(data, website=website, sample=sample)
+                idea = _recommendation(data, website=website, sample=sample, scope=_founder_scope(text))
                 if any(not value.strip() or claims_action(value) or contains_internal_prompt(value)
                        for value in idea.model_dump().values()):
                     return None
@@ -1852,6 +1922,11 @@ def _validated_result(data: object, text: str, context: PageContext, fallback: I
     # Model routing may not undo explicit goals, guardrails, verified live
     # assets, failed owned URLs, or actual customer evidence.
     protected = fallback.path in {"refuse", "personal_build", "research", "multiple_ideas", "landing_gtm", "gtm", "repo_build"}
+    # Privacy describes the first test. It does not change who the product is for.
+    if (result.path == "personal_build" and fallback.path == "startup"
+            and re.search(r"\b(?:saas|startup)\b", founder_source, re.I)):
+        result.path = "startup"
+        result.founder_line, result.button_label = fallback.founder_line, fallback.button_label
     if fallback.path == "clarify" and not fallback.extracted.idea and result.next_step is None:
         return fallback
     asset_source = text if _URL.search(text) else context.original_input or text
@@ -1898,6 +1973,11 @@ def _validated_result(data: object, text: str, context: PageContext, fallback: I
     provided_customer = fallback.prefill_answers.get("customer")
     if provided_customer:
         result.prefill_answers["customer"] = provided_customer
+    # A verbatim quote can still describe current traction instead of a goal.
+    if goal := result.prefill_answers.get("desired_outcome"):
+        from app.entry.chat_start import _GTM, _gtm_request
+        if _GTM.search(goal) and not _gtm_request(goal):
+            result.prefill_answers.pop("desired_outcome")
     result.prefill_facts = {key: fact for key, fact in result.prefill_facts.items()
         if fact.value == result.prefill_answers.get(key) and fact.quote.strip() and _known(fact.value)
         and (fact.source == "founder message" and

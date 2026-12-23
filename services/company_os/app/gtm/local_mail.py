@@ -103,20 +103,22 @@ def _values() -> dict:
     return {key: value.strip() if isinstance(value, str) else value for key, value in values.items()}
 
 
+def _mailbox_saved(values: dict) -> bool:
+    # Either direction can identify an account. Each transport enforces its own permission.
+    return all(isinstance(value, str) and value for value in (
+        values["SMTP_USERNAME"], values["SMTP_PASSWORD"], values["SMTP_HOST"] or values["IMAP_HOST"]))
+
+
 def configured() -> bool:
-    if not is_local():
-        return False
-    values = _values()
-    return all(isinstance(values[key], str) and values[key] for key in (
-        "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"))
+    return is_local() and _mailbox_saved(_values())
 
 
 def settings() -> Settings:
     if not is_local():
         raise ValueError("Your local mailbox is disabled. Enable local mode before configuring it.")
-    if not configured():
-        raise ValueError(blocked_message("send_email"))
     values = _values()
+    if not _mailbox_saved(values):
+        raise ValueError(blocked_message("read_replies" if values["IMAP_HOST"] else "send_email"))
     smtp_port = values.pop("SMTP_PORT")
     imap_port = values.pop("IMAP_PORT")
     if any(not isinstance(value, str) or "\r" in value or "\n" in value for key, value in values.items()
@@ -223,6 +225,8 @@ def _smtp(config):
     from app.core.local_mode import is_test_mode
     if is_test_mode():
         raise DefiniteFailure("Sample mode never sends email. Review your saved draft instead.")
+    if not config.host:
+        raise DefiniteFailure("Open Your mail account and add the outgoing mail host to send email.")
     transport = smtplib.SMTP_SSL if config.port == 465 else smtplib.SMTP
     options = {"timeout": 45}
     if config.port == 465:

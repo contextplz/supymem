@@ -10,6 +10,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlsplit, urlunsplit
 from zoneinfo import TZPATH, ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
@@ -279,10 +280,54 @@ def calendar_booked(text, headers, subject=""):
         and (re.search(r"PARTSTAT=ACCEPTED", text or "", re.I) or re.match(r"Accepted\s*:", subject or "", re.I)))
 
 
+def _reply_body(text):
+    return re.split(r"(?im)^\s*(?:>|On .+wrote:|From:|-----Original Message-----)", text or "", maxsplit=1)[0]
+
+
+def booking_headers(session, workspace_id):
+    from app.gtm.journey import _json
+
+    rows = session.scalars(select(GtmEmailEvent.metadata_json).where(
+        GtmEmailEvent.workspace_id == workspace_id, GtmEmailEvent.event_type == "booking_reply_headers"))
+    return {item.get("reply_id"): item for item in map(_json, rows)}
+
+
+def booking_change(touch: GtmTouch, saved: dict | None = None) -> Literal["booked", "cancelled", "missed call", "not booked"] | None:
+    """A neutral reply keeps the earlier decision. A cancellation or missed call retires it."""
+    from app.experiments.autonomous import _uncertain_claim
+    from app.gtm.journey import _json
+
+    body = _reply_body(touch.body_text)
+    headers = (saved or {}).get("reply_headers") or _json(touch.honesty_json).get("reply_headers") or {}
+    subject = touch.subject or (saved or {}).get("subject") or ""
+    content_type = next((str(v) for k, v in headers.items() if str(k).casefold() == "content-type"), "")
+    if re.search(r'text/calendar\b.*\bmethod\s*=\s*"?(?:reply|cancel)\b', content_type, re.I):
+        if re.search(r"\b(?:PARTSTAT=DECLINED|STATUS[:=]CANCELLED)\b", body, re.I) or re.match(r"(?:Declined|Cancell?ed)\s*:", subject, re.I):
+            return "cancelled"
+        if calendar_booked(body, headers, subject):
+            return "booked"
+    if touch.classification == "automated":
+        return None
+    meeting = r"(?:call|meeting|interview|booking|appointment|slot)"
+    for statement in re.split(r"(?<=[.!?])\s+|\n", body):
+        if re.search(r"\b(?:I|we)(?: have)? (?:not|never) booked\b", statement, re.I):
+            return "not booked"
+        if _uncertain_claim(statement):
+            continue
+        if re.search(rf"\b(?:I|we) missed (?:my|the|our|this) {meeting}\b", statement, re.I):
+            return "missed call"
+        if re.search(rf"\b(?:(?:I|we)(?:['’]ve| have)? (?:just )?(?:cancell?ed|declined|need to cancel)|please cancel) (?:my|the|our|this) {meeting}\b"
+                     rf"|\b{meeting} (?:is|was|has been) cancell?ed\b", statement, re.I):
+            return "cancelled"
+    if not _uncertain_claim(body) and booked_reply(body, headers=headers, subject=subject):
+        return "booked"
+    return None
+
+
 def booked_reply(text, *, headers=None, subject=""):
     from app.gtm.supymem.workers import _classify_reply, _reply_opt_out
 
-    text = re.split(r"(?im)^\s*(?:>|On .+wrote:|From:|-----Original Message-----)", text or "", maxsplit=1)[0]
+    text = _reply_body(text)
     headers = {str(key).casefold(): str(value) for key, value in (headers or {}).items()}
     if calendar_booked(text, headers, subject):
         return True
@@ -332,19 +377,19 @@ def record_reply_activity(venture_id, source_touch_ids, *, classification, obser
 
 
 def observe_bookings(spec, touches):
-    from app.experiments.autonomous import _outcome_line, _uncertain_claim, outcome
+    from app.experiments.autonomous import _outcome_line, outcome
     from app.gtm.journey import _json
     window = spec.get("response_window_days", spec["max_duration_days"]) if ledger.quality_enabled() else spec["max_duration_days"]
 
     with db()() as session:
         row = session.get(Experiment, spec["id"])
         marks = json.loads(row.context).get("booking_marks", {}) if row else {}
-        metadata = [_json(event.metadata_json) for event in session.scalars(select(GtmEmailEvent).where(
-            GtmEmailEvent.workspace_id == spec["workspace_id"], GtmEmailEvent.event_type == "booking_reply_headers"))]
-        headers = {item.get("reply_id"): item for item in metadata}
-    firsts, replies = {}, []
+        headers = booking_headers(session, spec["workspace_id"])
+    firsts, replies, threads, confirmations = {}, [], {}, {}
     for touch in touches:
         facts = _json(touch.honesty_json)
+        if touch.direction == "out" and touch.sent_at and touch.provider_thread_id and isinstance(facts.get("experiment_id"), str):
+            threads.setdefault((touch.contact_id, touch.provider_thread_id), set()).add(facts.get("experiment_id"))
         if (touch.direction == "out" and touch.sent_at and facts.get("experiment_id") == spec["id"]
                 and facts.get("variant") == spec["variants"][0]["key"] and facts.get("day", 1) == 1
                 and (not ledger.quality_enabled() or as_utc(touch.sent_at) <= utcnow())):
@@ -364,16 +409,23 @@ def observe_bookings(spec, touches):
             continue
         if ledger.quality_enabled() and as_utc(touch.created_at) > utcnow():
             continue
-        saved = headers.get(touch.id, {})
-        reply_headers = saved.get("reply_headers") or _json(touch.honesty_json).get("reply_headers")
-        subject = touch.subject or saved.get("subject", "")
-        detected = booked_reply(touch.body_text, headers=reply_headers, subject=subject)
-        if signal:
-            body = re.split(r"(?im)^\s*(?:>|On .+wrote:|From:|-----Original Message-----)", touch.body_text or "", maxsplit=1)[0]
-            detected = detected and not _uncertain_claim(body)
-        detected = detected and (touch.classification != "automated" or calendar_booked(touch.body_text, reply_headers, subject))
-        replies.append({"reply_id": touch.id, "contact_id": touch.contact_id, "text": founder_copy(touch.body_text or "")[:500],
-            "counted": marks.get(touch.contact_id, detected), "source": "you marked it" if touch.contact_id in marks else "reply confirmation"})
+        owners = threads.get((touch.contact_id, touch.provider_thread_id))
+        if owners and spec["id"] not in owners:
+            continue
+        change = booking_change(touch, headers.get(touch.id))
+        confirmed = change == "booked"
+        reply = {"reply_id": touch.id, "contact_id": touch.contact_id, "text": founder_copy(touch.body_text or "")[:500],
+            "counted": confirmed, "source": "reply confirmation" if confirmed else change or "reply"}
+        if touch.contact_id in marks:
+            reply.update(counted=marks[touch.contact_id], source="you marked it")
+        elif change:
+            # Touches are chronological. Keep the history but only the latest explicit decision counts.
+            previous = confirmations.pop(touch.contact_id, None)
+            if previous:
+                previous.update(counted=False, source="superseded by a later reply")
+            if confirmed:
+                confirmations[touch.contact_id] = reply
+        replies.append(reply)
     counted = {reply["contact_id"] for reply in replies if reply["counted"]}
     counted.update(contact_id for contact_id in firsts if marks.get(contact_id) is True)
     if signal and signal["connected"]:
@@ -385,7 +437,8 @@ def observe_bookings(spec, touches):
             reply["source"] = "your booking account" if signal["available"] else "your bookings have not been checked"
     contacted, booked = len(firsts), len(counted)
     measured = {"events": contacted, "contacted": contacted, "booked": booked, "booking_rate": booked / contacted if contacted else 0}
-    opening = f"You have {booked} confirmed bookings from {contacted} people you contacted ({measured['booking_rate']:.1%})."
+    opening = (f"You have {booked} confirmed {'booking' if booked == 1 else 'bookings'} from "
+        f"{contacted} {'person' if contacted == 1 else 'people'} you contacted ({measured['booking_rate']:.1%}).")
     insight = opening if signal else _outcome_line(spec, measured) + f" Confirmed bookings: {booked} / {contacted} contacted ({measured['booking_rate']:.1%})."
     numbers = {person: index + 1 for index, person in enumerate(firsts)}
     if replies:

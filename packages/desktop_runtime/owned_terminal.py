@@ -13,7 +13,7 @@ from pathlib import Path
 import psutil
 from core.artifact_policy import _open_at, _parent, read_file, replace_file, safe_name
 
-from desktop_runtime.paths import data_root, venture_workspace_root
+from desktop_runtime.paths import data_root, saved_project_slug, venture_workspace_root
 
 
 def workspace_file_scope(workspace: Path, name: str) -> tuple[Path, str]:
@@ -72,6 +72,37 @@ def restore_workspace_file(workspace: Path, name: str, blob: bytes) -> None:
                 pass
 
 
+def ensure_workspace(venture_id: str, workspace_slug: str) -> Path:
+    if not venture_id or any(char in venture_id for char in "/\\"):
+        raise ValueError("terminal_workspace_owner_unconfirmed")
+    root = venture_workspace_root(workspace_slug, data_root())
+    root.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    selected = root / workspace_slug
+    if selected.is_symlink():
+        raise ValueError("terminal_workspace_scope_invalid")
+    workspace = selected.resolve()
+    if workspace.parent != root:
+        raise ValueError("terminal_workspace_scope_invalid")
+    existed = workspace.exists()
+    workspace.mkdir(mode=0o700, exist_ok=True)
+    marker = workspace / ".supymem-venture"
+    if marker.is_symlink():
+        raise ValueError("terminal_workspace_owner_unconfirmed")
+    if marker.exists():
+        if read_file(workspace, marker.name).decode().strip() != venture_id:
+            raise ValueError("terminal_workspace_owner_mismatch")
+    else:
+        if existed and any(workspace.iterdir()):
+            raise ValueError("terminal_workspace_owner_unconfirmed")
+        replace_file(workspace, marker.name, (venture_id + "\n").encode())
+    from desktop_runtime.hosted import _is_local
+    if not _is_local() or not saved_project_slug(venture_id):
+        replace_file(data_root(create=True), f"ventures/{venture_id}/workspace.json",
+            json.dumps({"path": str(workspace), "venture_id": venture_id}).encode())
+    return workspace
+
+
 class OwnedTerminal:
     def __init__(self, *, venture_id: str, workspace_slug: str, tracker, authorize):
         self.venture_id = venture_id
@@ -80,32 +111,7 @@ class OwnedTerminal:
         self.authorize = authorize
 
     def workspace(self) -> Path:
-        if not self.venture_id or any(char in self.venture_id for char in "/\\"):
-            raise ValueError("terminal_workspace_owner_unconfirmed")
-        root = venture_workspace_root(self.workspace_slug, Path(data_root()))
-        root.mkdir(parents=True, exist_ok=True)
-        root = root.resolve()
-        selected = root / self.workspace_slug
-        if selected.is_symlink():
-            raise ValueError("terminal_workspace_scope_invalid")
-        workspace = selected.resolve()
-        if workspace.parent != root:
-            raise ValueError("terminal_workspace_scope_invalid")
-        existed = workspace.exists()
-        workspace.mkdir(mode=0o700, exist_ok=True)
-        marker = workspace / ".supymem-venture"
-        if marker.is_symlink():
-            raise ValueError("terminal_workspace_owner_unconfirmed")
-        if marker.exists():
-            if read_file(workspace, marker.name).decode().strip() != self.venture_id:
-                raise ValueError("terminal_workspace_owner_mismatch")
-        else:
-            if existed and any(workspace.iterdir()):
-                raise ValueError("terminal_workspace_owner_unconfirmed")
-            replace_file(workspace, marker.name, (self.venture_id + "\n").encode())
-        replace_file(data_root(create=True), f"ventures/{self.venture_id}/workspace.json",
-            json.dumps({"path": str(workspace), "venture_id": self.venture_id}).encode())
-        return workspace
+        return ensure_workspace(self.venture_id, self.workspace_slug)
 
     # Kept for callers compiled against the first terminal-only runtime.
     def _workspace(self) -> Path:

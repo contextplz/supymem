@@ -573,7 +573,7 @@ def fire_due(session, *, now):
     for run in session.scalars(select(TaskRun).where(TaskRun.control_job_id.is_not(None),
             TaskRun.state.in_(("submitted", "working"))).limit(100)):
         control = session.get(Job, run.control_job_id)
-        if control and control.status in {"failed_dead", "failed", "poison"}:
+        if control and control.kind != "pilot.revise" and control.status in {"failed_dead", "failed", "poison"}:
             block(session, session.get(Task, run.task_id), blocker(control.last_error or "task_result_unverified"), run=run)
     pending = session.scalars(select(TaskRun).join(Task, Task.id == TaskRun.task_id).where(
         TaskRun.state == "queued", Task.state == "submitted").order_by(TaskRun.started_at, TaskRun.id)
@@ -630,9 +630,15 @@ def emit_domain_event(session, *, workspace_id, venture_id, event_type, event_id
     return runs
 
 
+def _pilot_watch(task):
+    return (getattr(task, "create_key", None) or "").startswith("pilot:")
+
+
 def action(task, steps=(), *, session=None):
     """One link to the existing workflow that owns the required review."""
     base = f"/v/{task.venture_id}"
+    if _pilot_watch(task):
+        return {"label": "Review pilot", "href": base + "/builds#pilot"}
     if any(step.skill == "research.deep" for step in steps) and task.state in {"input_required", "failed", "canceled"}:
         return {"label": "Run research again", "href": base + "/tasks#research-" + task.id}
     if task.state == "completed" and (any(step.skill == "gtm.journey.prepare" for step in steps)
@@ -700,7 +706,9 @@ def view(session, task, *, timeline=True):
                           "unblock_action": "Run research again, or skip for now."}
     can_continue = False
     can_resume = False
-    if task.state in {"paused", "auth_required"}:
+    if _pilot_watch(task):
+        can_resume = task.state == "paused" and task.deadline_at > naive_utc()
+    elif task.state in {"paused", "auth_required"}:
         from app.tasks.budgets import resume_eligibility
         can_resume = resume_eligibility(session, task, run if run and run.state not in TERMINAL else None) is None
     if run and reason and reason.get("class") == "budget_exhausted":
@@ -725,7 +733,7 @@ def view(session, task, *, timeline=True):
 
 
 def can_edit(session, task):
-    if task.kind == "one_time" or planning_pending(task):
+    if task.kind == "one_time" or _pilot_watch(task) or planning_pending(task):
         return False
     active = session.scalar(select(TaskRun.id).where(TaskRun.task_id == task.id, TaskRun.state.not_in(TERMINAL)))
     if active:
@@ -1035,6 +1043,15 @@ def resume_handoff(venture_id, handoff_id, body=None, idempotency_key=None, *, s
     with session_factory() as session:
         task = locked_handoff(session, venture_id, handoff_id)
         serialize_writes(session, key="task-budget:" + task.id)
+        if _pilot_watch(task):
+            # Resume only the original watch. A generic task plan must never replace its limits.
+            if task.state != "paused" or task.deadline_at <= naive_utc() or (body and body.continue_budget):
+                raise HTTPException(409, "Review the current pilot and its limits in Builds.")
+            task.state = "submitted"
+            event(session, task, "resumed", "Resumed the same pilot and spending limit.")
+            result = view(session, task)
+            session.commit()
+            return result
         if planning_pending(task):
             raise HTTPException(409, "The earlier task plan needs its outcome checked before any work can start.")
         if body and body.continue_budget and isinstance(idempotency_key, str) and idempotency_key:

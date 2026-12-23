@@ -27,16 +27,23 @@ const STAGE_HINTS: Record<GuideStage, { title: string; text: string }> = {
   Customers: { title: "Use what your customers are telling you.", text: "Bring feedback, replies and experiment results into the venture. Ask Charlie to help choose one useful change to test next." },
 };
 
+const MODEL_START = "/new?guide_prompt=model-build";
 const SITUATIONS = [
   { name: "I have an idea", id: "experiments", title: "Is this worth building?",
     answer: "I can design a small test for the assumption that could sink your idea. We’ll pick a result that would change your mind.",
     example: "Would controllers pay for an invoice audit?", result: "Ask five controllers to replay a bill. Count how many agree to a paid trial." },
+  { name: "I need an app", id: "model-build", title: "Can I try one working feature?",
+    answer: "I can build it with your model, check an example and keep a private copy. Ask me to open it, test a different case or revise it.",
+    example: "What would four seats at $25 cost?", result: "Try the quote calculator. Check for $100, then reopen it and look for the saved quote." },
   { name: "I need customers", id: "customers", title: "Who should I talk to first?",
     answer: "I can look for companies that fit your audience, show you why they fit and find a public way to reach them. I won’t contact them during research.",
     example: "Find US contractors that install switchgear.", result: "Baker Electric lists switchgear upgrades. Ask how they check a supplier’s invoice." },
   { name: "I have results", id: "pilot", title: "Should I keep going?",
     answer: "I can compare your results with your original target and prepare the next test. Start a review, then choose Add pilot result in that chat.",
     example: "We found $120 in errors across 50 bills.", result: "Hold the $450 offer. The test fell $330 short. Keep unresolved charges separate." },
+  { name: "I’m testing with users", id: "watch-pilot", title: "Is the new version ready?",
+    answer: "Choose the checks that matter. I’ll watch for new trials and flag a setback. You can let me try a private fix within a budget.",
+    example: "Four of five finished. One used the wrong endpoint.", result: "Hold release. The completion target passed, but the error limit was zero." },
   { name: "I’m stepping away", id: "routines", title: "What can run overnight?",
     answer: "I can check for new evidence each morning and prepare a private draft. Keep Supymem open and your computer awake. I’ll skip an unchanged review.",
     example: "Check our progress every morning.", result: "When new evidence arrives, I’ll compare it with the last review and prepare your next step." },
@@ -45,6 +52,8 @@ const SITUATIONS = [
 function ExampleDrawing({ example }: { example: typeof SITUATIONS[number]["id"] }) {
   return <svg viewBox="0 0 280 102" width="280" height="102" role="img" aria-label={{
     experiments: "A hypothesis becomes a test with five interview slots",
+    "model-build": "A monthly quote for four seats at 25 dollars each totals 100 dollars",
+    "watch-pilot": "Four people finished unaided. One error put the release on hold.",
     customers: "One matching company selected from three candidates",
     pilot: "The test reached 120 dollars of a 450 dollar target",
     routines: "New evidence becomes a draft at the morning review",
@@ -55,6 +64,24 @@ function ExampleDrawing({ example }: { example: typeof SITUATIONS[number]["id"] 
       <path d="M111 51q13-10 27 0m-5-9 6 9-10 2"/>
       <rect x="155" y="22" width="98" height="61" rx="8" fill="#fffdf8"/>
       <path d="M168 37h53m-53 9h34"/>{[0,1,2,3,4].map(i => <circle key={i} cx={170+i*17} cy="64" r="6" fill="#f6c679"/>)}
+    </>}
+    {example === "model-build" && <>
+      <rect x="26" y="6" width="228" height="90" rx="10" fill="#fffdf8"/>
+      <path d="M26 25h228M182 37v46"/>
+      {[39,48,57].map(x => <circle key={x} cx={x} cy="16" r="2" fill="#263c38"/>)}
+      <rect x="192" y="40" width="51" height="40" rx="6" fill="#cee9da" stroke="none"/>
+      <g fill="#263c38" stroke="none" fontSize="13">
+        <text x="40" y="48">Seats</text><text x="40" y="74">Per seat</text>
+        <text x="164" y="48" textAnchor="end">4</text><text x="164" y="74" textAnchor="end">$25</text>
+        <text x="217" y="65" textAnchor="middle" fontWeight="700">$100</text>
+      </g>
+    </>}
+    {example === "watch-pilot" && <>
+      <text x="17" y="21" stroke="none" fill="#263c38" fontSize="13">Finished unaided</text>
+      {[0,1,2,3,4].map(i => <rect key={i} x={18+i*35} y="31" width="28" height="28" rx="6" fill={i===4?"#fffdf8":"#57b88c"}/>)}
+      <g fill="#263c38" stroke="none" fontSize="15" fontWeight="600"><text x="206" y="50">4 / 5</text></g>
+      <circle cx="28" cy="82" r="10" fill="#f6c679"/><path d="M28 77v5m0 3v1" strokeWidth="3"/>
+      <text x="49" y="87" fill="#263c38" stroke="none" fontSize="13">1 error · limit 0</text>
     </>}
     {example === "customers" && <>
       {[33,107,181].map((x,i) => <g key={x} transform={`translate(${x} 27)`}>
@@ -98,7 +125,9 @@ function DesktopGuideStart({ ventureId, capabilities }: { ventureId?: string; ca
         <div className={styles.speaker}><img src="/charlie/charlie-mark.png" alt="" width="42" height="42" onError={event => { event.currentTarget.style.display = "none"; }}/>Charlie</div>
         <div aria-live="polite"><h2>{example.title}</h2><p>{example.answer}</p></div>
         <div className={styles.tryIt}>
-          {!ventureId ? <Link href="/new" className={styles.primary}>Start with an idea</Link>
+          {!ventureId ? <Link href={example.id === "model-build" ? MODEL_START : "/new"} className={styles.primary}>
+            {example.id === "model-build" ? "Start with this example" : "Start with an idea"}
+          </Link>
             : pending ? <span role="status">Checking your setup…</span>
             : blocked ? <Link href="/settings/local/capabilities" className={styles.primary}>Check feature setup</Link>
             : card?.prompt && <button className={styles.primary} type="button" data-usage-control="guide_example"
@@ -107,7 +136,7 @@ function DesktopGuideStart({ ventureId, capabilities }: { ventureId?: string; ca
         </div>
       </div>
       <figure className={styles.exampleArt}>
-        <figcaption>Example · {example.id === "pilot" ? "Simulated result" : "Private preview"}</figcaption>
+        <figcaption>Example · {["pilot","watch-pilot"].includes(example.id) ? "Simulated result" : "Private preview"}</figcaption>
         <ExampleDrawing example={example.id}/>
         <strong>{example.example}</strong><p>{example.result}</p>
       </figure>
@@ -208,7 +237,7 @@ export function CapabilityGuide({ ventureId }: { ventureId?: string }) {
       {matches.length > 0 && <div className={styles.cards}>{matches.map((card, index) => {
         const blocked = capabilities.state === "ready" ? guideBlockedMessage(card, capabilities.items) : undefined;
         const needsSetup = blocked || (capabilities.state !== "ready" && card.requires?.length);
-        const destination = guideDestinationHref(card.destination, ventureId);
+        const destination = !ventureId && card.id === "model-build" ? MODEL_START : guideDestinationHref(card.destination, ventureId);
         const prompt = card.prompt;
         const privateChat = card.privateChat;
         const promptLabel = privateChat ? "Try in private chat" : "Try this in chat";
@@ -222,7 +251,7 @@ export function CapabilityGuide({ ventureId }: { ventureId?: string }) {
         {card.settingsLink && <p><Link href={card.settingsLink.href}>{card.settingsLink.title}</Link></p>}
         {needsSetup ? <>{blocked && <p role="status">{blocked}</p>}<Link className={styles.cardLink} href="/settings/local/capabilities" data-usage-control="guide_open">Open your feature setup<span aria-hidden="true">↗</span></Link></>
           : <>{prompt && ventureId && <button type="button" className={styles.promptAction} aria-label={`${promptLabel}: ${card.title}`} onClick={() => prefillChat(prompt, privateChat)} data-usage-control="guide_start" data-guide-prompt={card.id}>{promptLabel}</button>}
-            <Link className={styles.cardLink} href={destination} data-usage-control="guide_open">{!ventureId && destination === "/" ? "Choose a venture to explore" : card.action}<span aria-hidden="true">↗</span></Link></>}
+            <Link className={styles.cardLink} href={destination} data-usage-control="guide_open">{destination === MODEL_START ? "Start with this example" : !ventureId && destination === "/" ? "Choose a venture to explore" : card.action}<span aria-hidden="true">↗</span></Link></>}
         </div>
       </article>;
       })}</div>}

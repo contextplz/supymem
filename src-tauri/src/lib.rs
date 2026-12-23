@@ -1291,7 +1291,15 @@ fn list_local_clis(state: State<AppState>) -> Vec<stdio::LocalCli> {
 }
 
 #[tauri::command]
-async fn list_local_tools(state: State<'_, AppState>) -> Result<Vec<tools::LocalTool>, String> {
+async fn list_local_tools(state: State<'_, AppState>, editors_only: Option<bool>) -> Result<Vec<tools::LocalTool>, String> {
+    if editors_only == Some(true) {
+        // Project actions only need the installed apps, never a CLI sign-in check.
+        return Ok(ide::PROJECT_EDITORS.into_iter().filter(|name| ide::editor_path(name).is_some())
+            .map(|name| tools::LocalTool {
+                name: name.into(), label: name.into(), kind: "editor".into(), installed: true,
+                connected: false, signed_in: None, coding_available: false, app_path: None, cli_path: None,
+            }).collect());
+    }
     let sup = state.supervisor.clone();
     tauri::async_runtime::spawn_blocking(move || {
         use std::io::Read;
@@ -1580,22 +1588,24 @@ fn read_venture_landing(window: tauri::WebviewWindow,
 }
 
 #[tauri::command]
-fn open_coding_ide(window: tauri::WebviewWindow,
-    state: State<AppState>,
-    provider: String,
-    venture_id: Option<String>,
-    folder_name: Option<String>,
-) -> Result<String, String> {
-    require_native_command_window(&window, &state)?;
-    let vid = venture_id
-        .or_else(|| state.active_venture.lock().ok().and_then(|g| g.clone()))
-        .ok_or_else(|| "no venture to open".to_string())?;
-    let dir = ide::ensure_venture_workspace(
-        &state.supervisor.data_dir(),
-        &vid,
-        folder_name.as_deref(),
-    )?;
-    stdio::open_coding_ide(&provider, &dir)
+async fn open_coding_ide(window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    target: String,
+    venture_id: String,
+    folder_name: String,
+) -> Result<(), String> {
+    require_native_local_window(&window, &state)?;
+    if !local_stack::is_local() {
+        return Err("Open Builds in the local app to open your project in an editor.".into());
+    }
+    let data = state.supervisor.data_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = ide::ensure_venture_workspace(&data, &venture_id, Some(&folder_name))?;
+        if target == "folder" {
+            return open::that(dir).map_err(|_| "Your project folder could not be opened.".to_owned());
+        }
+        stdio::open_coding_ide(&target, &dir)
+    }).await.map_err(|_| "Your editor could not open. Select Open result folder instead.".to_string())?
 }
 
 #[tauri::command]

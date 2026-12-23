@@ -478,9 +478,15 @@ def review(session, venture):
         question = {**question, "prefill": context["editing_value"]}
     priorities = context.get("priorities", [])
     complete = not question and bool(priorities) and bool(context.get("completed_signature"))
+    priority_text = context.get("priority_text", "") or facts["priorities"]["value"] or ""
+    if not question and not priorities and not priority_text:
+        from app.ventures.current_idea import current_intake, current_revision, revision_fields
+        fields = revision_fields(current_revision(venture, session))
+        if not fields.get("_pivot") and current_intake(session, venture.id, fields).get("path") == "research":
+            priority_text = "Research my market"
     return {"choices": choices, "checklist": checklist, "signature": signature,
             "question": question, "complete": complete, "priorities": priorities,
-            "priority_text": context.get("priority_text", "") or facts["priorities"]["value"] or "", "resolutions": resolutions}
+            "priority_text": priority_text, "resolutions": resolutions}
 
 
 def _public(venture_id, data):

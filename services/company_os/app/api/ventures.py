@@ -190,9 +190,8 @@ async def create_venture(
         updated_at=now,
     )
     with factory() as session:
-        session.add(ven)
-        from app.ventures.startup_review import pin_at_creation
-        pin_at_creation(session, ven)
+        from app.entry.service import add_venture
+        add_venture(session, ven, owner_id)
         session.commit()
         session.refresh(ven)
 

@@ -155,9 +155,9 @@ def align_reply(card: dict, body: str, actions: list[dict]) -> bool:
         and (action != "whats_next" or action in offered)
         and (action != "experiment.start" or action in offered or experiments_autopilot_enabled())]
     available += [action for action in actions if action.get("action") == "chat.reply" and not _question_action(action)]
-    from app.chat.actions import disabled_reason
+    from app.chat.actions import button_disabled_reason
     available = [move for move in available if move.get("action") not in card.get("blocked_actions", ())
-                 and not disabled_reason(move.get("action")) and not move.get("disabled_reason")]
+                 and not button_disabled_reason(move)]
 
     def choice(text):
         if re.search(r"\b(?:not|never|don't|do not|won't|cannot|can't)\b", text, re.I):
@@ -493,7 +493,7 @@ def _customer_calls_offer(venture_id: str, state: dict) -> dict | None:
     from app.db.supymem_models import Experiment
     from app.db.task_models import Task
     from app.experiments import ledger
-    from app.experiments.outreach_tests import booked_reply, calendar_booked
+    from app.experiments.outreach_tests import booking_change, booking_headers
     from core.clock import utcnow
 
     label = "Book 3 customer calls this week"
@@ -512,22 +512,23 @@ def _customer_calls_offer(venture_id: str, state: dict) -> dict | None:
                 Experiment.kind == ledger.KIND, Experiment.context.contains('"booking_marks"', autoescape=True)))}
         if any(mark is True for contacts in marks.values() for mark in contacts.values()):
             return None
-        metadata = [json.loads(saved or "{}") for saved in session.scalars(select(GtmEmailEvent.metadata_json).where(
-            GtmEmailEvent.workspace_id == venture.workspace_id, GtmEmailEvent.event_type == "booking_reply_headers"))]
-        booking_headers = {item.get("reply_id"): item for item in metadata}
+        headers = booking_headers(session, venture.workspace_id)
+        booked = set()
         replies = session.scalars(select(GtmTouch).where(GtmTouch.workspace_id == venture.workspace_id,
             GtmTouch.venture_id == venture_id, GtmTouch.direction == "in", GtmTouch.simulated == 0,
-            GtmTouch.created_at <= utcnow()))
+            GtmTouch.created_at <= utcnow()).order_by(GtmTouch.created_at, GtmTouch.id))
         for reply in replies:
             facts = json.loads(reply.honesty_json or "{}")
             if marks.get(facts.get("experiment_id"), {}).get(reply.contact_id) is False:
                 continue
-            observed = booking_headers.get(reply.id, {})
-            headers = observed.get("reply_headers") or facts.get("reply_headers")
-            subject = reply.subject or observed.get("subject", "")
-            if booked_reply(reply.body_text, headers=headers, subject=subject) and (
-                    reply.classification != "automated" or calendar_booked(reply.body_text, headers, subject)):
-                return None
+            change = booking_change(reply, headers.get(reply.id))
+            key = (reply.contact_id, reply.provider_thread_id)
+            if change == "booked":
+                booked.add(key)
+            elif change:
+                booked.discard(key)
+        if booked:
+            return None
         conversation = current_conversation() or session.scalar(select(ChatConversation).where(
             ChatConversation.venture_id == venture_id, ChatConversation.visibility == "legacy_shared"))
         partition = _partition(conversation) if conversation else ChatMessage.conversation_id.is_(None)
@@ -638,7 +639,26 @@ def _compose(venture_id: str, *, requested: bool = False) -> dict:
         founder_stage = {"stage": "idea", "label": "Shaping your idea"}
     state = {**state, "founder_stage": founder_stage}
     page_ready = is_local() and not state["published"] and state["page_build"] == "ready"
-    from app.chat.build_moves import recommendation as build_recommendation
+    from app.chat import pilot_control
+    if is_local() and requested and not state["paused"] and (pilot := pilot_control.next_step(venture_id)):
+        watch, body = pilot
+        return {"kind": KIND, "stage": founder_stage["label"], "body_md": body,
+                "state_hash": hashlib.sha256((watch + body).encode()).hexdigest(),
+                "actions": [{"label": "Review pilot", "href": f"/v/{venture_id}/builds#pilot", "style": "primary"}],
+                "citations": []}
+    from app.chat.build_moves import first_example, recommendation as build_recommendation
+    if (is_local() and not state["paused"] and not state.get("product") and not state.get("experiments")
+            and (example := first_example(venture_id))):
+        revision, test = example
+        # The saved idea remains the complete build brief. Avoid quoting it back
+        # in full, especially where that buries the cost and publication limits.
+        intro = test + "\n\n" if len(test) <= 170 else ""
+        return {"kind": KIND, "stage": founder_stage["label"], "state_hash": revision,
+                "body_md": intro + "I can build a private app and check one example with sample data. "
+                           "Your model provider may charge for the build. Nothing will be published.",
+                "actions": [{"label": "Build and test with my model", "action": "build.tool.start",
+                             "style": "primary", "payload": {"first_test_revision": revision}}],
+                "citations": []}
     build_move = build_recommendation(venture_id, state) if is_local() and not state.get("page") and state.get("page_build") == "failed" else None
     priority = state.get("priority_step")
     if not build_move and not state["paused"] and not page_ready and priority and (priority.get("stage") == "Your priority"
@@ -654,6 +674,13 @@ def _compose(venture_id: str, *, requested: bool = False) -> dict:
                     body + f"\n\nChoose {priority['cta_label']} to take your next step. No new work was started.",
                 "actions": [{"label": priority["cta_label"], "href": priority["href"], "style": "primary"}], "citations": []}
     build_move = build_move or build_recommendation(venture_id, state)
+    if build_move and build_move["id"].startswith(("app:", "example:")):
+        action = ({"href": build_move["href"]} if build_move.get("href") else
+                  {"action": build_move["action"], "payload": build_move["payload"]})
+        return {"kind": KIND, "stage": founder_stage["label"], "state_hash": build_move["id"],
+                "body_md": build_move["why"],
+                "actions": [{"label": build_move["title"], **action, "style": "primary"}],
+                "citations": []}
     from app.chat import plan_chain
     plan_state = state.get("plan_state")
     if not build_move and not state["paused"] and state.get("idea_state") == "confirmed" and plan_state in {"founder_review", "approved", "executing"}:
@@ -1000,7 +1027,8 @@ def _saved_recommendation(row: ChatMessage) -> tuple[str | None, str, list] | No
 def _standalone_work(row, metadata):
     from app.org.characters import parse_speaker
 
-    if row.kind in {"reminder", "experiment_blocked", "experiment_result", "founder_review"}:
+    if row.kind in {"reminder", "experiment_blocked", "experiment_running", "experiment_result",
+                    "website_draft", "founder_review", "build_tool_started", "pilot_control", "desktop_result"}:
         return True
     if any(isinstance(item, dict) and (item.get("href") or item.get("url")) for item in metadata):
         return True

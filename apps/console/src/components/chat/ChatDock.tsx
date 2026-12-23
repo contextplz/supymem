@@ -14,6 +14,7 @@ import { readReloadScroll } from "@/components/desktop/ConsoleBuildUpdate";
 import { StartupReview } from "./StartupReview";
 import { MemoryConflict, memoryConflict } from "./MemoryConflict";
 import { MarketBeliefs } from "./MarketBeliefs";
+import { PilotPanel } from "@/components/builds/PilotPanel";
 import { ExplorationCard } from "./ExplorationCard";
 import { InboxBriefing } from "./InboxBriefing";
 import { useInboxBriefing } from "@/components/settings/useInboxBriefing";
@@ -325,6 +326,13 @@ export function ChatDock({
   const stopEpoch = useRef(0);
   const workKey = JSON.stringify([subject, ventureId, voiceConversationId || conversationId]);
   const activity = useActivityRefresh(ventureId);
+  const hiddenChat = useRef<string | null>(null);
+  useEffect(() => {
+    // Returning from a company page does not fire a window focus event.
+    const reopened = visible && hiddenChat.current === workKey;
+    hiddenChat.current = visible ? null : workKey;
+    if (local && reopened && historyReady) void onReloadHistory?.();
+  }, [local, visible, workKey, historyReady, onReloadHistory]);
   const [slowHistory, setSlowHistory] = useState(false);
   const [retryingHistory, setRetryingHistory] = useState(false);
   useEffect(() => {
@@ -388,7 +396,7 @@ export function ChatDock({
     }
   }, [draftPrefill?.id]);
   useEffect(() => {
-    if (sending) return;
+    if (sending || composer.recovering || composer.refusal) return;
     const { next, queue } = takeNext(waiting.current);
     if (next === null) return;
     waiting.current = queue;
@@ -396,7 +404,7 @@ export function ChatDock({
     const keep = typing.current.draft; // sending a queued message must not wipe what is being typed now
     void sendNow(next);
     if (keep) typing.current.setDraft(keep);
-  }, [sending, sendNow]);
+  }, [sending, sendNow, composer.recovering, composer.refusal]);
   const [macOpen, setMacOpen] = useState(false);
   const dockHeight = size?.height ?? DOCK_HEIGHT_DEFAULT;
   const [visibleCount, setVisibleCount] = useState(24);
@@ -404,6 +412,18 @@ export function ChatDock({
   const agents = useAgentJobs(ventureId || "", watchWork, onReloadHistory);
   const allMessages = collapseAgentStatuses(collapseSearchProgress(messages.filter(message => message.kind !== "entry_pending")), inboxBriefing.enabled, agents.jobs, ventureId);
   const latestPage = latestPageMessage(messages);
+  const onBuilds = local && !!ventureId && pathname?.replace(/\/$/, "") === `/v/${encodeURIComponent(ventureId)}/builds`;
+  const latestPilot = local && !onBuilds ? allMessages.findLast(message => message.kind === "pilot_control" && message.role === "assistant")?.id : undefined;
+  // Builds keeps the chat mounted. Finish work started before navigation without polling an idle workspace.
+  const buildReply = onBuilds ? messages.findLast(m => m.role === "assistant" && m.id !== streaming?.messageId && !m.id.startsWith("local-"))?.id : undefined;
+  const lastBuildReply = useRef<{scope: string; id?: string} | null>(null);
+  useEffect(() => {
+    const prior = lastBuildReply.current;
+    lastBuildReply.current = onBuilds && historyReady ? {scope: workKey, id: buildReply} : null;
+    if (historyReady && buildReply && prior?.scope === workKey && prior.id !== buildReply) {
+      window.dispatchEvent(new CustomEvent("supymem:builds-changed", {detail: {ventureId}}));
+    }
+  }, [onBuilds, historyReady, workKey, buildReply, ventureId]);
   const firstVisibleIndex = followLatest.current && !isSelecting() ? -1 : allMessages.findIndex(message => message.id === firstVisibleId.current);
   const visibleMessages = allMessages.slice(firstVisibleIndex < 0 ? -visibleCount : Math.min(firstVisibleIndex, Math.max(0, allMessages.length - visibleCount)))
     .map(message => local ? { ...message, actions: message.actions?.filter(visibleAction),
@@ -872,16 +892,17 @@ export function ChatDock({
           const portraitSeed = parsed.speaker?.id || parsed.speaker?.name || name;
           const ts = m.ts || (m as { created_at?: string }).created_at;
           const deduped = dedupeParagraphs(parsed.text);
+          const options = questionOptionsFor(m);
+          const latest = visibleIndex === visibleMessages.length - 1;
           const linkActions = [...(m.actions || []).filter((a) => !a.confirmation),
             ...(isQuestionReply(m) ? [] : m.next_moves?.actions || []),
             ...(ventureId && !isQuestionReply(m) ? chatRouteAction(m, ventureId) : [])].filter(action => action.action !== "idea.review" ||
               (action as { retry?: boolean }).retry === true || (action.payload as { retry?: boolean } | null)?.retry === true ||
-              (action.label !== "Continue clarifying" || visibleIndex === visibleMessages.length - 1) &&
-              !isQuestionReply(m)).flatMap(action =>
+              (action.label !== "Continue clarifying" || latest) && (!isQuestionReply(m) ||
+                (latest && m.kind === "idea_clarification_ready" && !options.length))).flatMap(action =>
               inChatActions([action], home, ventureId || undefined).map(converted => (action.href || isChatNavigationAction(converted))
                 && converted.action !== "gtm.status"
                 ? { ...converted, navigation: true } : converted));
-          const options = questionOptionsFor(m);
           const prefill = (options.find(action => (action.payload as { prefill?: string } | undefined)?.prefill)?.payload as { prefill?: string } | undefined)?.prefill;
           // ponytail: urgency and context prefills must match an offered answer; use question field metadata for richer matching.
           const showPrefill = !!prefill && (options.some(action => (action.text || action.label).trim().toLowerCase() === prefill.trim().toLowerCase()) ||
@@ -943,7 +964,8 @@ export function ChatDock({
                     void trackAction(actionKey(m, a), actionName || "", {...payload, reply_to_message_id: m.id}, a.disabled_reason);
                   }}
                 >
-                  {pendingActions.has(actionKey(m, a)) ? "Starting…" : a.label}
+                  {!pendingActions.has(actionKey(m, a)) ? a.label :
+                    a.payload?.first_test_revision ? "Building and testing…" : "Starting…"}
                 </button>
                 <ErrorNotice error={a.disabled_reason || actionErrors[actionKey(m, a)]} source="chat.followup_action" />
               </div>
@@ -1013,12 +1035,16 @@ export function ChatDock({
                       }}>Copy</button>
                   </div>
                 ) : (
-                  <ChatMessageText key={i} className={styles.msgText} text={seg.text} />
+                  <ChatMessageText key={i} className={styles.msgText} text={seg.text} assistant={m.role === "assistant"} />
                 ))}</InboxBriefing>}
                 {!own && (m.parts || []).filter(part => part.type === "diagram").map((part, i) => <div key={`diagram-${i}`} className={styles.diagram}>{renderDiagramPart(part, text => void submit(text))}</div>)}
-                {!own && !isQuestionReply(m) && m.next_moves?.body_md && <ChatMessageText className={styles.msgText} text={m.next_moves.body_md} />}
+                {!own && !isQuestionReply(m) && m.next_moves?.body_md && <ChatMessageText className={styles.msgText} text={m.next_moves.body_md} assistant={m.role === "assistant"} />}
                 {suggestedPick && <small className={styles.optionsHint}>Suggested option, treated as an assumption until you have evidence</small>}
                 {!own && <IdeaReferences references={m.founder_references} />}
+                {!own && latestPilot && m.id === latestPilot && ventureId && (
+                  <PilotPanel key={m.id} ventureId={ventureId} inline conversationId={conversationId}
+                    draft={m.citations?.find(source => source.pilot)?.pilot} onChange={onReloadHistory} />
+                )}
                 {!own && m.kind === "market_beliefs" && ventureId && <MarketBeliefs ventureId={ventureId} />}
                 {!own && m.kind === "startup_review" && (ventureId
                   ? <><StartupReview ventureId={ventureId} onContinue={onAction ? () => void trackAction(`${m.id}:build-next`, "whats_next", undefined) : undefined} />

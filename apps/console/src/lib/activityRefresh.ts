@@ -29,12 +29,14 @@ export function useActivityRefresh(ventureId?: string): ActivityRefresh | null {
   return feed?.ventureId === ventureId ? feed ?? null : null;
 }
 
-export function watchActivity(feed: ActivityRefresh | null, read: () => Promise<unknown>, initial = true, { reconcile = false } = {}) {
+export function watchActivity(feed: ActivityRefresh | null, read: () => Promise<unknown>, initial = true, { reconcile = false, fastUntil = 0 } = {}) {
   let disposed = false, inFlight = false, queued = false, pending = false, missed = false;
   let timer: number | undefined;
+  // A covered desktop window can still be waiting for a short, active check.
+  const paused = () => document.hidden && Date.now() >= fastUntil;
   const refresh = async () => {
     if (disposed) return;
-    if (document.hidden) { missed = true; return; }
+    if (paused()) { missed = true; return; }
     if (inFlight) { pending = true; return; }
     missed = false;
     inFlight = true;
@@ -51,8 +53,14 @@ export function watchActivity(feed: ActivityRefresh | null, read: () => Promise<
   };
   const stopTimer = () => { if (timer !== undefined) window.clearInterval(timer); timer = undefined; };
   const syncTimer = () => {
-    if (document.hidden || (!reconcile && feed?.connected())) stopTimer();
-    else timer ??= window.setInterval(() => { if (!inFlight) enqueue(); }, ACTIVITY_SAFETY_MS);
+    if (paused() || (!reconcile && feed?.connected())) stopTimer();
+    else if (timer === undefined) {
+      const fast = Date.now() < fastUntil;
+      timer = window.setInterval(() => {
+        if (!inFlight) enqueue();
+        if (fast && Date.now() >= fastUntil) { stopTimer(); syncTimer(); }
+      }, fast ? 4000 : ACTIVITY_SAFETY_MS);
+    }
   };
   let disconnected = false;
   const unsubscribe = feed?.subscribe(event => {

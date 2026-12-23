@@ -148,6 +148,12 @@ def _signals(session, venture):
             signals["entry_goal"] = "gtm"
         evidence.append({"source": "founder_assets", "timestamp": assets.updated_at.isoformat(),
                          "link": None, "detail": "Your supplied asset answers"})
+    from app.ventures.desktop import current_app
+
+    if app := current_app(session, venture):
+        signals["prototype"] = True
+        evidence.append({"source": "browser_app", "timestamp": app.created_at.isoformat(),
+                         "link": f"/v/{vid}/builds", "detail": "Private app saved on this computer"})
     site = session.get(VentureDocument, f"external_site:{vid}")
     if site and site.venture_id == vid and site.kind == "external_site" and site.path:
         checked = _json(site.body_md)

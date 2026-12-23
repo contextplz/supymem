@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ from app.build import device_orders
 from app.builder.access import authorize
 from app.builder.artifact_store import S3ArtifactStore
 from app.builder.model_proxy import BuildModelError
+from app.core.local_mode import is_local
 from app.db.models import VentureDocument
 from app.db.session import serialize_writes
 from app.db.supymem_models import BuildRun, CodingSourceReceipt, FounderApp
@@ -194,7 +196,46 @@ def upload(venture_id: str, order_id: str, caller, blob: bytes) -> dict:
         return _view(row)
 
 
+def _local_snapshot(venture_id: str, order_id: str, caller) -> tuple[dict, bytes]:
+    """Read the stopped worker's exact local archive, never its mutable project folder."""
+    from desktop_runtime import device_journal, source_receipt
+
+    order = device_orders.retrieve(venture_id, caller, order_id)
+    loop = order["manifest"].get("coding_loop_verification") or {}
+    profile = loop.get("profile")
+    stop = order.get("native_stop") or {}
+    iteration = (order.get("iterations") or [{}])[-1]
+    if (not stop or profile not in {"workspace_utility_v1", "web_app_vercel_v1"}
+            or not device_orders._closed_product_order(order, phase="implement", profile=profile)
+            or not order.get("execution_id") or stop.get("execution_id") != order["execution_id"]
+            or iteration.get("execution_id") != order["execution_id"] or iteration.get("outcome") != "pass"):
+        raise SourceIntakeError("coding_source_order_not_settled")
+    scope = (device_journal.LOCAL_BUILD_GATEWAY, order["actor_id"], order["device_id"])
+    expected = {"venture_id": venture_id, "order_id": order_id, "workspace_id": order["workspace_id"],
+                "actor_sha256": hashlib.sha256(order["actor_id"].encode()).hexdigest(),
+                "device_id": order["device_id"], "execution_id": order["execution_id"],
+                "plan_task_id": order["task_snapshot"]["task_id"], "provider": loop["provider"],
+                "workspace_slug": loop["workspace_slug"]}
+    try:
+        local = device_journal.read(scope, venture_id, order_id)
+        if not device_journal.completed_build_receipt(local, order_id):
+            raise ValueError("local_source_unavailable")
+        saved = local.get("source_receipt")
+        if (local.get("credits_reconciled") is not True
+                or not local.get("evidence_digest") or local["evidence_digest"] != stop.get("evidence_digest")
+                or not isinstance(saved, dict) or any(saved.get(key) != value for key, value in expected.items())):
+            raise ValueError("local_source_unavailable")
+        blob = source_receipt.load_archive(saved)
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+        raise SourceIntakeError("coding_source_not_found", 404) from exc
+    return {"state": "stored", "storage": "local", "venture_id": venture_id, "order_id": order_id,
+            "provider": loop["provider"], "sha256": saved["sha256"], "size_bytes": len(blob),
+            "qa_verified": False, "hosting_authorized": False}, blob
+
+
 def download(venture_id: str, order_id: str, caller) -> bytes:
+    if is_local():
+        return _local_snapshot(venture_id, order_id, caller)[1]
     saved = read(venture_id, order_id, caller)
     if saved["state"] != "stored" or not saved["storage_receipt"]:
         raise SourceIntakeError("coding_source_not_found", 404)
@@ -208,6 +249,8 @@ def download(venture_id: str, order_id: str, caller) -> bytes:
 
 
 def read(venture_id: str, order_id: str, caller) -> dict:
+    if is_local():
+        return _local_snapshot(venture_id, order_id, caller)[0]
     with db()() as session:
         order, app_id = _scope(session, venture_id, order_id, caller)
         row = session.get(CodingSourceReceipt, order_id)

@@ -94,7 +94,7 @@ export function VentureChatLauncher({ ventureId, subject, size, onSizeChange, on
           <ChatDock
             key={chat.conversationKey}
             ventureId={ventureId}
-            subject={subject}
+            subject={chat.draftSubject ?? subject}
             conversationId={chat.conversationDraftId}
             initialSuggestion={chat.initialSuggestion}
             takePrivatePrompt={typeof privatePrompt === "string" && privatePrompt && !chat.conversationBusy ? needsNewChat => {
@@ -113,7 +113,7 @@ export function VentureChatLauncher({ ventureId, subject, size, onSizeChange, on
             historyError={chat.historyError}
             onReloadHistory={chat.reloadHistory}
             streaming={chat.streaming}
-            onSend={(body) => chat.sendChat(body)}
+            onSend={chat.sendChat}
             onVoiceSend={(text, options) => new Promise((resolve) => {
               let reply: ChatMessage | null = null;
               void chat.sendChat(text, { source: "voice", idempotencyKey: options?.idempotencyKey, onReply: (m) => { reply = m; } }).then(() => resolve(reply));

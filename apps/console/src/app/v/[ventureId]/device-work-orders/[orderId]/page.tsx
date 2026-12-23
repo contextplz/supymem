@@ -24,17 +24,17 @@ import { BrowserExecutionProfileReview } from "@/components/desktop/BrowserExecu
 import { BrowserReadUrlsReview } from "@/components/desktop/BrowserReadUrlsReview";
 import { browserProfileWireAvailable, BROWSER_PROFILE_WIRE_MESSAGE } from "@/lib/browserProfileWireAvailability";
 import { LoopProgress } from "@/components/desktop/LoopProgress";
-import { productBuildStatus, safeLoopText, type ChangedFile, type LoopEvent, type LoopIteration } from "@/lib/loopProgress";
+import { buildActivity, productBuildStatus, safeLoopText, type ChangedFile, type LoopEvent, type LoopIteration } from "@/lib/loopProgress";
 import { isLocalConsole } from "@/lib/localMode";
 import { useFeatureVisibility } from "@/components/layout/LocalModeBoundary";
-import { ProductBuildReview, productPreviewUrl, type ProductLoopReview, type ProductDeployReview, type ProductPlan,
+import { ProductBuildReview, productPreviewUrl, type ProjectEditor, type ProductLoopReview, type ProductDeployReview, type ProductPlan,
   type ProductScope, type ProductDeployReceipt, type ProductPreviewReceipt } from "@/components/desktop/ProductBuildReview";
 import { ProductBuildCapsEditor } from "@/components/desktop/ProductBuildCapsEditor";
 import { mergeProductOrderDetails, parseProductBuildLoop, prepareProductBuildCaps, productBuildActorMatches, type ProductBuildCaps, type ProductBuildPhase } from "@/lib/productBuildCaps";
 
 type Order = {
   id: string; venture_id: string; state: "pending" | "approved" | "claimed" | "waiting_for_device" | "cancelled" | "stopped" | "failed";
-  actor_id?: string; device_id?: string; workspace_id?: string;
+  actor_id?: string; device_id?: string; workspace_id?: string; failure_code?: string;
   events?: LoopEvent[];
   browser_qualification_grant?: unknown; browser_qualification_trial_binding?: unknown;
   review_digest: string; expires_at: string; claimed_at?: string; reviewed_at?: string;
@@ -423,7 +423,7 @@ function Review({ ventureId, orderId }: { ventureId: string; orderId: string }) 
       if (!result.ok || body?.id !== saved.id || body?.venture_id !== saved.venture_id
         || body?.review_digest !== saved.review_digest || body?.actor_id !== saved.actor_id
         || body?.device_id !== saved.device_id || body?.workspace_id !== saved.workspace_id
-        || !["pending", "approved", "claimed", "waiting_for_device", "cancelled", "stopped"].includes(body.state)) {
+        || !["pending", "approved", "claimed", "waiting_for_device", "cancelled", "stopped", "failed"].includes(body.state)) {
         if (lifecycleRefresh.current === key) lifecycleRefresh.current = previousKey;
         return;
       }
@@ -806,17 +806,17 @@ function Review({ ventureId, orderId }: { ventureId: string; orderId: string }) 
     } finally { if (alive.current && serial.current === generation) { inFlight.current = false; setBusy(false); } }
   }
 
-  async function revealBuildFolder() {
-    const workspace = order?.manifest.coding_loop_verification?.workspace_slug || order?.manifest.coding_verification?.workspace_slug;
-    if (!workspace || inFlight.current || !isDesktopShell()) return;
+  async function openBuildFolder(target: "folder" | ProjectEditor) {
+    const build = order?.manifest.coding_loop_verification || order?.manifest.coding_verification;
+    if (!build?.workspace_slug || !alive.current || !executionExists || inFlight.current || !isDesktopShell()) return;
     inFlight.current = true; setBusy(true); setError("");
     const generation = serial.current;
     try {
-      const folder = await desktopInvokeOrThrow<string>("venture_workspace_path", {ventureId, folderName: workspace});
-      if (!alive.current || generation !== serial.current) return;
-      await desktopInvokeOrThrow("reveal_in_file_manager", {path: folder});
+      await desktopInvokeOrThrow("open_coding_ide", {ventureId, folderName: build.workspace_slug, target});
     } catch {
-      if (alive.current && generation === serial.current) setError("Your result folder could not be opened. Choose Refresh build on this screen, then Open result folder again.");
+      if (alive.current && generation === serial.current) setError(target !== "folder"
+        ? "Couldn’t open your editor. Choose Open result folder and open that folder in your preferred editor."
+        : "Your result folder could not be opened. Choose Refresh build on this screen, then Open result folder again.");
     } finally {
       if (alive.current && generation === serial.current) { inFlight.current = false; setBusy(false); }
     }
@@ -941,8 +941,8 @@ function Review({ ventureId, orderId }: { ventureId: string; orderId: string }) 
     const browserFinished = browserBuild && order.state === "stopped" && !order.stop_reconciliation_required
       && order.native_stop?.processes_stopped === true && order.native_stop.task_verified === true;
     const watch = stoppingBuild ? {...nativeProduct, state: "stopping"}
-      : browserBuild && order.state === "failed" && (!nativeProduct || nativeProduct.state === "not_started")
-      ? {state: "failed", failure_code: "build_failed"} : nativeProduct
+      : order.state === "failed" && (!nativeProduct || nativeProduct.state === "not_started")
+      ? {state: "failed", failure_code: order.failure_code || nativeProduct?.failure_code || "build_failed"} : nativeProduct
       || {state: order.stop_reconciliation_required ? "reconciliation_required" : order.state,
         task_verified: order.native_stop?.task_verified, evidence: {processes_stopped: order.native_stop?.processes_stopped,
           outcome: browserFinished ? loop.phase === "plan" ? "plan_ready" : "pass" : lastTry?.outcome} };
@@ -957,7 +957,8 @@ function Review({ ventureId, orderId }: { ventureId: string; orderId: string }) 
           ? () => void nativeAction(status === "stop_unconfirmed" ? "reconcile" : "cancel") : undefined}
         onRetryBuild={(desktop || browserBuild) && ["stopped", "cancelled", "failed", "missing", "signed_out", "disconnected"].includes(status)
           ? () => void (order.state === "approved" && !order.claimed_at ? nativeAction("start") : renew()) : undefined}
-        onRevealFolder={desktop && executionExists ? () => void revealBuildFolder() : undefined}
+        onRevealFolder={desktop && executionExists && loop.workspace_slug ? () => void openBuildFolder("folder") : undefined}
+        onOpenEditor={desktop && executionExists && loop.workspace_slug ? editor => void openBuildFolder(editor) : undefined}
         onRetryPreview={previewSupported && cleanBuild ? () => void previewAction("start") : undefined}
         onStopPreview={previewSupported && localPreview?.stop_available ? () => void previewAction("cancel") : undefined} />
       {resultFolder && <p>Your result folder: <code>{resultFolder}</code>{" "}
@@ -968,9 +969,8 @@ function Review({ ventureId, orderId }: { ventureId: string; orderId: string }) 
       {error && <ErrorNotice error={safeLoopText(error, 500)} source="builds.local_activity" />}
       {nativeProduct?.failure_code && nativeProduct.message && <ErrorNotice error={safeLoopText(nativeProduct.message, 500)} source="builds.local_failure" />}
       {nativeProduct?.continuation_message && <ErrorNotice error={safeLoopText(nativeProduct.continuation_message, 500)} source="builds.local_continuation" />}
-      <LoopProgress collapsed maximum={loop.max_iterations}
-        events={fullActivity?.length && fullActivity.length >= (order.events?.length || 0) ? fullActivity
-          : order.events?.length ? order.events : nativeProduct?.events}
+      <LoopProgress collapsed live={status === "running"} now={now} maximum={loop.max_iterations}
+        events={buildActivity(fullActivity, order.events, nativeProduct?.events)}
         onOpenActivity={order.manifest.coding_loop_verification ? () => void openActivity() : undefined} iterations={loopIterations}
         files={nativeProduct?.changed_files || nativeProduct?.evidence?.product_build?.changed_files} />
       <button type="button" disabled={busy} onClick={() => void load()}>Refresh build</button>{" "}

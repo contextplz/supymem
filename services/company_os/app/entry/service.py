@@ -58,6 +58,15 @@ def venture_scope(venture_id: str, *, actor_id: str, workspace_id: str):
         yield scope
 
 
+def add_venture(session, venture: Venture, owner_id: str) -> None:
+    from app.chat.conversations import add_local_default
+    from app.ventures.startup_review import pin_at_creation
+
+    session.add(venture)
+    pin_at_creation(session, venture)
+    add_local_default(session, venture, owner_id)
+
+
 def _link_chat_proposal(session, options: dict[str, Any], venture_id: str, actor_id: str) -> None:
     """Save the venture link in the same transaction as the venture itself."""
     proposal_id = options.get("entry_chat_proposal_id")
@@ -94,9 +103,10 @@ def _welcome(venture_id: str, workspace_id: str, *, personal: bool = False) -> N
             Venture.workspace_id == workspace_id, ChatMessage.kind == "workspace_welcome")):
             return
     reply = first_run_reply(venture_id, personal=personal)
+    chats = list_conversations(venture_id)
     append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"],
                    actions=reply["actions"], idempotency_key=f"welcome:{workspace_id}",
-                   conversation_id=list_conversations(venture_id)["legacy_conversation_id"])
+                   conversation_id=chats.get("default_conversation_id") or chats["legacy_conversation_id"])
 
 
 def _stage_from_options(options: dict[str, Any], mode: str) -> str:
@@ -194,9 +204,7 @@ async def _commit_idea(
     )
     factory = db()
     with factory() as session:
-        session.add(ven)
-        from app.ventures.startup_review import pin_at_creation
-        pin_at_creation(session, ven)
+        add_venture(session, ven, actor_id)
         _link_chat_proposal(session, options, ven.id, actor_id)
         session.commit()
         session.refresh(ven)
@@ -425,9 +433,7 @@ async def _commit_company(
     )
     factory = db()
     with factory() as session:
-        session.add(ven)
-        from app.ventures.startup_review import pin_at_creation
-        pin_at_creation(session, ven)
+        add_venture(session, ven, actor_id)
         _link_chat_proposal(session, options, ven.id, actor_id)
         session.commit()
         session.refresh(ven)
@@ -516,9 +522,7 @@ async def _commit_product(
     )
     factory = db()
     with factory() as session:
-        session.add(ven)
-        from app.ventures.startup_review import pin_at_creation
-        pin_at_creation(session, ven)
+        add_venture(session, ven, actor_id)
         _link_chat_proposal(session, options, ven.id, actor_id)
         session.commit()
         session.refresh(ven)

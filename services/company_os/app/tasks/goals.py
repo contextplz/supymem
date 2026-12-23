@@ -338,8 +338,7 @@ def verify_sync(session, task, step, saved):
 
 def customer_calls_receipt(session, task, step):
     from app.db.models import GtmContact, GtmTouch
-    from app.experiments.autonomous import _uncertain_claim
-    from app.experiments.outreach_tests import booked_reply
+    from app.experiments.outreach_tests import booking_change
     from app.tasks import service
     from app.tenancy import bind
     if enabled() and step.state == "completed":
@@ -378,11 +377,11 @@ def customer_calls_receipt(session, task, step):
     for touch in touches:
         if not any(item.contact_id == touch.contact_id and service.naive_utc(item.sent_at) <= service.naive_utc(touch.created_at) for item in sent):
             continue
-        body = re.split(r"(?im)^\s*(?:>|On .+wrote:|From:|-----Original Message-----)", touch.body_text or "", maxsplit=1)[0]
-        if re.search(r"\b(?:cancel\w*|declin\w*|not booked|never booked)\b", body, re.I):
-            contacts.discard(touch.contact_id)
-        elif not _uncertain_claim(body) and booked_reply(body, subject=touch.subject or ""):
+        change = booking_change(touch)
+        if change == "booked":
             contacts.add(touch.contact_id)
+        elif change:
+            contacts.discard(touch.contact_id)
     count = len(contacts)
     target = json.loads(step.inputs_json)["target_count"]
     receipt = result(count >= target, [{"ref": "venture:" + task.venture_id, "booking_count": count}],

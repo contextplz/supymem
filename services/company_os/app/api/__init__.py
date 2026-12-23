@@ -121,7 +121,8 @@ def mount_routers(app: FastAPI) -> None:
     from app.core.local_mode import is_local
 
     local = is_local()
-    modules = ROUTER_MODULES + (("local_settings", "local_capabilities_api", "browser_draft", "model_apps", "desktop_documents") if local else ())
+    modules = ROUTER_MODULES + (("local_settings", "local_capabilities_api", "browser_draft", "model_apps",
+                                 "desktop_documents", "pilot_api") if local else ())
     for name in modules:
         if local and name in HOSTED_ONLY_MODULES:
             continue

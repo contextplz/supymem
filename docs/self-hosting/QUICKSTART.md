@@ -22,10 +22,17 @@ Your request authorizes that work; saving a connection or enabling a switch does
 
 Open **Builds** and describe one task.
 
-- **Build with my model** creates a browser prototype using your saved idea and request. Choose **Download app and source**, extract the ZIP and review **index.html** before opening it. Reloading clears the prototype’s data. **README.txt** explains how to publish using your own account.
-- **Build with your coding tool** uses a [connected tool](../../README.md#build-with-your-own-coding-tool) for larger projects and landing pages. Keep Supymem open. Watch or stop the run in **Build activity**, then choose **Open result folder**.
+- **Build with my model** creates a browser prototype using your saved idea and request. Choose **Download app and source**, extract the ZIP and review **index.html** before opening it. Exports start with no records. Use **Back up data** and **Import data** to move them. **README.txt** explains the local storage and deployment options.
+- For larger projects, [connect a coding tool](keys.md#coding-tools) and choose its named button, such as **Build with Codex**. Ask Charlie in chat for a landing page. Watch or stop the run in **Build activity**. The desktop app can open the result folder, Cursor or VS Code. On Windows, connected tools can build static pages, but runnable web-app checks are unavailable.
 
 Neither option deploys automatically. In chat, a general app request can use your model when no tool is connected. If you name a tool, Charlie needs that tool.
+
+### Change existing code
+
+1. Ask **Open my project folder** in private chat. Supymem opens a separate folder for this venture, even before your first build.
+2. Copy in just the source files your connected tool needs. Preserve their relative paths. Leave out credentials, `.env` files and production data.
+3. Try “Use Codex to fix reports/revenue.sql so refunds reduce monthly revenue. Keep teams separate.” Use the name of your connected tool and your own file path.
+4. Check the changed files in **Build activity**. Choose **Export** when the source archive is ready. Test the change on sample data before you move it into your project. A saved edit alone cannot prove the result is correct.
 
 ## Known issues
 

@@ -58,22 +58,24 @@ def _item(item_id, label, href):
 
 def _sections(workspace_id, venture_id, since, until):
     from app.experiments import ledger
-    from app.experiments.outreach_tests import booked_reply, calendar_booked
+    from app.experiments.outreach_tests import booking_change, booking_headers
 
     leads = f"/v/{venture_id}/leads"
-    replies, calls, bounces, opt_outs = [], [], [], []
+    call_labels = {"booked": "Call booked with ", "cancelled": "Call cancelled with ",
+        "missed call": "Missed call with ", "not booked": "No booking with "}
+    replies, calls, bounces, opt_outs = [], {}, [], []
     with db()() as session:
+        headers = booking_headers(session, workspace_id)
         for touch, name in session.execute(select(GtmTouch, GtmContact.first_name).join(
                 GtmContact, GtmTouch.contact_id == GtmContact.id).where(
                 GtmTouch.workspace_id == workspace_id, GtmTouch.venture_id == venture_id,
                 GtmTouch.direction == "in", GtmTouch.simulated == 0,
                 GtmTouch.created_at >= since, GtmTouch.created_at < until).order_by(GtmTouch.created_at, GtmTouch.id)):
             who = _text(name or "") or "a contact"
-            headers = json.loads(touch.honesty_json or "{}").get("reply_headers")
             # Mail text is only matched here; it never enters the message or model context.
-            if booked_reply(touch.body_text, headers=headers, subject=touch.subject or "") and (
-                    touch.classification != "automated" or calendar_booked(touch.body_text, headers, touch.subject or "")):
-                calls.append(_item(touch.id, "Call booked with " + who, leads))
+            change = booking_change(touch, headers.get(touch.id))
+            if change:
+                calls[(touch.contact_id, touch.provider_thread_id)] = _item(touch.id, call_labels[change] + who, leads)
             elif touch.classification != "automated":
                 replies.append(_item(touch.id, "Reply from " + who, leads))
         # shortcut: bounces and opt-outs are workspace-wide (contacts have no venture), split per venture when founders ask.
@@ -93,7 +95,7 @@ def _sections(workspace_id, venture_id, since, until):
             concluded.append(_item(row["id"], f"{label}: {row.get('outcome') or 'concluded'}", experiments))
         elif row["state"] == "running":
             running.append(_item(row["id"], label, experiments))
-    return [{"key": "replies", "title": "Replies and calls booked", "items": calls + replies},
+    return [{"key": "replies", "title": "Replies and calls booked", "items": [*calls.values(), *replies]},
         {"key": "bounces", "title": "Bounces and opt-outs", "items": bounces + opt_outs},
         {"key": "experiments", "title": "Experiments", "items": concluded + [
             {**item, "label": "Still running: " + item["label"]} for item in running]}]

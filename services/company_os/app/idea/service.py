@@ -331,6 +331,7 @@ def open_session(
     onboarding: dict | None = None,
 ) -> dict[str, Any]:
     from app.intake.smart import condense_input
+    submitted = condense_input((intake_text if intake_text is not None else venture.raw_idea or "").strip())
     factory = db()
     now = utcnow()
     with factory() as session:
@@ -345,7 +346,6 @@ def open_session(
             # empty opening session. Backfill the durable raw idea exactly once
             # so they receive the same first clarification question as new
             # founders rather than being sent back to the generic greeting.
-            submitted = condense_input((intake_text if intake_text is not None else venture.raw_idea or "").strip())
             has_submitted_idea = session.scalar(
                 select(ClarifierTurn.id)
                 .where(
@@ -416,8 +416,9 @@ def open_session(
                     ))
                     should_submit = True
         else:
-            classification = classify_deterministic(current_idea(venture, session=session) or "")
-            complexity = score_complexity(current_idea(venture, session=session) or "", classification)
+            brief = submitted if intake_text is not None else current_idea(venture, session=session)
+            classification = classify_deterministic(brief)
+            complexity = score_complexity(brief, classification)
             budget, _reason = question_budget(
                 complexity.score, complexity.uncertainty, str(classification.get("regulatory_surface") or "none")
             )
@@ -435,7 +436,7 @@ def open_session(
             )
             session.add(row)
             session.flush()
-            should_submit = bool((current_idea(venture, session=session) or "").strip())
+            should_submit = bool(submitted)
             session.add(
                 ClarifierTurn(
                     id=new_id("ict"),
@@ -456,7 +457,6 @@ def open_session(
     # the generic greeting. Store that exact text as the first answer and queue
     # the ordinary clarification workflow, preserving the same audit trail as
     # an answer typed in the canvas.
-    submitted = condense_input((intake_text if intake_text is not None else venture.raw_idea or "").strip())
     intake_answers = {}
     if intake_text is not None:
         import re
@@ -822,10 +822,17 @@ def _append_revision(
         elif field in {"requirements", "constraints"} and isinstance(answer, list) and answer:
             structured[field] = answer
     structured, summary = _founder_fields(structured), founder_description(summary)
-    # An experiment belongs to its chosen offer, never a later correction.
-    if structured.get("_selected_test") and (structured.get("_corrects_revision_id") or
-            prev and any(old.get(k) != structured.get(k) for k in ("offer", "customer", "problem", "pricing_hypothesis"))):
-        structured.pop("_selected_test")
+    # Bind a test to the direction it was proposed for, after first-turn extraction.
+    scope = ("offer", "customer", "problem", "pricing_hypothesis")
+    if old.get("_first_test_method") == "private_app":
+        scope += ("workflow", "requirements", "constraints", "desired_outcome")
+    previous_test = old.get("_selected_test")
+    fresh_proposal = source == "agent" and not previous_test and not structured.get("_test_requested")
+    if (structured.get("_corrects_revision_id") or structured.get("_pivot")
+            or prev and not fresh_proposal and any(old.get(k) != structured.get(k) for k in scope)):
+        structured.pop("_selected_test", None)
+    if not structured.get("_selected_test") or previous_test and previous_test != structured["_selected_test"]:
+        structured.pop("_first_test_method", None)
         structured.pop("_test_requested", None)
     # Answer bookkeeping is internal; it never makes a no-op edit look like a change.
     diff = {k: {"from": old.get(k), "to": structured.get(k)} for k in set(old) | set(structured)
@@ -1224,6 +1231,7 @@ def _post_message(
             structured[field] = metadata["suggested_text"]
         from app.intake.website import changing_idea
         if changing_idea(body):
+            structured.pop("_selected_test", None)
             structured.pop("_answered_fields", None)
             structured.pop("_prefill_facts", None)
             for key in structured.pop("_website_answers", {}):
@@ -1244,9 +1252,13 @@ def _post_message(
         # silently invent customer, pricing, workflow or acquisition requirements.
         from app.chat.idea_proposal import EDIT_QUESTION
 
-        force = force or (
-            latest is not None and latest.role == "agent" and latest.kind == "question"
-            and latest.text == EDIT_QUESTION)
+        if latest is not None and latest.role == "agent" and latest.kind == "question" and latest.text == EDIT_QUESTION:
+            force = True
+            structured.pop("_selected_test", None)
+        if structured.get("_first_test_method") == "private_app":
+            from app.idea.agent import private_app_allowed
+            if not private_app_allowed(structured.get("_selected_test", ""), [body]):
+                structured.pop("_first_test_method")
         rev = _append_revision(session, row, structured, source="founder", summary=body[:200])
         founder_turn.revision_id = rev.id
         job_kind = "idea.clarify_turn"

@@ -182,6 +182,32 @@ function assertMessage(markup, message, where, founderRows = 0) {
   }
 }
 
+test('a completed website goal replaces the check in the current chat and on reopening', async () => {
+  const chat = setup();
+  for (const metadata of [{site_goal_id:'exp_web'}, {}]) {
+    chat.reset('ven_scan');
+    const founder = {id:'msg_founder', role:'user', body_md:'Check up to four software suppliers.'};
+    const progress = {...metadata, id:'msg_start', role:'assistant', conversation_id:conversationId, kind:'experiment_running',
+      body_md:'Checking public websites · 0 of 4', created_at:'2026-12-23T15:00:00Z'};
+    const receipt = {...progress, id:'msg_done', kind:'experiment_result', body_md:'1 matching site · 2 of 4 assessed',
+      actions:[{label:'Run private review', action:'founder.review'}], created_at:'2026-12-23T15:00:34Z'};
+    const sent = chat.hook().sendChat(founder.body_md);
+    chat.answer(progress);
+    assert.equal(await sent, true);
+    assert.match(chat.render(chat.hook().messages), /Checking public websites/);
+    const client_request_id = chat.request.idempotency_key;
+    chat.save([{...founder, client_request_id}, ...[progress, receipt].map(row => ({...row, client_request_id, reply_to_message_id:founder.id}))]);
+    await new Promise(setImmediate);
+    for (const reopened of [false, true]) {
+      if (reopened) {chat.remount(); await chat.hook().reloadHistory();}
+      const html = chat.render(chat.hook().messages);
+      assert.doesNotMatch(html, /Checking public websites|0 of 4/);
+      assert.equal(count(html, '2 of 4 assessed'), 1);
+      assertMessage(html, receipt, 'website check', 1);
+    }
+  }
+});
+
 test('server messages and actions survive saved history and the optimistic send lifecycle', async context => {
   const chat = setup();
   for (const {case: name, venture, message} of cases) await context.test(name, async () => {

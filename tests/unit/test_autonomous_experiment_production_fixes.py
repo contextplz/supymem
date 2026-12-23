@@ -4,10 +4,15 @@ import json
 import httpx
 import pytest
 from sqlalchemy import select
-from tests.company_os_harness import local_owner_clients
+from tests.company_os_harness import founder_messages, local_owner_clients as local_owner_clients
 
-from tests.unit.test_autonomous_experiments import credit_meter, market, run_jobs, venture
-from tests.unit.gtm.test_journey import journey_db
+from tests.unit.test_autonomous_experiments import (
+    credit_meter as credit_meter,
+    market as market,
+    run_jobs,
+    venture as venture,
+)
+from tests.unit.gtm.test_journey import journey_db as journey_db
 
 
 def confirm(client, venture_id, spec):
@@ -95,7 +100,6 @@ def fail():
 @pytest.mark.parametrize("fails", [False, True], ids=["result", "failure-retry"])
 def test_confirm_queues_work_and_worker_posts_one_terminal_message(market, credit_meter, monkeypatch, fails):
     from app.core.local_mode import is_local
-    from app.chat.store import list_messages
     from app.db.models import Job
     from app.experiments import autonomous
     from app.state import db
@@ -119,7 +123,7 @@ def test_confirm_queues_work_and_worker_posts_one_terminal_message(market, credi
     with db()() as session:
         assert len(list(session.scalars(select(Job).where(Job.kind == autonomous.KIND)))) == 1
     first = run_jobs()
-    terminal = [item for item in list_messages(venture_id) if item["kind"] in {"experiment_result", "experiment_blocked"}]
+    terminal = [item for item in founder_messages(client, venture_id) if item["kind"] in {"experiment_result", "experiment_blocked"}]
     assert len(terminal) == 1
     if fails:
         from app.chat.experiments import list_reply
@@ -137,7 +141,7 @@ def test_confirm_queues_work_and_worker_posts_one_terminal_message(market, credi
         second = run_jobs()
         assert first.payload["run_id"] != second.payload["run_id"]
         assert not credit_meter if is_local() else credit_meter[0].request_id != credit_meter[1].request_id
-        assert sum(item["kind"] == "experiment_result" for item in list_messages(venture_id)) == 1
+        assert sum(item["kind"] == "experiment_result" for item in founder_messages(client, venture_id)) == 1
     else:
         assert terminal[0]["citations"]
         assert not credit_meter if is_local() else credit_meter[-1].actual_micro == 9
@@ -146,7 +150,6 @@ def test_confirm_queues_work_and_worker_posts_one_terminal_message(market, credi
 @pytest.mark.parametrize("failure", ["scrape", "search", "all"], ids=["partial-page", "partial-search", "nothing-succeeded"])
 def test_source_failures_continue_and_charge_only_confirmed_usage(market, credit_meter, monkeypatch, failure):
     from app.core.local_mode import is_local
-    from app.chat.store import list_messages
     from app.db.supymem_models import Experiment
     from app.experiments import autonomous
     from app.state import db
@@ -176,7 +179,7 @@ def test_source_failures_continue_and_charge_only_confirmed_usage(market, credit
         assert attempts == 3
         assert not credit_meter if is_local() else credit_meter[-1].actual_micro == 0
         assert context["retryable"] and context["error"] and not context.get("result")
-        assert sum(item["kind"] == "experiment_blocked" for item in list_messages(venture_id)) == 1
+        assert sum(item["kind"] == "experiment_blocked" for item in founder_messages(client, venture_id)) == 1
     else:
         result = context["result"]
         assert row.state == "concluded" and result["failed_sources"] == 1
@@ -188,12 +191,11 @@ def test_source_failures_continue_and_charge_only_confirmed_usage(market, credit
         assert len(calls) == (10 if broadened else 8) and attempts == (6 if failure == "scrape" else 3)
         if broadened:
             assert all(action == "search" and params == [{"tbs": "qdr:y"}] for action, _, *params in calls[-2:])
-        assert sum(item["kind"] == "experiment_result" for item in list_messages(venture_id)) == 1
+        assert sum(item["kind"] == "experiment_result" for item in founder_messages(client, venture_id)) == 1
 
 
 @pytest.mark.parametrize("request_kind", ["find", "email", "show"])
 def test_request_shaped_problem_uses_reviewed_pain_and_distinct_gap_method(market, credit_meter, request_kind):
-    from app.chat.store import list_messages
     from app.db.supymem_models import IdeaRevision, IdeaSession
     from app.experiments import autonomous
     from app.state import db
@@ -229,7 +231,7 @@ def test_request_shaped_problem_uses_reviewed_pain_and_distinct_gap_method(marke
     assert not any(action.get("confirmation") for action in reply.json()["actions"])
     assert not calls and not credit_meter
     run_jobs()
-    result = next(item for item in list_messages(venture_id) if item["kind"] == "experiment_result")
+    result = next(item for item in founder_messages(client, venture_id) if item["kind"] == "experiment_result")
     assert problem in result["body_md"] and commands[request_kind] not in result["body_md"] and calls
     snapshot = autonomous._snapshot(venture_id)
     changed = {**snapshot, "idea_problem": commands[request_kind]}
@@ -262,7 +264,6 @@ def test_show_experiments_lists_runnable_work_in_chat_for_each_audience(market):
 @pytest.mark.parametrize("failure", ["fatal", "watchdog"])
 def test_lost_experiment_worker_blocks_once_without_replaying_effects(market, failure):
     from datetime import timedelta
-    from app.chat.store import list_messages
     from app.core.jobs import FatalError, fail_job, lease, reclaim_stale
     from app.db.models import Job
     from app.db.supymem_models import Experiment
@@ -297,7 +298,7 @@ def test_lost_experiment_worker_blocks_once_without_replaying_effects(market, fa
         assert lease(session, "replacement", kinds=[autonomous.KIND]) == []
     saved = next(item for item in autonomous.available(venture_id) if item["id"] == spec["id"])
     assert saved["state"] == "blocked" and not saved["retryable"]
-    terminal = [item for item in list_messages(venture_id) if item["kind"] == "experiment_blocked"]
+    terminal = [item for item in founder_messages(client, venture_id) if item["kind"] == "experiment_blocked"]
     assert len(terminal) == 1 and "Nothing was repeated automatically" in terminal[0]["body_md"]
     assert any(action.get("action") == "experiment.run_review" or action.get("confirmation", {}).get("action") == "experiment.run_review" for action in terminal[0]["actions"])
     assert not any(action.get("action") == "experiment.prepare" for action in terminal[0]["actions"]) and not calls
@@ -307,7 +308,6 @@ def test_uncertain_experiment_offers_credit_recovery_and_separate_manual_test(ma
     import asyncio
     from app.core.local_mode import is_local
     from app.chat.experiments import list_reply
-    from app.chat.store import list_messages
     from app.db.models import Job
     from app.db.supymem_models import Experiment
     from app.experiments import autonomous, ledger
@@ -322,7 +322,7 @@ def test_uncertain_experiment_offers_credit_recovery_and_separate_manual_test(ma
     spec = autonomous.available(venture_id)[0]
     _reply, card = confirm(client, venture_id, spec)
     run_jobs()
-    terminal = next(item for item in list_messages(venture_id) if item["kind"] == "experiment_blocked")
+    terminal = next(item for item in founder_messages(client, venture_id) if item["kind"] == "experiment_blocked")
     for reply in (terminal, autonomous.prepare(venture_id, spec["id"]), list_reply(venture_id),
                   asyncio.run(autonomous.run(venture_id, card["resulting_state"]))):
         assert ("same work is not repeated" if is_local() else "same work is not charged twice") in reply["body_md"]

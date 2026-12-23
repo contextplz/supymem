@@ -250,8 +250,11 @@ def test_golden_provider_plan_approval_repair_stop_preview_deploy_review(tmp_pat
     assert ready_again["ready"]
     worker.product_preview.stop()
     reviewed = []
-    prepare_review = lambda source: reviewed.append({"target": "preview", "source_commit": source["source_commit"],
-        "file_manifest_sha256": source["file_manifest_sha256"], "deployment_authorized": False})
+
+    def prepare_review(source):
+        reviewed.append({"target": "preview", "source_commit": source["source_commit"],
+            "file_manifest_sha256": source["file_manifest_sha256"], "deployment_authorized": False})
+
     prepare_review(result)
     assert reviewed == [{"target": "preview", "source_commit": result["source_commit"],
         "file_manifest_sha256": result["file_manifest_sha256"], "deployment_authorized": False}]
@@ -487,7 +490,8 @@ def test_deploy_never_runs_approved_side_effect_journeys_on_live_target(tmp_path
     (tmp_path / (domain["endpoint"].lstrip("/") + ".js")).write_text("export default (req,res)=>res.end('{}');")
     (tmp_path / "package.json").write_text('{"type":"module"}')
     step = {"method": method, "path": domain["endpoint"], "status": 200, "expected_json": domain["expected"]}
-    if method == "POST": step["body"] = domain["body"]
+    if method == "POST":
+        step["body"] = domain["body"]
     (tmp_path / "review/spec.md").write_text("```http-journey\n" + json.dumps([step]) + "\n```")
     _trusted_git(tmp_path, "init", "--quiet", "--initial-branch=main")
     _trusted_git(tmp_path, "add", "--all", "--force", "--", ".")
@@ -556,6 +560,7 @@ def test_preview_stop_covers_orphaned_group_and_private_temp_children(tmp_path, 
 
         def create_time(self): return float(self.pid)
         def parents(self): return [host]
+        def parent(self): return host
         def children(self, **kwargs): return []
         def is_running(self): return self.alive
         def suspend(self): pass
@@ -567,7 +572,8 @@ def test_preview_stop_covers_orphaned_group_and_private_temp_children(tmp_path, 
         def terminate(self): self.send_signal(signal.SIGTERM)
         def kill(self): self.send_signal(signal.SIGKILL)
         def cwd(self):
-            if self.pid == 103 and state["failure"] == "denied": raise psutil.AccessDenied(self.pid)
+            if self.pid == 103 and state["failure"] == "denied":
+                raise psutil.AccessDenied(self.pid)
             return str(self.directory)
 
     def tracker():
@@ -589,19 +595,23 @@ def test_preview_stop_covers_orphaned_group_and_private_temp_children(tmp_path, 
         return processes[0]
 
     def group(pid):
-        if pid == host.pid: return 1
+        if pid == host.pid:
+            return 1
         for process in processes:
-            if process.pid == pid and process.alive: return process.group
+            if process.pid == pid and process.alive:
+                return process.group
         raise ProcessLookupError()
 
     signals = []
     def killpg(group_id, sig):
         members = [process for process in processes if process.alive and process.group == group_id]
-        if not members and not (group_id == 101 and state["hidden_group"]): raise ProcessLookupError()
+        if not members and not (group_id == 101 and state["hidden_group"]):
+            raise ProcessLookupError()
         if sig:
             signals.append((group_id, sig))
             for process in members:
-                if process.pid == 103 and state["failure"] == "temp_survivor": continue
+                if process.pid == 103 and state["failure"] == "temp_survivor":
+                    continue
                 process.kill()
 
     monkeypatch.setattr(loop_checks, "_PreviewProcesses", tracker)
@@ -609,7 +619,8 @@ def test_preview_stop_covers_orphaned_group_and_private_temp_children(tmp_path, 
     monkeypatch.setattr(loop_checks.psutil, "process_iter", lambda *args: [process for process in processes if process.alive])
     def process(pid):
         for candidate in processes:
-            if candidate.pid == pid and candidate.alive: return candidate
+            if candidate.pid == pid and candidate.alive:
+                return candidate
         raise psutil.NoSuchProcess(pid)
     monkeypatch.setattr(loop_checks.psutil, "Process", process)
     monkeypatch.setattr(loop_checks.psutil, "wait_procs", lambda values, **kwargs:
@@ -647,6 +658,7 @@ def test_preview_stop_covers_orphaned_group_and_private_temp_children(tmp_path, 
             assert not private.exists()
     finally:
         state.update(failure=None, hidden_group=False)
-        if failure == "pid_reused": replacement.alive = False
+        if failure == "pid_reused":
+            replacement.alive = False
         trackers[0].complete = True
         assert worker.product_preview.stop()["processes_stopped"] is True

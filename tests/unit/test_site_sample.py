@@ -271,3 +271,29 @@ def test_eligibility_can_come_from_a_company_description_not_the_country_name(bu
     excerpt = _passages(page, "", query)
     assert location in excerpt and quote in excerpt
     assert len(excerpt) <= 1800
+
+
+@pytest.mark.parametrize("offset", [17, 107, 171, 219])
+def test_business_workflow_and_dotted_geography_survive_a_long_page(offset):
+    from app.research.site_sample import _passages
+
+    query = "public websites of UK firms for evidence that they ship temperature controlled orders to customers"
+    location = "Our two U.K. facilities serve the whole country."
+    service = "We ship temperature controlled orders every weekday."
+    page = ("Our News " * 130 + " " * offset + location + " More news" * 220 + service
+            + " Latest news" * 180 + "In a podcast they discuss customers, orders and marketing."
+            + " Other news" * 130 + "Our locations")
+    excerpt = _passages(page, "", query)
+    assert service in excerpt and location in excerpt
+    assert len(excerpt) <= 1800
+    assert all(passage in page for passage in excerpt.split(" … "))
+
+
+def test_pronoun_does_not_outrank_the_service_description():
+    from app.research.site_sample import _passages
+
+    query = "public websites of storage firms for evidence that they arrange transportation for customers"
+    service = "Our transportation solutions for customers include consolidated loads."
+    page = ("Services " * 160 + service + " See more" * 210 + "Interview where they discuss transportation."
+            + " See more" * 160 + "Our transportation partner" + " News" * 300)
+    assert service in _passages(page, "", query)

@@ -5,6 +5,7 @@ import { api, type ApiResult } from "@/lib/client";
 import { installedModelsMessage, localProviders, providerModels, settingsFailureMessage, testProvider } from "../../setup/localProviders";
 import type { LocalSection, SettingsCatalog } from "./sections";
 import styles from "./local.module.css";
+import { ModelChooser } from "../../setup/ModelChooser";
 
 type SettingsView = { values?: Record<string, unknown>; secrets_set?: Record<string, unknown>; field_states?: Record<string, string>; data_folder?: unknown; state?: string; missing?: string[]; configured?: boolean; verified?: boolean; sample_selected?: boolean; import_error?: string };
 
@@ -41,6 +42,14 @@ export function SettingsSection({ section, onSaved }: { section: LocalSection; o
     && !(section.id === "providers" && field.name === "base_url" && selected && !selected.addressRequired));
   const helpUrl = section.provider_urls?.[section.id === "smtp" ? preset : selected?.id || values.provider] || section.url;
   const missingLabels = missing.map(name => section.fields.find(field => field.name === name)?.label || name);
+  const incomingSaved = Boolean(values.user && keys.password && values.imap_host);
+
+  useEffect(() => {
+    // Direct links from chat arrive before the settings catalog and its fields.
+    if (section.id === "smtp" && state === "ready" && typeof window !== "undefined" && window.location.hash === "#smtp-title") {
+      document.getElementById("smtp-title")?.scrollIntoView({ block: "start" });
+    }
+  }, [section.id, state]);
 
   function accept(result: ApiResult, updated = false) {
     if (result.status === 404 || result.status === 405 || result.status === 501) {
@@ -197,7 +206,7 @@ export function SettingsSection({ section, onSaved }: { section: LocalSection; o
     setIncomingTest(incoming);
     setTestResult("");
     if (section.id !== "providers" && dirty) {
-      setTestResult("Save your changes below, then choose Test your connection again.");
+      setTestResult(section.id === "smtp" ? "Save your changes, then test again." : "Save your changes below, then choose Test your connection again.");
       return;
     }
     if (!providerAddressReady()) return;
@@ -252,10 +261,15 @@ export function SettingsSection({ section, onSaved }: { section: LocalSection; o
     <section className={styles.section} aria-labelledby={`${section.id}-title`}>
       <h2 id={`${section.id}-title`}>{section.title}</h2>
       <p>{section.description}</p>
-      <p role="status">{section.id === "providers" && dirty ? "Unsaved changes. Save your settings, then test your connection."
+      {section.id === "smtp" ? <>
+        {state === "ready" && <p role="status">{dirty ? "Save your changes before testing mail." :
+          (incomingSaved ? "Incoming mail settings saved. " : "Add your incoming mail details to read replies. ") +
+          (ready ? "Outgoing mail settings saved." : `To send, add ${missingLabels.join(", ") || "your outgoing mail details"} below.`)}</p>}
+        <p>Test each sign-in separately. You control <a href="/settings/local/capabilities">Read replies and Send email</a> independently.</p>
+      </> : <p role="status">{section.id === "providers" && dirty ? "Unsaved changes. Save your settings, then test your connection."
         : (section.id === "providers" ? providerVerified : ready) ? "Ready"
         : section.id === "providers" && providerSaved ? "You can use your saved provider. To check it, choose Test your connection below."
-        : `Needs setup: add ${missingLabels.length ? missingLabels.join(", ") : "your connection details"} below.`}</p>
+        : `Needs setup: add ${missingLabels.length ? missingLabels.join(", ") : "your connection details"} below.`}</p>}
       {section.unlocks?.length > 0 && <p>Unlocks: {section.unlocks.join(", ")}</p>}
       {helpUrl && <a href={helpUrl} target="_blank" rel="noopener noreferrer">How to get this</a>}
       <p>{section.data_sent}</p>
@@ -284,10 +298,15 @@ export function SettingsSection({ section, onSaved }: { section: LocalSection; o
             {fields.map(field => {
               const id = `${section.id}-${field.name}`;
               const fieldHelpUrl = section.id === "images" ? field.url : helpUrl;
+              const requirement = section.id === "smtp" && ["host", "port", "sender_name", "postal_address"].includes(field.name)
+                ? "Required to send email."
+                : section.id === "smtp" && field.name.startsWith("imap_") ? "Required to read replies."
+                : (field.providers ? !["firecrawl_key", "session_token", "catalog_model", "context_window"].includes(field.name) : field.required)
+                  ? "Required for this connection." : "Optional.";
               return (
                 <div key={field.name} className={styles.field}>
                   <label htmlFor={id}>{field.label}</label>
-                  <span id={`${id}-help`}>{field.purpose} {section.id === "smtp" && field.name === "postal_address" && "Cold email laws require your valid postal address in every email. Use your business mailing address or registered PO box. "}{(field.providers ? !["firecrawl_key", "session_token", "catalog_model", "context_window"].includes(field.name) : field.required) ? "Required for this connection." : "Optional."}</span>
+                  <span id={`${id}-help`}>{field.purpose} {section.id === "smtp" && field.name === "postal_address" && "Cold email laws require your valid postal address in every email. Use your business mailing address or registered PO box. "}{requirement}</span>
                   {section.id === "providers" && field.name === "provider" ? (
                     <select id={id} value={selected?.id || values.provider || ""} onChange={event => {
                       const provider = localProviders.find(item => item.id === event.target.value);
@@ -318,6 +337,10 @@ export function SettingsSection({ section, onSaved }: { section: LocalSection; o
                       min={field.min} max={field.max} step={field.step} required={field.name === "base_url" && selected?.addressRequired} aria-describedby={`${id}-help${field.secret ? ` ${id}-status` : ""}`} />
                   )}
                   {field.secret && <span id={`${id}-status`}>{keys[field.name] ? sources[field.name] === "from .env" ? "Set from your .env file" : "Saved in the app" : "Not set"}. Enter your replacement to change it. {field.name === "api_key" && selected?.keyHelp}</span>}
+                  {section.id === "providers" && field.name === "model" &&
+                    <ModelChooser provider={values.provider || ""} address={values.base_url || selected?.baseUrl || ""} apiKey={values.api_key}
+                      disabled={busy || testingProvider || (!!selected?.keyRequired && !keys.api_key && !values.api_key?.trim())}
+                      onChoose={model => { setValues(current => ({ ...current, model })); setDirty(true); setSaved(false); setTestResult(""); }} />}
                   {!field.secret && <span>{sources[field.name] === "from .env" ? "Set from your .env file" : sources[field.name] === "set" ? "Saved in the app" : "Not set"}</span>}
                   {field.secret && !["secret_access_key", "session_token"].includes(field.name) && fieldHelpUrl && <a href={fieldHelpUrl} target="_blank" rel="noopener noreferrer">{field.help_text || section.help_text}</a>}
                 </div>
@@ -326,7 +349,7 @@ export function SettingsSection({ section, onSaved }: { section: LocalSection; o
           </fieldset>
           <div className={styles.actions}>
             <button type="submit" aria-label={`Save your settings: ${section.title}`} disabled={busy}>{busy ? "Please wait..." : saved ? "Saved" : "Save your settings"}</button>
-            {!["spend", "data", "images"].includes(section.id) && <button type="button" disabled={busy} onClick={() => testConnection()}>Test your connection</button>}
+            {!["spend", "data", "images"].includes(section.id) && <button type="button" disabled={busy} onClick={() => testConnection()}>{section.id === "smtp" ? "Test outgoing mail" : "Test your connection"}</button>}
             {testingProvider && <button type="button" onClick={cancelProviderTest}>Cancel test</button>}
             {testResult && !incomingTest && <span role="status">{testResult}</span>}
             {section.id === "smtp" && <button type="button" disabled={busy} onClick={() => testConnection(true)}>Test incoming mail</button>}

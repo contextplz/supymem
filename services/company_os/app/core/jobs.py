@@ -48,7 +48,8 @@ JOB_CLASSES = {
     }, "interactive"),
     **dict.fromkeys({
         "inbox.briefing.tick", "inbox.cos_brief.tick", "memory.extract",
-        "research.deep", "knowledge.loot_drop_refresh", "pagebuilder.build", "pagebuilder.publish",
+        "research.deep", "research.sample", "pilot.check", "pilot.revise", "knowledge.loot_drop_refresh",
+        "pagebuilder.build", "pagebuilder.publish",
         "simulation.rehearse", "gtm.god.run", "gtm.journey.prepare", "gtm.journey.maintain", "gtm.linkedin.search",
         "gtm.gmail.read", "gtm.outreach.retry",
         "content.topics", "content.draft", "tasks.verify", "tasks.execute", "task.run", "plan.compile",
@@ -81,7 +82,9 @@ def job_wait(row: Job, *, now=None) -> dict[str, Any] | None:
     reason, label = "queued", "Your work is saved but has not started yet."
     if due and due > clock:
         if row.status == JobStatus.RETRY_WAIT.value:
-            if (row.last_error or "").split(":", 1)[0] == "rate_limited":
+            if row.last_error == "scheduled_founder_busy":
+                reason, label = "scheduled", "The previous check is still running."
+            elif (row.last_error or "").split(":", 1)[0] == "rate_limited":
                 reason, label = "usage_limit", "Your usage limit needs time to reset."
             else:
                 reason, label = "retry_backoff", "Waiting before trying again after a temporary problem."
@@ -541,6 +544,9 @@ def _watchdog_failure(session: Session, row: Job) -> None:
                        status=row.status,
                        person_id=actor_person_id(_payload(row).get("_actor_subject")))
     experiment_reply = None
+    if row.kind == "research.sample":
+        from app.research.site_goal import close_unfinished
+        close_unfinished(session, row)
     if row.kind == "experiment.run" and row.venture_id:
         from app.db.supymem_models import Experiment
         from app.experiments import autonomous, ledger
@@ -941,14 +947,14 @@ def fail_job(session: Session, job_id: str, error: BaseException, *, now=None, w
     if row is None:
         return None
     from core.local_diagnostics import write_error
-    write_error(error, code="local_job_failed")
+    from app.core.ratelimit import RateLimitedJob, ScheduledBusy
+    if not isinstance(error, ScheduledBusy):
+        write_error(error, code="local_job_failed")
     clock = now or utcnow()
     if row.kind == "research.deep" and not isinstance(error, FatalError) and _call_in_flight(session, job_id):
         error = FatalError("research_outcome_uncertain")
     if row.kind == "research.deep" and isinstance(error, FatalError):
         row.max_attempts = min(row.max_attempts, 3)
-    from app.core.ratelimit import RateLimitedJob
-
     if isinstance(error, RateLimitedJob):
         row.max_attempts += 1
     row.last_error = str(error)[:4000]
@@ -966,7 +972,7 @@ def fail_job(session: Session, job_id: str, error: BaseException, *, now=None, w
             if isinstance(payload.get("_runtime"), dict):
                 payload["_runtime"].update(state="failed", stage="failed", error=row.last_error)
                 row.payload_json = json.dumps(payload)
-        if row.kind == "experiment.run":
+        if row.kind in {"experiment.run", "research.sample"}:
             _watchdog_failure(session, row)
         from app.chat.conversations import job_receipt_conversation
         with job_receipt_conversation(_payload(row), venture_id=row.venture_id, workspace_id=row.workspace_id) as qualified:
@@ -1102,6 +1108,9 @@ def request_cancel(session: Session, job_id: str) -> bool:
     if row is None or row.status not in ACTIVE_JOB_STATUSES:
         return False
     row.cancel_requested = True
+    if row.kind == "research.sample":
+        from app.research.site_goal import close_unfinished
+        close_unfinished(session, row)
     if row.status in CLAIMABLE:
         row.status = JobStatus.CANCELLED.value
         row.finished_at = utcnow()

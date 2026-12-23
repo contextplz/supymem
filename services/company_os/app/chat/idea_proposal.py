@@ -1,6 +1,6 @@
 """In-chat initial approval ("Looks right") and Edit for a reviewable idea proposal.
 
-The clarifier only shows a proposal. GStack starts solely from an explicit
+The clarifier only shows a proposal. Personal drafts are saved directly. Startup review starts from an explicit
 Looks-right bound to the proposal's revision; a replay or double-click finds the
 same dedupe-keyed job and never queues or charges a second run. Edit asks for
 the correction in chat; the founder's reply goes through the saved clarification
@@ -208,8 +208,10 @@ def review(venture_id: str) -> dict[str, Any]:
             previous = saved["turns"][-2] if len(saved["turns"]) > 1 else None
             if previous and previous["kind"] == "proposal" and previous.get("revision_id") == revision["id"]:
                 lines.append(founder_copy(previous["text"]))
-            lines.append("Type a correction, or keep this proposal and start the review. Nothing has started yet.")
-            return _edit_reply(saved["id"], revision["id"], turn["id"], "\n\n".join(lines))
+            personal = saved["project_intent"] == "personal"
+            lines.append("Type a correction or keep the original draft." if personal else
+                         "Type a correction, or keep this proposal and start the review. Nothing has started yet.")
+            return _edit_reply(saved["id"], revision["id"], turn["id"], "\n\n".join(lines), personal=personal)
         if (turn.get("options") or {}).get("phase") == "gstack":
             from app.gstack.office_hours import question_reply
             body, actions = question_reply(turn["id"])
@@ -218,8 +220,11 @@ def review(venture_id: str) -> dict[str, Any]:
                                             facts=(revision.get("structured") or {}).get("founder_facts", {}))
         return _reply("\n\n".join([*lines, founder_copy(body)]), "idea_clarification_ready", actions)
     if turn and turn["role"] == "agent" and turn["kind"] == "proposal" and saved["state"] == "reviewing":
+        actions = proposal_actions(saved["id"], revision["id"], revision.get("structured"))
+        if saved["project_intent"] == "personal":
+            from app.idea.runner import personal_proposal
+            return _reply(personal_proposal(revision["structured"]), "confirmation", actions)
         lines.append(founder_copy(turn["text"]))
-        actions = proposal_actions(saved["id"], revision["id"])
     elif saved["state"] != "confirmed" and (failed := _failed_clarification(row)):
         from app.chat import failed_jobs
         from app.gstack.office_hours import SKIP
@@ -263,10 +268,17 @@ def _failed_clarification(row: IdeaSession) -> str | None:
     return job.last_error or "job_failed"
 
 
-def proposal_actions(session_id: str, revision_id: str) -> list[dict[str, Any]]:
+def proposal_actions(session_id: str, revision_id: str, fields: dict | None = None) -> list[dict[str, Any]]:
+    from app.core.local_mode import is_local
+    from app.idea.agent import private_example_requested
+
     payload = {"session_id": session_id, "revision_id": revision_id}
-    return [{"label": "Looks right", "action": "idea.proposal.approve", "payload": payload, "style": "primary"},
-            {"label": "Edit", "action": "idea.proposal.edit", "payload": payload, "style": "secondary"}]
+    review = {"label": "Looks right", "action": "idea.proposal.approve", "payload": payload, "style": "primary"}
+    edit = {"label": "Edit", "action": "idea.proposal.edit", "payload": payload, "style": "secondary"}
+    if is_local() and fields and not fields.get("_questions_skipped") and private_example_requested(fields):
+        return [{**review, "label": "Save and skip questions", "payload": {**payload, "skip_open_questions": True}},
+                edit, {**review, "label": "Review questions", "style": "secondary"}]
+    return [review, edit]
 
 
 def gstack_dedupe_key(session_id: str, revision_id: str) -> str:
@@ -302,9 +314,11 @@ def _editing(row, rid, latest):
             and latest.text == EDIT_QUESTION)
 
 
-def _edit_reply(sid, rid, turn_id, body=EDIT_QUESTION):
+def _edit_reply(sid, rid, turn_id, body=EDIT_QUESTION, *, personal=False):
+    if personal and body == EDIT_QUESTION:
+        body = "What should change in your private project? Type the correction here or keep the original draft."
     return _reply(body, "idea_clarification_ready", [
-        {"label": "Keep original and start review", "action": "idea.proposal.approve",
+        {"label": "Keep original" if personal else "Keep original and start review", "action": "idea.proposal.approve",
          "payload": {"session_id": sid, "revision_id": rid, "edit_turn_id": turn_id}, "style": "secondary"}])
 
 
@@ -351,12 +365,14 @@ def restore_edit(venture_id: str, waiting: tuple[str, str] | None, question_id: 
     return None
 
 
-def approve(venture_id: str, payload: dict) -> dict[str, Any]:
+def approve(venture_id: str, payload: dict, actor_subject: str | None = None) -> dict[str, Any]:
     from app.core.fsm import advance
     from app.core.jobs import enqueue
+    from app.idea.service import _project_intent, loads
 
     with db()() as session:
         row, rid, latest = _locked(session, venture_id, payload)
+        personal = _project_intent(session, row.workspace_id, venture_id) == "personal"
         key = gstack_dedupe_key(row.id, rid)
         if session.scalar(select(Job.id).where(Job.dedupe_key == key)) is not None:
             session.commit()
@@ -365,18 +381,29 @@ def approve(venture_id: str, payload: dict) -> dict[str, Any]:
         if _editing(row, rid, latest):
             if payload.get("edit_turn_id") != latest.id:
                 return _edit_reply(row.id, rid, latest.id,
-                    "You’re editing this proposal. Send a correction or keep the original. Nothing has started.")
+                    "You’re editing this proposal. Send a correction or keep the original. Nothing has started.", personal=personal)
         elif "edit_turn_id" in payload or not _is_open_proposal(row, rid, latest):
             return _STALE
+        revision = session.get(IdeaRevision, rid)
+        structured = loads(revision.structured) if revision else {}
+        if personal != (structured.get("project_intent") == "personal"):
+            return _STALE
+        if personal or payload.get("skip_open_questions") is True:
+            from app.chat.execute import _confirm_idea
+            binding = {"session_id": row.id, "revision_id": rid}
+            if not personal:
+                from app.core.local_mode import is_local
+                from app.idea.agent import private_example_requested
+                if not is_local() or not _is_open_proposal(row, rid, latest) or not private_example_requested(structured):
+                    return _STALE
+                binding["skip_open_questions"] = True
+            session.commit()  # confirm takes the session lock again and checks this revision.
+            return _confirm_idea(venture_id, binding, actor_subject)
         advance(session, row, "clarifying")
         advance(session, row, "validating")
         enqueue(session, "idea.validate", {"session_id": row.id, "revision_id": rid, "methods": list(GSTACK_METHODS),
                                            "stage": "gstack_questions"},
                 workspace_id=row.workspace_id, venture_id=row.venture_id, dedupe_key=key)
-        from app.idea.service import loads
-
-        revision = session.get(IdeaRevision, rid)
-        structured = loads(revision.structured) if revision else {}
         session.commit()
     from app.knowledge.pmf import idea_references
 
@@ -389,12 +416,13 @@ def approve(venture_id: str, payload: dict) -> dict[str, Any]:
 
 
 def edit(venture_id: str, payload: dict) -> dict[str, Any]:
-    from app.idea.service import _next_turn_number
+    from app.idea.service import _next_turn_number, _project_intent
 
     with db()() as session:
         row, rid, latest = _locked(session, venture_id, payload)
+        personal = _project_intent(session, row.workspace_id, venture_id) == "personal"
         if _editing(row, rid, latest):
-            return _edit_reply(row.id, rid, latest.id)
+            return _edit_reply(row.id, rid, latest.id, personal=personal)
         if not _is_open_proposal(row, rid, latest):
             session.commit()
             return _STALE
@@ -405,4 +433,4 @@ def edit(venture_id: str, payload: dict) -> dict[str, Any]:
                                   venture_id=row.venture_id, turn=_next_turn_number(session, row.id),
                                   role="agent", kind="question", text=EDIT_QUESTION, revision_id=rid, created_at=utcnow()))
         session.commit()
-    return _edit_reply(sid, rid, turn_id)
+    return _edit_reply(sid, rid, turn_id, personal=personal)

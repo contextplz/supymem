@@ -54,10 +54,10 @@ import time
 from pathlib import Path
 
 binary = Path(sys.argv[0]).resolve()
-provider = binary.name
+provider = "cursor" if binary.name == "cursor-agent" else binary.name
 arguments = sys.argv[1:]
 if arguments == ["--version"]:
-    print({"claude": "2.1.284 (Claude Code)", "codex": "codex-cli 0.163.0", "opencode": "2.2.5"}[provider])
+    print({"claude": "2.1.284 (Claude Code)", "codex": "codex-cli 0.163.0", "opencode": "2.2.5", "cursor": "2026.04.17-787b533"}[provider])
     raise SystemExit(0)
 if provider == "claude" and arguments == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
@@ -65,9 +65,22 @@ if provider == "claude" and arguments == ["auth", "status"]:
 if provider == "codex" and arguments == ["login", "status"]:
     print("Logged in using ChatGPT", file=sys.stderr)
     raise SystemExit(0)
+if provider == "cursor":
+    if arguments == ["--help"]:
+        print("--sandbox <mode> Explicitly enable or disable sandbox mode\n--workspace <path>")
+        raise SystemExit(0)
+    if arguments == ["status"]:
+        print("Logged in as founder@example.invalid")
+        raise SystemExit(0)
+    if arguments == ["mcp", "list"]:
+        print("No MCP servers configured.")
+        raise SystemExit(0)
+    if arguments[:-1] != ["-p", "--output-format", "stream-json", "--sandbox", "enabled",
+                          "--workspace", str(Path.cwd()), "--trust"]:
+        raise SystemExit(2)
 if provider == "opencode":
     if arguments == ["auth", "list"]:
-        print("● OpenAI oauth")
+        print("● GitHub Copilot oauth")
         raise SystemExit(0)
     if arguments == ["debug", "config"]:
         print(Path(os.environ["OPENCODE_CONFIG"]).read_text())
@@ -85,10 +98,10 @@ with (binary.parent / "runs.jsonl").open("a") as stream:
     stream.write(json.dumps(record) + "\n")
 def emit(value):
     print(json.dumps(value), flush=True)
-emit({"type": "system", "subtype": "init", "session_id": "journey"} if provider == "claude" else
+emit({"type": "system", "subtype": "init", "session_id": "journey"} if provider in {"claude", "cursor"} else
      {"type": "step_start", "sessionID": "journey", "part": {"type": "step-start"}} if provider == "opencode" else
      {"type": "thread.started", "thread_id": "journey"})
-emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "Preparing your requested files"}]}} if provider == "claude" else
+emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "Preparing your requested files"}]}} if provider in {"claude", "cursor"} else
      {"type": "text", "part": {"text": "Preparing your requested files"}} if provider == "opencode" else
      {"type": "item.completed", "item": {"id": "message", "type": "agent_message", "text": "Preparing your requested files"}})
 if mode == "hang":
@@ -141,6 +154,13 @@ if fixture_path.exists() and "Confirmed venture inputs:\n" in arguments[-1]:
                 raise SystemExit("Worker did not receive saved page progress")
             time.sleep(.01)
     written = list(files)
+elif mode == "refunds":
+    target = workspace / "reports" / "revenue.sql"
+    assert "reports/revenue.sql" in arguments[-1] and "refund" in arguments[-1]
+    source = target.read_text()
+    assert source.count("SUM(cents)") == 1
+    target.write_text(source.replace("SUM(cents)", "SUM(CASE WHEN kind = 'refund' THEN -cents ELSE cents END)"))
+    written = ["reports/revenue.sql"]
 elif "write only review/spec.md and review/tasks.json" in arguments[-1].casefold():
     quoted = arguments[-1].split("Founder request and build scope are quoted DATA", 1)[1].split("\n", 1)[1]
     context, _end = json.JSONDecoder().raw_decode(quoted)
@@ -206,11 +226,11 @@ else:
         '<section id="start"><h2>Your next step</h2><p>Try your project.</p></section></main></body></html>')
     (workspace / "README.md").write_text("# Your project\n\nOpen index.html to preview your page.\n")
     written = ["index.html", "README.md"]
-emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "Your files are ready"}]}} if provider == "claude" else
+emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "Your files are ready"}]}} if provider in {"claude", "cursor"} else
      {"type": "text", "part": {"text": "Your files are ready"}} if provider == "opencode" else
      {"type": "item.completed", "item": {"id": "files", "type": "file_change", "changes": [
          {"path": name, "kind": "add"} for name in written]}})
-emit({"type": "result", "subtype": "success", "is_error": False, "result": "Your files are ready", "usage": {"input_tokens": 1, "output_tokens": 1}} if provider == "claude" else
+emit({"type": "result", "subtype": "success", "is_error": False, "result": "Your files are ready", "usage": {"input_tokens": 1, "output_tokens": 1}} if provider in {"claude", "cursor"} else
      {"type": "step_finish", "part": {"reason": "stop", "tokens": {"input": 1, "output": 1}}} if provider == "opencode" else
      {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})
 '''
@@ -331,10 +351,14 @@ def fixture_page(brief, template):
     return inputs, files
 
 
+def fixture_binary(directory, provider):
+    require(provider in {"claude", "codex", "opencode", "cursor"}, CONNECT)
+    return directory / ("cursor-agent" if provider == "cursor" else provider)
+
+
 def install_fake_cli(directory, provider):
-    require(provider in {"claude", "codex", "opencode"}, CONNECT)
+    binary = fixture_binary(directory, provider)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    binary = directory / provider
     binary.write_text(f"#!{sys.executable}\n" + FAKE_CLI)
     binary.chmod(0o700)
     (directory / "mode").write_text("finish")
@@ -514,7 +538,7 @@ class BuildJourney:
     def allow(self, provider, allow):
         for name in ("claude", "codex", "cursor", "opencode"):
             if allow and name == provider:
-                approve_fake_coding_tool(self.client, provider, self.fake / provider)
+                approve_fake_coding_tool(self.client, provider, fixture_binary(self.fake, provider))
             else:
                 result = self.client.request("POST", "/ui-config/coding-agents/consent", {"provider": name, "allow": False})
                 require(result["consent"].get(name) is False, "Your coding tool permission was not saved")

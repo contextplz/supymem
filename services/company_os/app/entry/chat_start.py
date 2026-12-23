@@ -1487,17 +1487,17 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
         reassess(venture_id)
         if stage_confirmation.get("confirmed"):
             confirm_stage(venture_id, stage_confirmation["stage"])
+        from app.ventures.startup_review import enabled
+        with factory() as session:
+            review_required = enabled(session, venture_id)
         research_entry = bool(not site_block and intake and route != "personal_build" and (
-            intake["path"] in {"research", "repo_build"} or route == "gtm" or
-            get_stage(venture_id)["stage"] in {"building", "page_live", "outreach", "traction"}))
+            intake["path"] == "research" or route == "gtm" or not review_required and (
+                intake["path"] == "repo_build" or get_stage(venture_id)["stage"] in {"building", "page_live", "outreach", "traction"})))
         requested_search = _entry_customer_search(body, target) if is_local() and route == "gtm" else ""
         test_goal = (_test_goal(body, intake) if is_local() and route == "gtm" and created_new and not requested_search else "")
         goal_entry = bool(route == "gtm" and (test_goal or requested_search or _gtm_request(original)))
-        from app.ventures.startup_review import enabled
-        with factory() as session:
-            if route == "startup" and enabled(session, venture_id):
-                research_entry = False
         opened = None
+        research_queued = False
         if route in {"startup", "personal_build"} or route == "gtm" and created_new and intake and not goal_entry:
             from app.idea.service import open_session
 
@@ -1517,23 +1517,32 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
                     "Your idea is saved, but the first question could not start. Choose Continue on Add Venture to try again.", 503)
             if research_entry and opened["state"] == "reviewing":
                 from app.idea.service import confirm as confirm_idea
-                confirm_idea(opened["id"], revision_id=opened["current_revision"]["id"], person_id=actor_id)
+                # Confirming the brief is separate from approving a study after review.
+                confirmed = confirm_idea(opened["id"], revision_id=opened["current_revision"]["id"],
+                                         person_id=actor_id, start_research=not review_required)
+                research_queued = bool(confirmed.get("dossier_job_id"))
         kind = {"gtm": "gtm_review", "personal_build": "build_review", "startup": "idea"}[route]
         reply = {"gtm": "Your venture is ready. I'll use your saved product and audience details to find potential customers.",
                  "personal_build": "Your personal project is saved. I'm reading it now and will ask the one thing I most need to understand.",
                  "startup": "Your startup idea is saved. I'm reading it now and will ask the one thing I most need to understand."}[route]
-        if intake:
-            reply = ("Your research is queued. I'll show the results here." if intake["path"] == "research" and opened and opened["state"] == "reviewing"
-                     else reply if route == "startup" else intake["founder_line"])
-            if route == "gtm" and created_new and not goal_entry:
-                reply += " I'll research your existing product before we choose the next customer step."
-        actions = [{"label": "Review details", "href": f"/v/{venture_id}/idea" if route != "gtm" else f"/gtm?venture={venture_id}", "style": "secondary"}]
+        if intake and route != "startup":
+            reply = intake["founder_line"]
+        if research_queued:
+            reply = "Your research is queued. I'll show the results here."
+        review_brief = research_entry and review_required and opened is not None
+        if review_brief:
+            reply = ("Your research brief is saved. Review the details and priorities, then choose whether to start research."
+                     if intake["path"] == "research" else
+                     "Your product details are saved. Review them and choose what to work on first.")
+            actions = [{"label": "Review details and priorities", "href": f"/v/{venture_id}/context", "style": "primary"}]
+        else:
+            actions = [{"label": "Review details", "href": f"/v/{venture_id}/idea" if route != "gtm" else f"/gtm?venture={venture_id}", "style": "secondary"}]
         if suggested_name:
             reply += f" I'm calling it {suggested_name} for now; rename it any time."
             actions.append({"label": "Rename", "href": f"/v/{venture_id}/settings#rename", "style": "secondary"})
         if site_block:
             reply += " " + site_block
-        reply_kind = "entry_pending" if route in {"startup", "personal_build"} else "text"
+        reply_kind = "entry_pending" if route in {"startup", "personal_build"} and not review_brief else "text"
         citations = None
         if test_goal:
             from app.chat.experiments import _link
@@ -1628,13 +1637,18 @@ def enqueue_ready_exploration(venture_id):
 
         if not (belief_autopilot.enabled() or exploration.enabled()):
             return
+        if is_local():
+            # Built-in search can be available before the model that drafts experiments.
+            from app.core.local_capabilities import _model_missing
+            if _model_missing():
+                return
         with db()() as session:
             if intake_pending(venture_id, session=session):
                 return
             proposal = session.scalar(select(EntryChatProposal).where(
                 EntryChatProposal.target_venture_id == venture_id, EntryChatProposal.state == "committed",
                 EntryChatProposal.route == "startup").order_by(EntryChatProposal.updated_at.desc()).limit(1))
-            if not proposal:
+            if not proposal or json.loads(proposal.receipt_json or "{}").get("intake_path") == "research":
                 return
             venture = session.get(Venture, venture_id)
             enqueue(session, "experiment.exploration.prepare",
@@ -1689,13 +1703,16 @@ async def run_exploration(payload: dict) -> None:
                            actions=card.get("actions") or [], citations=card.get("citations") or [],
                            idempotency_key=key)
     except Exception as exc:
+        from app.chat.conversations import bind_conversation
         from app.chat.recovery import founder_failure, log_founder_exception, post_failure
 
         failure = founder_failure(exc, venture_id, "your customer ideas",
             {"action": "status", "payload": {}},
             safety="Your idea is saved. Check your saved progress before trying again.")
         try:
-            with service.venture_scope(venture_id, actor_id=payload["actor_id"], workspace_id=payload["workspace_id"]):
+            # Setup can finish outside chat. Use the same thread as a successful card.
+            with service.venture_scope(venture_id, actor_id=payload["actor_id"], workspace_id=payload["workspace_id"]), \
+                    bind_conversation(venture_id):
                 await asyncio.to_thread(post_failure, venture_id, step="experiment.evaluate",
                     key=f"entry:{payload['proposal_id']}:exploration:failed", kind="experiment_failed",
                     body_md=failure["body_md"], actions=failure["actions"], requested=True)

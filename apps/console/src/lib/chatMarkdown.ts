@@ -79,6 +79,75 @@ export function renderLightMd(md: string): string {
   return html + renderPlain(md.slice(previous));
 }
 
+function tableCells(line: string): string[] {
+  // A pipe in inline code or written as \| is part of the cell.
+  const cells = [""];
+  for (const [part] of line.trim().matchAll(/`[^`]*`|\\\||[^`|\\]+|./g)) {
+    if (part === "|") cells.push("");
+    else cells[cells.length - 1] += part === "\\|" ? "|" : part;
+  }
+  if (!cells[0]) cells.shift();
+  if (!cells.at(-1)) cells.pop();
+  return cells.map(cell => cell.trim());
+}
+
+function tableAt(lines: string[], start: number) {
+  const divider = lines[start + 1];
+  if (!divider?.includes("|") || !/^[-:| \t]+$/.test(divider)) return;
+  const header = tableCells(lines[start]);
+  const rules = tableCells(divider);
+  if (header.length < 2 || header.length !== rules.length || !rules.every(rule => /^:?-{3,}:?$/.test(rule))) return;
+  const align = rules.map(rule => !rule.endsWith(":") ? "" : rule.startsWith(":") ? ' data-align="center"' : ' data-align="right"');
+  const row = (values: string[], tag: "th" | "td") => "<tr>" + values.map((value, col) =>
+    `<${tag}${tag === "th" ? ' scope="col"' : ""}${align[col]}>${renderLightMd(value)}</${tag}>`).join("") + "</tr>";
+  let end = start + 2, body = "";
+  while (lines[end]?.includes("|")) {
+    const cells = tableCells(lines[end]);
+    if (cells.length !== header.length) break;
+    body += row(cells, "td");
+    end++;
+  }
+  if (body) return { end, html: `<div data-chat-table><table><thead>${row(header, "th")}</thead><tbody>${body}</tbody></table></div>` };
+}
+
+/** Format completed assistant prose. Fenced blocks stay on their separate copy path. */
+export function renderChatReply(md: string): string {
+  const lines = md.split(/\r?\n/);
+  const bullet = /^ {0,3}[-*+•][ \t]+(\S.*)$/;
+  let html = "", start = 0;
+  function prose(end: number) {
+    // The adjacent block already supplies a paragraph break.
+    const text = lines.slice(start, end).join("\n").replace(/^\n|\n$/g, "");
+    return text.trim() ? `<p>${renderLightMd(text)}</p>` : "";
+  }
+  for (let i = 0; i < lines.length;) {
+    const heading = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/.exec(lines[i]);
+    let item = bullet.exec(lines[i]);
+    const table = tableAt(lines, i);
+    if (table) {
+      html += prose(i) + table.html;
+      i = table.end;
+    } else if (heading) {
+      const tag = `h${heading[1].length}`;
+      html += prose(i) + `<${tag}>${renderLightMd(heading[2])}</${tag}>`;
+      i++;
+    } else if (item) {
+      html += prose(i) + "<ul>";
+      while (item) {
+        html += `<li>${renderLightMd(item[1])}</li>`;
+        i++;
+        item = bullet.exec(lines[i] ?? "");
+      }
+      html += "</ul>";
+    } else {
+      i++;
+      continue;
+    }
+    start = i;
+  }
+  return html ? html + prose(lines.length) : renderLightMd(md);
+}
+
 export type MdSegment = { code: boolean; text: string };
 
 /** Split fenced ``` blocks from prose so the chat can show them as copyable blocks, never as raw fences. */

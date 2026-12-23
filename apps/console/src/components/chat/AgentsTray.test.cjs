@@ -461,7 +461,6 @@ test('show status exposes an inline build with real stop and folder controls acr
       desktopInvokeOrThrow: async (command, args) => {
         calls.push([command, args]);
         if (command === 'device_work_order_action') return {order_id: 'coding-order', state: 'stopped', evidence: {processes_stopped: true}};
-        if (command === 'venture_workspace_path') return '/tmp/project';
       }}});
     const loop = {provider: 'codex', workspace_slug: venture, max_iterations: 2, profile: 'web_app_vercel_v1'};
     const props = {jobs: [{...job(venture, 'device.work_order', 0), build: {orderId: 'coding-order', loop,
@@ -472,10 +471,15 @@ test('show status exposes an inline build with real stop and folder controls acr
     assert.ok(review); assert.equal(review.props.inlineStage, 'Codex is building');
     await review.props.onStopBuild();
     assert.deepEqual(calls[0], ['device_work_order_action', {ventureId: venture, orderId: 'coding-order', action: 'cancel'}]);
-    await review.props.onRevealFolder(); assert.equal(calls.at(-1)[0], 'reveal_in_file_manager');
+    await review.props.onRevealFolder();
+    assert.deepEqual(calls.at(-1), ['open_coding_ide', {target: 'folder', ventureId: venture, folderName: venture}]);
+    await review.props.onOpenEditor('Cursor');
+    assert.deepEqual(calls.at(-1), ['open_coding_ide', {target: 'Cursor', ventureId: venture, folderName: venture}]);
     const before = calls.length;
     page.render(page.exports.AgentsTray, {...props, jobs: [{...props.jobs[0], venture_id: 'another-venture'}]});
-    await review.props.onStopBuild(); assert.equal(calls.length, before, 'a stale chat card cannot stop another venture session');
+    await review.props.onStopBuild();
+    await review.props.onOpenEditor();
+    assert.equal(calls.length, before, 'a stale chat card cannot stop or open another venture session');
   }
 });
 

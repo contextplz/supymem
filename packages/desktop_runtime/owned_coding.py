@@ -243,6 +243,7 @@ def coding_failure_details(error: Exception, stage, *, provider=None) -> dict:
         "cleanup": "stopping your tool", "check": "checking your files", "freeze": "saving your checked files"}
     stage = stage if isinstance(stage, str) and stage in stages else "code"
     reason = {"coding_workspace_file_missing": "A required build file is missing.",
+        "coding_syntax_invalid": "A changed Python or JSON file has a syntax error. I restored the previous files.",
         "coding_sandbox_denied": "Your coding tool tried to change a protected file.",
         "coding_provider_not_installed": "Open Settings > Keys and connections > Coding tools. Turn Allow off, select Check connection, then turn Allow back on.",
         "coding_sign_in_required": "Sign in with your subscription, then open Settings > Keys and connections > Coding tools and choose Check connection.",
@@ -254,6 +255,9 @@ def coding_failure_details(error: Exception, stage, *, provider=None) -> dict:
             "Your build could not finish this step.")
     message = coding_connection_message(code, provider) or ("Your build stopped while " + stages[stage] + ". " + reason
         + " Open Build activity to review your saved files, then ask Charlie to retry.")
+    if code == "coding_project_unsupported":
+        message = ("I can handle basic package metadata only. I didn’t run your coding tool. "
+                   "For projects with scripts or dependencies, use your editor or ask for a separate prototype.")
     return {**details, "failure_stage": stage, "failure_code": code, "exception_type": exception_type, "message": message}
 
 

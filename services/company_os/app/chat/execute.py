@@ -101,6 +101,8 @@ def local_capability_reply(name: str, snapshot: dict[str, Any] | None = None) ->
         state = snapshot["state"]
         if state == "off":
             settings_href = "/settings/local/capabilities"
+        elif state == "needs_setup" and name in {"send_email", "read_replies"}:
+            settings_label, settings_href = "Open mail settings", "/settings/local#smtp-title"
         elif state == "needs_setup" and coding:
             if name == "landing_pages" and snapshot["next_step"].startswith("In Settings > Capabilities,"):
                 settings_href = "/settings/local/capabilities"
@@ -399,6 +401,55 @@ def _active_product_build_reply(venture_id: str, workspace_id: str, text: str, a
     return None
 
 
+async def _build_private_app(venture_id: str, request: str, *, revise: bool = False, setup: dict | None = None,
+                             request_id: str | None = None) -> dict:
+    from fastapi import HTTPException
+    from app.api.model_apps import Brief, _build
+    from app.credits.errors import CreditsUnavailable
+    from app.ventures import desktop
+
+    builds = {"label": "Open builds", "href": f"/v/{venture_id}/builds", "style": "primary"}
+    response = {"kind": "text", "actions": [builds], "action_started": False, "citations": []}
+    try:
+        previous = None
+        if revise:
+            selected = await asyncio.to_thread(desktop.chat_app, venture_id,
+                latest=bool(re.search(r"\b(?:latest|last) (?:browser |model |private )?app\b", request, re.I)))
+            if not selected:
+                return {**response, "body_md": "There’s no private app for the current idea yet. Build one with your model, "
+                        "or name your coding tool to work on a repository."}
+            previous = selected["id"]
+        app = await _build(venture_id, Brief(prompt=request, revise_id=previous), request_id=request_id)
+    except CreditsUnavailable:
+        settings = {"label": "Keys and connections", "href": "/settings/local", "style": "primary"}
+        return {**response, "body_md": "I couldn’t start the build. Open Settings > Keys and connections to check your model and spending limit.",
+                "actions": [settings, *([{**setup["actions"][0], "style": "secondary"}] if setup else [])]}
+    except HTTPException as exc:
+        return {**response, "body_md": str(exc.detail)}
+    first = ("I saved a new version and kept the original." if revise else
+             "I built a private, single-user app with your model.")
+    if check := app.get("check"):
+        first += " " + check["message"]
+    else:
+        first += " I haven’t verified an example yet."
+    receipt = {**response, "kind": "navigation", "action_started": True,
+               "body_md": first + " Say “Open my latest app” to try it, or “Test my app” with an example and the result you expect. "
+                          "Builds has the source and deployment guide. Nothing is published."}
+    if check and check.get("verified") is True:
+        # The browser observed this output in an offline copy. Keep amounts local to that quote.
+        from app.chat.link_context import SourceReply
+
+        return SourceReply(receipt)
+    return receipt
+
+
+def _project_source_reply(venture_id: str) -> dict:
+    from app.chat.product_build_request import PROJECT_SOURCE_HELP
+
+    return {"kind": "needs_you", "body_md": PROJECT_SOURCE_HELP, "action_started": False, "citations": [],
+            "actions": [{"label": "Open builds", "href": f"/v/{venture_id}/builds", "style": "primary"}]}
+
+
 def _start_tool_build(venture_id: str, payload: dict, actor_subject: str | None) -> dict:
     from fastapi import HTTPException
     from app.admin.authn import CallerContext
@@ -449,6 +500,8 @@ def _start_tool_build(venture_id: str, payload: dict, actor_subject: str | None)
         if (exc.status_code == 409 and detail.get("code") == "device_task_has_active_order"
                 and isinstance(review_path := detail.get("review_path"), str) and review_path):
             return open_existing_build(review_path)
+        if detail.get("code") == "device_project_source_required":
+            return _project_source_reply(venture_id)
         log_founder_exception(exc, venture_id, "build.tool.start")
         message = detail.get("message")
         if detail.get("code") == "build_tool_choice_required":
@@ -558,35 +611,39 @@ async def _execute_action(
         if is_local():
             from app.chat.product_build_request import named_coding_tools
 
+            if "first_test_revision" in payload:
+                from app.chat.build_moves import first_example
+
+                example = await asyncio.to_thread(first_example, venture_id)
+                if not scope or not example or payload != {"first_test_revision": example[0]}:
+                    return {"kind": "text", "body_md": "This first test is no longer pending. No new build started.",
+                            "actions": [{"label": "Open builds", "href": f"/v/{venture_id}/builds"}], "citations": []}
+                text = "Build a private app for this agreed test. Use invented inputs for the example.\n" + example[1]
+                if existing := await asyncio.to_thread(_active_product_build_reply, venture_id, workspace_id, text, actor_subject):
+                    return existing
+                return await _build_private_app(venture_id, text, request_id="first-test:" + example[0])
             if existing := await asyncio.to_thread(_active_product_build_reply, venture_id, workspace_id, payload.get("text", ""), actor_subject):
                 return existing
             text = payload.get("text")
-            if not isinstance(text, str) or not named_coding_tools(text):
+            if isinstance(text, str) and not named_coding_tools(text):
+                from app.chat.product_build_request import is_product_build_request, model_build_request, needs_project_files
                 from app.core.local_capabilities import capability
 
+                target = model_build_request(text)
+                app_request = (scope and is_product_build_request(text) and not payload.get("repair")
+                               and not payload.get("plan_task_id"))
+                if target == "project":
+                    return _project_source_reply(venture_id)
+                if target and app_request:
+                    return await _build_private_app(venture_id, text, revise=target == "revise")
                 snapshot = await asyncio.to_thread(capability, "build_with_my_tool")
                 if setup := local_capability_reply("build_with_my_tool", snapshot):
-                    from app.chat.product_build_request import is_product_build_request
-                    if (not scope or not isinstance(text, str) or not is_product_build_request(text) or payload.get("repair")
-                            or payload.get("plan_task_id") or re.search(r"\b(coding tool|repository|repo|refactor|repair|fix)\b", text, re.I)
-                            or snapshot["state"] != "needs_setup"):
+                    if app_request and needs_project_files(text) and snapshot["state"] == "needs_setup":
+                        return _project_source_reply(venture_id)
+                    if (not app_request or snapshot["state"] != "needs_setup"
+                            or re.search(r"\b(coding tool|repository|repo|refactor|repair|fix)\b", text, re.I)):
                         return setup
-                    from app.api.model_apps import Brief, build
-                    from app.credits.errors import CreditsUnavailable
-                    from fastapi import HTTPException
-                    try:
-                        await build(venture_id, Brief(prompt=text))
-                    except CreditsUnavailable:
-                        return {"kind": "text", "body_md": "I couldn’t start the build. Open Settings > Keys and connections to check your model and spending limit, or connect a coding tool.",
-                                "actions": [{"label": "Keys and connections", "href": "/settings/local", "style": "primary"},
-                                            {**setup["actions"][0], "style": "secondary"}],
-                                "action_started": False, "citations": []}
-                    except HTTPException as exc:
-                        return {"kind": "text", "body_md": str(exc.detail), "action_started": False,
-                                "actions": setup["actions"], "citations": []}
-                    return {"kind": "navigation", "body_md": "I built a browser prototype with your model. Open Builds to download the source and deployment guide. Test it locally before sharing. Nothing is published.",
-                            "actions": [{"label": "Open builds", "href": f"/v/{venture_id}/builds", "style": "primary"}],
-                            "action_started": True, "citations": []}
+                    return await _build_private_app(venture_id, text, setup=setup)
         return await asyncio.to_thread(_start_tool_build, venture_id, payload, actor_subject)
 
     if action_name == "approvals.revoke":
@@ -892,8 +949,9 @@ async def _execute_action(
     if action_name in {"idea.proposal.approve", "idea.proposal.edit"}:
         from app.chat import idea_proposal
 
-        handler = idea_proposal.approve if action_name == "idea.proposal.approve" else idea_proposal.edit
-        reply = await asyncio.to_thread(handler, venture_id, payload)
+        if action_name == "idea.proposal.edit":
+            return await asyncio.to_thread(idea_proposal.edit, venture_id, payload)
+        reply = await asyncio.to_thread(idea_proposal.approve, venture_id, payload, actor_subject)
         return await _first_site_test(venture_id, payload, reply)
 
     if action_name == "job.retry":
@@ -1196,9 +1254,20 @@ def _idea_review_failure(venture_id: str) -> dict[str, Any] | None:
                             {"label": "Check review", "action": "idea.review", "style": "secondary"}]}
 
 
+def _personal_next_step(venture_id: str) -> dict[str, Any]:
+    if is_local():
+        from app.chat.next_moves import compose
+        try:
+            move = compose(venture_id)
+            if any((action.get("payload") or {}).get("first_test_revision") for action in move["actions"]):
+                return {**move, "body_md": "Your private project is saved.\n\n" + move["body_md"]}
+        except Exception as exc:
+            log_founder_exception(exc, venture_id, "idea.next_step")
+    return {"kind": "text", "body_md": "Your private project is saved. Open Builds to choose how to build it.",
+            "actions": [{"label": "Open Builds", "href": f"/v/{venture_id}/builds", "style": "primary"}], "citations": []}
+
+
 def _review_idea(venture_id: str) -> dict[str, Any]:
-    if failed := _idea_review_failure(venture_id):
-        return failed
     from sqlalchemy import select
     from app.db.models import Job, Venture
     from app.core.jobs import ACTIVE_JOB_STATUSES
@@ -1224,6 +1293,17 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
         return review(venture_id)
     revision = saved.get("current_revision") or {}
     structured = revision.get("structured") or {}
+    # An older app may have asked customer questions about this private draft.
+    # Its existing revision can be confirmed directly without retrying that review.
+    if (saved["state"] == "validating" and saved.get("project_intent") == "personal"
+            and structured.get("project_intent") == "personal" and (not queued or queued.kind == "idea.validate")):
+        from app.idea.runner import personal_proposal
+
+        return {"kind": "confirmation", "body_md": personal_proposal(structured), "citations": [],
+                "actions": [{"label": "Looks right", "action": "idea.confirm", "style": "primary",
+                             "payload": {"session_id": saved["id"], "revision_id": revision["id"]}}]}
+    if failed := _idea_review_failure(venture_id):
+        return failed
     turn = (saved.get("turns") or [None])[-1]
     if queued and (not turn or turn["role"] == "founder" or turn["kind"] in {"opening", "proposal"}):
         from app.gstack.office_hours import SKIP
@@ -1240,6 +1320,11 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
             return {"kind": "idea_clarification_ready", "body_md": founder_copy(body),
                     "actions": actions or [], "citations": [{"question": True}]}
         return review(venture_id)
+    if saved.get("project_intent") == "personal":
+        if saved["state"] == "confirmed":
+            return _personal_next_step(venture_id)
+        if turn and turn["kind"] == "proposal" and saved["state"] == "reviewing":
+            return review(venture_id)
     if any(run["state"] == "complete" and run["revision_id"] == revision.get("id")
             for run in saved.get("validation_runs") or []):
         reply = review(venture_id)
@@ -1253,7 +1338,7 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
             + "\n\nAsk me what to do next."), "actions": [{"label": "Choose my next step", "action": "whats_next", "style": "primary"}], "citations": []}
     if turn and turn["role"] == "agent" and turn["kind"] == "proposal" and saved["state"] == "reviewing":
         understanding = Understanding.model_validate({key: value for key, value in structured.items() if key in Understanding.model_fields})
-        actions = proposal_actions(saved["id"], revision["id"])
+        actions = proposal_actions(saved["id"], revision["id"], structured)
         if structured.get("_questions_skipped"):
             from dataclasses import replace
             from app.chat.confirm import ConfirmationCard
@@ -1355,6 +1440,9 @@ def _confirm_idea(venture_id: str, payload: dict[str, Any], actor_subject: str |
         return founder_failure(exc, venture_id, "your idea confirmation",
             {"action": "idea.review", "payload": {}},
             safety="Review the current idea before confirming it again.")
+    if confirmed["session"].get("project_intent") == "personal":
+        next_step = _personal_next_step(venture_id)
+        return {**next_step, "citations": [*next_step["citations"], {"approved_revision_id": payload["revision_id"]}]}
     if payload.get("publish_landing_page") is True:
         from app.chat.site_actions import publish_page
 

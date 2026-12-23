@@ -10,7 +10,8 @@ for (const workspace of ["supplier-catalog", "piano-practice"]) {
       max_iterations: 2, max_wall_seconds: 900, per_call_seconds: 420, max_turns: null,
       plan_order_id: null, plan_digest: null };
     assert.deepEqual(parseProductBuildLoop(loop), loop);
-    for (const change of [{ max_iterations: 3 }, { phase: "plan" }, { check_recipe: "web_app_vercel_checks_v1" },
+    assert.equal(parseProductBuildLoop({ ...loop, max_iterations: 4 }).max_iterations, 4);
+    for (const change of [{ max_iterations: 5 }, { phase: "plan" }, { check_recipe: "web_app_vercel_checks_v1" },
       { network: "internet" }, { plan_order_id: "dwo_unrelated" }]) {
       assert.equal(parseProductBuildLoop({ ...loop, ...change }), null);
     }

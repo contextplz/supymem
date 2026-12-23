@@ -54,6 +54,13 @@ _WORK_REQUEST = re.compile(
     r"(?:write|compose|make|build|plan|research|find|draft|create|generate|design|"
     r"prepare|investigate|search|look\s+up|get|check|skip|restore|rerun|re-run|redo|continue)\b", re.I,
 )
+_EDIT_TEXT = r"(?:shorten|revise|rewrite|edit|correct|fix|condense|tighten|simplify)\b[^.!?\n]*\b"
+_WORKSHEET_EDIT = re.compile(
+    rf"\b(?:{_EDIT_TEXT}(?:worksheet|spreadsheet|csv)|"
+    r"(?:update|recalculate|recompute|redo|amend)\s+(?:(?:the|this|that|same|previous|csv)\s+){0,3}worksheet)\b", re.I,
+)
+_SHEET_FILE = re.compile(r"\b(?:excel|google sheets|apple numbers|workbook|file|folder|desktop|drive|overwrite|save (?:it|to|as|in))\b"
+                         r"|\.(?:xlsx?|csv|ods|numbers)\b|https?://", re.I)
 _WRITTEN_REQUEST = re.compile(
     _WORK_PREFIX +
     r"(?:(?:write|compose|draft|produce)\b(?!\s+(?:(?:me|some|the|my|our|a|an)\s+)*(?:code|software|app(?:lication)?|program)\b)|"
@@ -61,8 +68,8 @@ _WRITTEN_REQUEST = re.compile(
     r"(?:checklist|brief|document|worksheet|agenda|outline|handout)\b|"
     r"(?:give\s+me|outline|list|design|create|make|prepare|generate)\b"
     r"[^.!?\n]*\b(?:plan|scripts?|questions?|schedule|checklist|outline|list|proposal|documents?|text|agenda|handout|worksheet|guide|brief|summary)\b|"
-    r"(?:shorten|revise|rewrite|edit|correct|fix|condense|tighten|simplify)\b[^.!?\n]*\b"
-    r"(?:guide|worksheet|csv|spreadsheet|documents?|text|plan|checklist|outline|brief|summary|scripts?|questions?|agenda|handout|proposal)\b|"
+    rf"{_WORKSHEET_EDIT.pattern}|{_EDIT_TEXT}"
+    r"(?:guide|documents?|text|plan|checklist|outline|brief|summary|scripts?|questions?|agenda|handout|proposal)\b|"
     r"(?:design|create|make|prepare|generate)\b[^!?\n]*\b(?:as|in)\s+(?:a\s+)?(?:document|text)\b|"
     r"(?:design|create|prepare)\b[^.!?\n]*\bmarket\s+test\b|"
     r"continue\b[^.!?\n]*\b(?:guide|worksheet|document|text|plan|checklist|outline)\b|"
@@ -144,6 +151,12 @@ def _relative_clause(prefix: str, text: str) -> bool:
                 and re.match(r"(?:what|why|how|where|when|who|which|whose)\b", text.strip(), re.I))
 
 
+def worksheet_edit(text: str) -> bool:
+    from app.chat.llm_router import _command_evidence
+
+    return bool(_WORKSHEET_EDIT.search(_command_evidence(text)) and not _SHEET_FILE.search(text))
+
+
 def written_request(text: str) -> bool:
     # shortcut: explicit English directives only, extend semantic routing when other phrasing must bypass setup.
     from app.chat.intent import (
@@ -154,6 +167,8 @@ def written_request(text: str) -> bool:
     from app.chat.steer import _DRAFT_NAMED_NOTE_RE
 
     evidence = _command_evidence(text)
+    if _WORKSHEET_EDIT.search(evidence) and _SHEET_FILE.search(text):
+        return False
     clauses = [request_text(evidence), *[request_text(clause) for clause in re.split(r"(?<=[.!?;])\s+|\n+", evidence)]]
     for index, clause in enumerate(clauses):
         for _ in range(2):

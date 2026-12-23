@@ -99,6 +99,8 @@ export function reviewableDeviceRequest(text: string, local = false): boolean {
   const normalized = normalizedText(text);
   if (!normalized) return false;
   if (local) {
+    // A saved-app preview is a specific local action. Keep any extra desktop commands on the review path.
+    if (/^(?:(?:can|could|would) you )?(?:please )?(?:open|preview) (?:my|our|the|this) (?:(?:latest|last|saved|new) )?(?:browser )?app in my browser[.!?]*$/.test(normalized)) return false;
     const request = normalized.replace(/\b(?:do not|don['’]t|never|without)\b[^.!?]*/g, "");
     if (/\b(?:build|rebuild|redo|implement|develop|create|make|write|change|update|fix|improve|edit)\b/.test(request)
         && (/\b(?:page|site|website|product|app|application|code|backend|scraper|tool|full[ -]stack)\b/.test(request)

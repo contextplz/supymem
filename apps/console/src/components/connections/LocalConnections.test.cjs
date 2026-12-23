@@ -50,8 +50,8 @@ test('your AI provider and coding tools lead your connections across domains', a
 
 test('local connections read capability receipts and show keyless search and exact setup steps across domains', async () => {
   for (const company of domains) {
-    const calls = [], capabilities = ['send_email', 'research', 'publish_pages', 'connected_apps'].map(name => ({
-      name, title: name, state: name === 'research' ? 'ready' : 'needs_setup', missing: [],
+    const calls = [], capabilities = ['read_replies', 'send_email', 'research', 'publish_pages', 'connected_apps'].map(name => ({
+      name, title: name, state: ['read_replies', 'research'].includes(name) ? 'ready' : 'needs_setup', missing: [],
       next_step: name === 'research' ? 'You can use built-in search.' : 'Open Keys and connections to finish setup.',
     }));
     const page = component('LocalConnections.tsx', 'LocalConnections', {api: async path => {
@@ -61,11 +61,13 @@ test('local connections read capability receipts and show keyless search and exa
     const tree = page.render();
     assert.deepEqual(calls.sort(), ['/api/local/capabilities', '/api/local/providers']);
     const cards = nodes(tree).filter(node => node.type === 'article');
-    assert.equal(cards.length, 5, company.name);
-    assert.match(text(cards[2]), /SearchReady.*built-in search/);
-    for (const card of [cards[0], cards[1], cards[3], cards[4]]) assert.match(text(card), /Needs setup.*Keys and connections/);
+    assert.equal(cards.length, 6, company.name);
+    assert.match(text(cards[1]), /Read repliesReady/);
+    assert.match(text(cards[2]), /Send emailNeeds setup/);
+    assert.match(text(cards[3]), /SearchReady.*built-in search/);
+    for (const card of [cards[0], cards[2], cards[4], cards[5]]) assert.match(text(card), /Needs setup.*Keys and connections/);
     assert.deepEqual(nodes(tree).filter(node => node.type === 'a').map(node => node.props.href),
-      ['providers', 'smtp', 'search', 'publishing', 'composio'].map(section => `/settings/local#${section}-title`));
+      ['providers', 'smtp', 'smtp', 'search', 'publishing', 'composio'].map(section => `/settings/local#${section}-title`));
     page.stop();
   }
 });
@@ -132,8 +134,8 @@ test('local settings and venture failures offer a named next step and discard re
 
 test('connection cards show the saved capability state and exact next step', async () => {
   for (const {name} of domains) {
-    const capabilities = ['send_email', 'research', 'publish_pages', 'connected_apps'].map(capability => ({
-      name: capability, title: name, state: capability === 'research' ? 'off' : capability === 'publish_pages' ? 'needs_setup' : 'ready',
+    const capabilities = ['read_replies', 'send_email', 'research', 'publish_pages', 'connected_apps'].map(capability => ({
+      name: capability, title: name, state: ['read_replies', 'research'].includes(capability) ? 'off' : capability === 'publish_pages' ? 'needs_setup' : 'ready',
       missing: capability === 'publish_pages' ? ['Public site URL'] : [],
       next_step: capability === 'publish_pages' ? 'Save your public site URL in Keys and connections.' : 'Use Settings > Capabilities.',
     }));
@@ -143,8 +145,11 @@ test('connection cards show the saved capability state and exact next step', asy
     const cards = nodes(page.render()).filter(node => node.type === 'article');
     assert.match(text(cards[0]), /Your AI providerSavedYou can use your saved provider\./);
     assert.doesNotMatch(text(cards[0]), /not tested|Needs setup|Ready/);
-    assert.match(text(cards[2]), /SearchOff.*Settings > Capabilities/);
-    assert.match(text(cards[3]), /PublishingNeeds setup.*public site URL/);
+    assert.match(text(cards[1]), /Read repliesOff/);
+    assert.equal(nodes(cards[1]).find(node => node.type === 'a').props.href, '/settings/local/capabilities#read_replies-title');
+    assert.match(text(cards[2]), /Send emailReady/);
+    assert.match(text(cards[3]), /SearchOff.*Settings > Capabilities/);
+    assert.match(text(cards[4]), /PublishingNeeds setup.*public site URL/);
     page.stop();
   }
 });

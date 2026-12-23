@@ -61,9 +61,7 @@ fn main() {
                 assert_ne!(Some(key), production.pointer("/plugins/updater/pubkey").and_then(serde_json::Value::as_str), "Staging must not use production updater key");
             }
         }
-    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
-        && std::env::var_os("CARGO_FEATURE_LOCAL_STACK").is_some()
-    {
+    } else if std::env::var_os("CARGO_FEATURE_LOCAL_STACK").is_some() {
         // Bare Cargo has no Tauri CLI hook to prepare the runtime payload.
         let mut config = local_config;
         config["bundle"]["resources"] = serde_json::Value::Null;

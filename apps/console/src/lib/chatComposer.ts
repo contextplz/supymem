@@ -39,19 +39,30 @@ export function readChatDraft(storage: ChatDraftStorage | null, key: string | nu
   catch { return ""; }
 }
 
-export function writeChatDraft(storage: ChatDraftStorage | null, key: string | null, draft: string): void {
+/** A plain edit has no receipt. A submitted draft can be reconciled after a reload. */
+export function chatDraftRequest(storage: ChatDraftStorage | null, key: string | null): string | null {
+  try { return key ? storage?.getItem(`${key}.request`) || null : null; }
+  catch { return null; }
+}
+
+export function writeChatDraft(storage: ChatDraftStorage | null, key: string | null, draft: string, request?: string | null): void {
   try {
     // ponytail: drafts over the entry input limit stay memory-only; use IndexedDB if larger inputs are supported.
     if (!key || !storage || draft.length > CHAT_DRAFT_MAX_CHARS) return;
-    if (draft) storage.setItem(key, draft);
-    else storage.removeItem(key);
+    storage.removeItem(`${key}.request`);
+    if (draft) {
+      storage.setItem(key, draft);
+      if (request) storage.setItem(`${key}.request`, request);
+    } else storage.removeItem(key);
   } catch { /* Storage denial must not block typing. */ }
 }
 
 /** An older in-flight send must never erase text entered after reconnect. */
-export function clearChatDraftIfMatches(storage: ChatDraftStorage | null, key: string | null, sent: string): void {
+export function clearChatDraftIfMatches(storage: ChatDraftStorage | null, key: string | null, sent: string, request?: string | null): void {
   try {
-    if (key && storage?.getItem(key) === sent) storage.removeItem(key);
+    if (key && storage?.getItem(key) === sent && (!request || chatDraftRequest(storage, key) === request)) {
+      writeChatDraft(storage, key, "");
+    }
   } catch { /* Best effort; the visible send result remains authoritative. */ }
 }
 

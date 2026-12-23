@@ -294,6 +294,11 @@ def test_chat_fills_only_the_requested_private_copy_without_editing_the_idea(tmp
     async def run(draft, body, workspace, vid):
         assert workspace == venture["workspace_id"] and vid == venture["id"]
         opened.append(body)
+        if body.on_site:
+            draft.status.state = "waiting"
+            draft.status.message = "Open the form in Chrome and sign in yourself if needed."
+            draft.prepared.set()
+            return
         draft.status.state = "ready"
         draft.status.message = "Filled 2 of 6 fields. Nothing was submitted."
         draft.status.answers = [{"label": "Company name", "value": "MenuSnap"}]
@@ -315,5 +320,22 @@ def test_chat_fills_only_the_requested_private_copy_without_editing_the_idea(tmp
         assert "Filled 2" in answer and "MenuSnap" in answer and "Funding" in answer
     assert len(opened) == 1 and not opened[0].url
     assert "Alex Shah" in opened[0].facts and "Review invoices" not in opened[0].facts
+    def send(nonce, text):
+        answer = client.post(path, json={**payload, "idempotency_key": nonce, "message": text})
+        assert answer.status_code == 200
+        return answer.json()["body_md"]
+
+    link = "https://forms.example.org/apply"
+    company = "MenuSnap makes accessible menus."
+    request = f"Fill the original application at {link}."
+    send("denied", request + " Do not open Chrome. Facts: " + company)
+    assert len(opened) == 1
+    assert "Filled 2" in send("ordinary", f"Fill the application at {link}. Facts: {company}")
+    assert len(opened) == 2 and not opened[-1].on_site
+    for _ in range(2):
+        reply = send("online", request + " Facts: " + company)
+        assert "Fill a form" in reply and "sign in" in reply and "Filled" not in reply
+    assert len(opened) == 3 and opened[-1].on_site
+    assert (opened[-1].url, opened[-1].facts) == (link, company)
     with db()() as session:
         assert session.query(IdeaRevision).count() == before

@@ -43,6 +43,62 @@ def confirm(client, proposal):
     return response.json()
 
 
+def confirm_startup_brief(client, vid):
+    from tests.security.test_durable_journey_boundary import run_queued
+    run_queued("idea.clarify_turn")
+    opened = client.post(f"/ventures/{vid}/idea/sessions").json()
+    session_url = f"/ventures/{vid}/idea/sessions/{opened['id']}"
+    if opened["state"] != "reviewing":
+        result = client.post(session_url + "/propose")
+        assert result.status_code == 200, result.text
+        run_queued("idea.clarify_turn")
+    saved = client.get(session_url).json()
+    result = client.post(session_url + "/confirm", json={"revision_id": saved["current_revision"]["id"],
+        "start_research": False})
+    assert result.status_code == 200, result.text
+
+
+def review_market(client, vid, *, prefilled=False):
+    """Use the same revision-bound answers and priority choice as the desktop."""
+    url = f"/ventures/{vid}/context"
+    answers = {
+        "making": "Booking software for rehearsal studios",
+        "audience": "Studio managers",
+        "problem": "Two bands can book the same room when the studio uses paper calendars.",
+        "progress": "We built a prototype and have two trial studios.",
+    }
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    review = response.json()
+    while question := review["question"]:
+        field = question["field"]
+        assert field in answers, question
+        response = client.post(url + "/answer", json={"revision": review["revision"],
+            "field": field, "value": answers.pop(field)})
+        assert response.status_code == 200, response.text
+        review = response.json()
+    assert not review["complete"] and not review["priorities"]
+    if prefilled:
+        assert review["priority_text"] == "Research my market"
+    response = client.post(url + "/priorities", json={"revision": review["revision"],
+        "text": review["priority_text"] if prefilled else "Research competitors in my market"})
+    assert response.status_code == 200, response.text
+    assert response.json()["complete"] and response.json()["priorities"] == ["market_insights"]
+    assert response.json()["next_href"] == f"/v/{vid}/research"
+    assert _dashboard_next_step(client, vid)["key"] == "research.start"
+
+
+def approve_research(client, vid, revision_id):
+    url = f"/ventures/{vid}/research/dossier/regenerate"
+    body = {"request_key": "review-bookflow", "expected_revision_id": revision_id}
+    response = client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json().get("job_id"), response.text
+    assert client.post(url, json=body).json() == response.json()
+    assert _dashboard_next_step(client, vid)["key"] == "research.running"
+    return response.json()["job_id"]
+
+
 @pytest.mark.parametrize("text", [
     "A tool for structural engineers to catch errors in construction drawings before tender",
     "I want to build a tool for structural engineers to catch errors in construction drawings before tender",
@@ -114,8 +170,8 @@ def test_website_default_corrections_sources_and_missing_question(client, monkey
     assert client.get(f"/ventures/{vid}/idea/sessions/{idea.id}").json()["current_revision"]["structured"]["offer"] == "Lesson bookings for independent tutors."
 
 
-@pytest.mark.parametrize("model", [False, True])
-def test_website_prefilled_clarifier_only_asks_missing_field(client, monkeypatch, model):
+@pytest.mark.parametrize("model, skip_validation", [(False, False), (False, True), (True, True)])
+def test_website_prefilled_clarifier_only_asks_missing_field(client, monkeypatch, model, skip_validation):
     from tests.unit.intake.test_website import HTML, URL
     from app.intake.smart import classify_fallback
     from app.idea.service import open_session
@@ -129,7 +185,14 @@ def test_website_prefilled_clarifier_only_asks_missing_field(client, monkeypatch
     with db()() as session:
         venture = session.get(Venture, response.json()["id"])
         session.expunge(venture)
-    monkeypatch.setattr("app.idea.service._chat_entry_deferred", lambda *args: True)
+    if skip_validation:
+        from app.authz.workspace import subject_person_id
+        from app.ventures import journey_overrides
+        actor = subject_person_id(None)
+        card = journey_overrides.prepare(venture.id, "journey.skip_step",
+            {"step": "validation", "why": "Just review the facts from my site."}, actor)
+        proposal = card["actions"][0]["confirmation"]["resulting_state"]
+        journey_overrides.apply(venture.id, "journey.skip_step", proposal["proposal_id"], actor)
     if model:
         from tests.idea_fixtures import completion, install_provider
         def reply(messages, kwargs):
@@ -144,14 +207,22 @@ def test_website_prefilled_clarifier_only_asks_missing_field(client, monkeypatch
             response.choices[0].message.content = json.dumps(body)
             return response
         install_provider(monkeypatch, reply)
-    opened = open_session(venture=venture, prefill_answers=intake["prefill_answers"], website_answers=intake["website_answers"],
+    brief = dict(venture=venture, prefill_answers=intake["prefill_answers"], website_answers=intake["website_answers"],
         intake_idea=intake["extracted"]["idea"], intake_text="Lesson bookings from my website")
-    run_queued("idea.clarify_turn")
+    opened = open_session(**brief)
+    assert opened["initial_job_id"] and not opened["initialization_error"]
+    assert open_session(**brief)["initial_job_id"] is None
+    assert run_queued("idea.clarify_turn") == opened["initial_job_id"]
     saved = client.get(f"/ventures/{venture.id}/idea/sessions/{opened['id']}").json()
-    assert "Who is it for?" not in saved["turns"][-1]["text"]
+    assert [t["text"] for t in saved["turns"] if t["role"] == "founder"] == [brief["intake_text"]]
+    assert all("Who is it for?" not in t["text"] for t in saved["turns"])
     assert saved["current_revision"]["structured"]["customer"] == "independent tutors"
     assert saved["current_revision"]["structured"]["pricing_hypothesis"] == intake["website_answers"]["pricing_hypothesis"]
-    if not model:
+    from app.core.local_mode import is_local
+    if is_local() and not skip_validation:
+        assert saved["state"] == "validating" and saved["turns"][-1]["kind"] == "question"
+        assert any(t["kind"] == "proposal" for t in saved["turns"])
+    elif not model:
         assert saved["state"] == "reviewing" and saved["turns"][-1]["kind"] == "proposal"
     if model:
         from app.idea.service import post_message
@@ -180,8 +251,8 @@ def test_website_correction_boundary_rejects_new_fields(client, monkeypatch):
 
 @pytest.mark.parametrize("path,key", [("startup", "research.start"), ("gtm", "research.start"), ("research", "research.start")])
 def test_dashboard_calls_founder_guidance_for_canonical_intake_path(client, monkeypatch, path, key):
+    from app.core.local_mode import is_local
     from app.db.models import Job
-    from app.db.supymem_models import IdeaSession
     from app.state import db
     stub(monkeypatch, decision(path, url="https://bookflow.example.com" if path == "gtm" else None,
         prefill={"customer": "Studio managers", "offer": "Booking software"}))
@@ -189,13 +260,14 @@ def test_dashboard_calls_founder_guidance_for_canonical_intake_path(client, monk
         "Only research booking software for rehearsal studios" if path == "research" else
         "Build a startup offering booking software for rehearsal studios")
     receipt = confirm(client, preview(client, text)["proposal"])
-    with db()() as session:
-        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == receipt["venture_id"]))
-        if idea:
-            idea.state, idea.confirmed_revision_id = "confirmed", idea.current_revision_id
-        for job in session.scalars(select(Job).where(Job.venture_id == receipt["venture_id"])):
-            job.status = "succeeded"
-        session.commit()
+    vid = receipt["venture_id"]
+    if path == "startup":
+        confirm_startup_brief(client, vid)
+    if is_local():
+        assert _dashboard_next_step(client, vid)["key"] == "venture.context"
+        review_market(client, vid, prefilled=path == "research")
+        with db()() as session:
+            assert not list(session.scalars(select(Job.kind).where(Job.venture_id == vid, Job.status != "succeeded")))
     response = client.get(f"/ventures/{receipt['venture_id']}/dashboard")
     assert response.status_code == 200, response.text
     assert response.json()["next_step"]["key"] == key
@@ -203,6 +275,7 @@ def test_dashboard_calls_founder_guidance_for_canonical_intake_path(client, monk
 
 @pytest.mark.parametrize("path", ["gtm", "landing_gtm"])
 def test_existing_site_is_recorded_and_never_offers_build(client, monkeypatch, path):
+    from app.core.local_mode import is_local
     from app.chat.recovery import external_site
     from app.db.models import Venture
     from app.state import db
@@ -217,6 +290,12 @@ def test_existing_site_is_recorded_and_never_offers_build(client, monkeypatch, p
     vid = receipt["venture_id"]
     assert external_site(vid)["url"] == "https://bookflow.example.com"
     assert not external_site(vid).get("verified", False)
+    if is_local():
+        monkeypatch.setenv("EMAIL_PROVIDER", "log")
+        assert _dashboard_next_step(client, vid)["key"] == "venture.context"
+        review_market(client, vid)
+        idea = client.post(f"/ventures/{vid}/idea/sessions").json()
+        approve_research(client, vid, idea["current_revision"]["id"])
     assert _dashboard_next_step(client, vid)["key"] == "research.running"
     from app.intake.assets import get_site
     assert get_site(vid)["site"]["status"] == "verified"
@@ -227,6 +306,7 @@ def test_existing_site_is_recorded_and_never_offers_build(client, monkeypatch, p
 
 
 def test_research_to_startup_reroute_uses_current_direction_and_forks_review(client, monkeypatch):
+    from app.core.local_mode import is_local
     from app.db.models import Job, Venture
     from app.db.supymem_models import ClarifierTurn, IdeaSession
     from app.state import db
@@ -236,6 +316,10 @@ def test_research_to_startup_reroute_uses_current_direction_and_forks_review(cli
     with db()() as session:
         old = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == first["venture_id"]))
         old_id, confirmed_revision = old.id, old.confirmed_revision_id
+    if is_local():
+        monkeypatch.setenv("EMAIL_PROVIDER", "log")
+        review_market(client, first["venture_id"], prefilled=True)
+        approve_research(client, first["venture_id"], confirmed_revision)
     stub(monkeypatch, decision("startup", url=None, prefill=answers))
     direction = "Change path to a startup and build this business after research"
     changed = preview(client, direction, target_venture_id=first["venture_id"], use_original=True)["proposal"]
@@ -290,23 +374,48 @@ def test_full_doc_and_prefill_are_saved_before_bounded_first_question(client, mo
 
 
 def test_research_button_confirms_saved_brief_and_queues_only_research(client, monkeypatch):
+    from app.core.local_mode import is_local
     from app.db.models import Job
     from app.db.supymem_models import IdeaSession, ValidationRun
     from app.state import db
-    stub(monkeypatch, decision("research", url=None, prefill={"customer": "Studio managers", "offer": "Booking software"}))
+    from tests.company_os_harness import configure_local_test_model
     proposal = preview(client, "Only research a booking startup for rehearsal studio managers")["proposal"]
+    assert proposal["intake_path"] == "research"
+    # Even with an available model, "only research" does not approve an experiment.
+    configure_local_test_model()
     with db()() as session:
         assert session.scalar(select(func.count()).select_from(Job)) == 0
+    monkeypatch.setenv("EMAIL_PROVIDER", "log")
     receipt = confirm(client, proposal)
+    vid = receipt["venture_id"]
     with db()() as session:
         idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == receipt["venture_id"]))
         assert idea.state == "confirmed"
+        revision_id = idea.confirmed_revision_id
         assert session.scalar(select(func.count()).select_from(ValidationRun)) == 0
-        assert list(session.scalars(select(Job.kind).where(Job.venture_id == receipt["venture_id"]))) == ["research.deep"]
+        if is_local():
+            assert list(session.scalars(select(Job.kind).where(Job.venture_id == vid))) == []
+    if is_local():
+        assert "research brief" in receipt["message"] and "queued" not in receipt["message"]
+        message = client.get(f"/ventures/{vid}/chat").json()["items"][-1]
+        assert message["actions"][0]["action"] == "startup.review"
+        assert _dashboard_next_step(client, vid)["key"] == "venture.context"
+        blocked = client.post(f"/ventures/{vid}/research/dossier/regenerate", json={"request_key": "review-bookflow"})
+        assert blocked.status_code == 409 and blocked.json()["detail"]["error"]["code"] == "startup_review_required"
+        review_market(client, vid, prefilled=True)
+        with db()() as session:
+            assert list(session.scalars(select(Job.kind).where(Job.venture_id == vid))) == []
+        job_id = approve_research(client, vid, revision_id)
     assert confirm(client, proposal) == receipt
     reloaded = client.post(f"/ventures/{receipt['venture_id']}/idea/sessions")
     assert reloaded.status_code == 201, reloaded.text
     assert reloaded.json()["initial_job_id"] is None and reloaded.json()["initialization_error"] is None
+    with db()() as session:
+        jobs = list(session.scalars(select(Job).where(Job.venture_id == vid)))
+        assert [job.kind for job in jobs] == ["research.deep"]
+        assert json.loads(jobs[0].payload_json)["revision_id"] == revision_id
+        if is_local():
+            assert jobs[0].id == job_id
 
 
 @pytest.mark.parametrize("path", ["clarify", "multiple_ideas", "refuse"])
@@ -674,6 +783,7 @@ def test_duplicate_chosen_name_receipt_uses_saved_unique_name(client, monkeypatc
 
 
 def test_scoped_intake_does_not_change_sibling_venture_intent(client, monkeypatch):
+    from app.core.local_mode import is_local
     from app.db.models import Venture
     from app.idea.service import _project_intent
     from app.intake.application import apply
@@ -681,6 +791,12 @@ def test_scoped_intake_does_not_change_sibling_venture_intent(client, monkeypatc
     from core.clock import utcnow
     stub(monkeypatch, decision("gtm"))
     receipt = confirm(client, preview(client)["proposal"])
+    vid = receipt["venture_id"]
+    if is_local():
+        monkeypatch.setenv("EMAIL_PROVIDER", "log")
+        review_market(client, vid)
+        idea = client.post(f"/ventures/{vid}/idea/sessions").json()
+        approve_research(client, vid, idea["current_revision"]["id"])
     with db()() as session:
         session.add(Venture(id="ven_sibling_intake", workspace_id=receipt["workspace_id"], name="Internal board",
             raw_idea="Internal booking board for my team", stage="draft", autonomy_level="L1", created_at=utcnow(), updated_at=utcnow()))
@@ -772,6 +888,7 @@ def test_reentry_preserves_existing_audit_assets_and_subject_bound_preview(clien
 
 @pytest.mark.parametrize("path", ["gtm", "landing_gtm", "repo_build"])
 def test_existing_assets_confirm_a_research_brief_without_a_validation_verdict(client, monkeypatch, path):
+    from app.core.local_mode import is_local
     from app.db.models import Job
     from app.db.supymem_models import IdeaSession, ValidationRun
     from app.state import db
@@ -782,11 +899,22 @@ def test_existing_assets_confirm_a_research_brief_without_a_validation_verdict(c
     proposal = preview(client, "Our booking software for studios already exists")['proposal']
     assert proposal["route"] == ("startup" if path == "repo_build" else "gtm")
     receipt = confirm(client, proposal)
+    vid = receipt["venture_id"]
+    if is_local() and path == "repo_build":
+        confirm_startup_brief(client, vid)
     with db()() as session:
-        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == receipt["venture_id"]))
+        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == vid))
         assert idea.state == "confirmed" and idea.confirmed_by_person_id
+        revision_id = idea.confirmed_revision_id
         assert session.scalar(select(func.count()).select_from(ValidationRun)) == 0
-        assert list(session.scalars(select(Job.kind).where(Job.venture_id == receipt["venture_id"]))) == ["research.deep"]
+        if is_local():
+            assert session.scalar(select(Job.id).where(Job.venture_id == vid, Job.kind == "research.deep")) is None
+    if is_local():
+        monkeypatch.setenv("EMAIL_PROVIDER", "log")
+        review_market(client, vid)
+        approve_research(client, vid, revision_id)
+    with db()() as session:
+        assert list(session.scalars(select(Job.kind).where(Job.venture_id == vid, Job.kind != "idea.clarify_turn"))) == ["research.deep"]
 
 
 def test_unsure_interested_founder_gets_three_directions_without_a_venture(client):

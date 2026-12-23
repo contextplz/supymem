@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from tests.company_os_harness import company_os_test_client, load_company_os_app
 
@@ -649,7 +648,9 @@ def test_unreadable_keys_are_named_only_after_key_storage_finishes_opening(vault
     if section == "smtp":
         local_secrets.update_settings("smtp", {"host": "smtp.owner.test"}, {"password": domain + " private"})
         field = "password"
-        view = lambda: _view("smtp", local_secrets.read_settings("smtp"))
+
+        def view():
+            return _view("smtp", local_secrets.read_settings("smtp"))
     else:
         save_settings(provider="openai", base_url="https://api.openai.com/v1", api_key=domain + " private", models={"chat": "your-model"})
         field = "api_key"
@@ -906,6 +907,46 @@ def test_catalog_offers_connection_specific_help_and_conditional_fields(local_se
     assert sections["publishing"]["provider_urls"]["s3"].startswith("https://console.aws.amazon.com/")
     assert client.get("/local/settings/publishing").json()["missing"] == ["provider"]
     assert all(not field["required"] for field in publishing.values() if field.get("providers"))
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "openai_compatible"])
+def test_list_my_models_before_choosing_one_without_changing_settings(local_settings, monkeypatch, provider):
+    import httpx
+    from openai import _base_client
+    from app.core import providers_local
+    from llm_gateway import provider_foundry
+
+    client, _, _ = local_settings
+    client.app.include_router(providers_local.router)
+    seen = []
+
+    sdk_httpx = getattr(_base_client, "httpx", None) or _base_client.httpx2
+
+    def respond(request, transport=sdk_httpx):
+        seen.append((request.method, request.url.path))
+        return transport.Response(200, request=request, json={"object": "list", "data": [
+            {"id": name, "object": "model"} for name in
+            ("alpha", "test-private-value", "beta", "alpha", "bad id")]})
+
+    async def send(_, request, **kwargs):
+        return respond(request, httpx)
+
+    monkeypatch.setattr(provider_foundry, "_http_client",
+                        lambda hooks: sdk_httpx.AsyncClient(transport=sdk_httpx.MockTransport(respond)))
+    if provider == "anthropic":
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setenv("LLM_CASSETTE_MODE", "off")
+    monkeypatch.delenv("LLM_OFFLINE", raising=False)
+    before = client.get("/local/providers").json()
+    config = {"provider": provider, "api_key": "test-private-value"}
+    if provider == "openai_compatible":
+        config["base_url"] = "http://localhost:11434/v1"
+    result = client.post("/local/providers/models", json=config)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"models": ["alpha", "beta"]}
+    assert result.headers["cache-control"] == "no-store"
+    assert seen == [("GET", "/v1/models")]
+    assert client.get("/local/providers").json() == before
 
 
 def _assert_imported_provider_becomes_ready_after_saved_test(client, monkeypatch):

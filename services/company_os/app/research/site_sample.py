@@ -1,8 +1,9 @@
 """Bounded samples of public sites. Search results supply URLs, never evidence."""
 import asyncio
-from collections import Counter
-from itertools import islice
 import re
+from collections import Counter
+from collections.abc import Callable
+from itertools import islice
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -89,26 +90,33 @@ def _clip(text: str, start: int, end: int) -> str:
 
 
 def _evidence_passages(text: str, audience: str, condition: str) -> str:
-    """Find relevant passages, not verdicts. Return only original, contiguous text between gaps."""
+    """Rank passages for the reader. Keep quotes verbatim and show gaps explicitly."""
     def terms(value: str) -> set[str]:
-        # Short prefixes let related words like approve and approval select the same passage.
-        return {word.casefold() for word in re.findall(r"\b(?:[A-Z]{2,3}\b|[^\W\d_]{4,5})", value)}
+        # Match UK with U.K. and approve with approval, without changing the source.
+        words = re.findall(r"\b(?:(?:[A-Z]\.){2,3}|[A-Z]{2,3}\b|[^\W\d_]{4,6})", value)
+        return {word.replace(".", "").casefold() for word in words}
 
-    spans = [(0, 500), (len(text) - 400, len(text))]
-    windows = [(i, terms(text[i:i + 220])) for i in range(0, len(text), 220)]
-    # Prefer distinctive terms over repeated navigation and category labels.
+    spans = [(0, 440), (len(text) - 240, len(text))]
+    # Overlap so a heading and its description can fall on either side of a boundary.
+    windows = [(i, terms(text[i:i + 300])) for i in range(0, len(text), 80)]
     frequency = Counter(word for _, words in windows for word in words)
     business = terms(audience)
-    # A business may name its city without naming the country in the query.
-    location = re.search(r"\b(?:based in|headquartered in|located in|head office in)\b", text, re.I)
+    signal = terms(condition) - business - {"they", "that", "their", "these", "with", "from", "your"}
+    location = re.search(r"\b(?:based in|headquartered in|located|head office in)\b", text, re.I)
     if location:
-        spans.append((max(0, location.start() - 100), location.start() + 120))
-    for wanted, padding in ((terms(condition) - business, 110), (business, 0 if location else 110)):
-        start, found = max(windows, key=lambda item: sum(1 / frequency[w] for w in wanted & item[1]))
+        spans.append((max(0, location.start() - 110), location.start() + 170))
+    # At most three middle passages. Prefer a company's own description to later news and links.
+    for wanted in (business, signal, signal):
+        if len(spans) == 5:
+            break
+        def score(item: tuple[int, set[str]], wanted=wanted) -> float:
+            start, found = item
+            return sum(1 + 1 / frequency[w] for w in wanted & found) / (1 + start / len(text))
+
+        start, found = max(windows, key=score, default=(0, set()))
         if wanted & found:
-            spans.append((max(0, start - padding), start + 220 + padding))
-            for left, right in spans:
-                business -= terms(text[left:right])
+            spans.append((max(0, start - 30), start + 330))
+            windows = [item for item in windows if abs(item[0] - start) >= 300]
     merged = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
@@ -134,23 +142,44 @@ def _passages(text: str, phrase: str, query: str = "") -> str:
     return " … ".join((_clip(text, 0, 1000), middle, tail))
 
 
-async def read_sites(query: str, limit: int) -> list[dict]:
-    """Read up to 20 distinct sites. Only unbilled reads can replace failed pages."""
+async def read_site(query: str, url: str, deadline: float | None = None) -> dict | None:
+    """Read one approved URL. Search snippets are never included in the evidence."""
     from app.autopilot.outreach import _AGGREGATORS
     from app.signals.local_reader import site_sample_html
 
-    if limit <= 0 or not query.strip():
-        return []
-    limit = min(limit, 20)
-    deadline = asyncio.get_running_loop().time() + 60
+    if not _domain(url):
+        return None
+    signal = re.search(r'for the phrase [“"]([^”"]{1,64})[”"]', query, re.I)
+    phrase = signal[1] if signal else ""
+    remaining = 8 if deadline is None else min(8, deadline - asyncio.get_running_loop().time())
+    if remaining <= 0:
+        return None
+    try:
+        async with asyncio.timeout(remaining):
+            token = site_sample_html.set(True)
+            try:
+                page = await local_providers.fetch_page(url, timeout_s=remaining, main_only=False)
+            finally:
+                site_sample_html.reset(token)
+        metadata = getattr(page, "metadata", {})
+        final = metadata.get("url", metadata.get("sourceURL", url))
+        if not (domain := _domain(final)) or domain in _AGGREGATORS or not page.strip():
+            return None
+        title, text = _excerpt(page, final, metadata)
+        if text and classify(final, title) == "company":
+            return {"url": final, "title": _clip(_plain(title), 0, 200), "excerpt": _passages(text, phrase, query)}
+    except (ValueError, OSError, httpx.HTTPError, etree.ParserError):
+        return None
+    return None
+
+
+async def _searches(query: str, limit: int, deadline: float):
+    """Yield a second pool only on the built-in provider and only when requested."""
     settings = local_providers._values()
     provider = settings.get("provider") or "builtin"
     segment = _segment(query.strip())
-    signal = re.search(r'for the phrase [“"]([^”"]{1,64})[”"]', query, re.I)
-    phrase = signal[1] if signal else ""
     # Preserve configured search limits for providers that bill by batch or cap result counts.
     pool = 2 * limit if provider in {"builtin", "openai"} else limit
-    attempts = limit if settings.get("firecrawl_url") or provider in {"tavily", "firecrawl"} else 2 * limit
     queries = [f"{segment} official websites"]
     if provider == "openai":
         queries = [f"Find {pool} distinct official websites for {segment}. "
@@ -158,42 +187,8 @@ async def read_sites(query: str, limit: int) -> list[dict]:
     elif provider == "builtin":
         queries.append(segment)
 
-    async def read(url: str) -> dict | None:
-        remaining = min(8, deadline - asyncio.get_running_loop().time())
-        if remaining <= 0:
-            return None
-        try:
-            async with asyncio.timeout(remaining):
-                token = site_sample_html.set(True)
-                try:
-                    page = await local_providers.fetch_page(url, timeout_s=remaining, main_only=False)
-                finally:
-                    site_sample_html.reset(token)
-            metadata = getattr(page, "metadata", {})
-            final = metadata.get("url", metadata.get("sourceURL", url))
-            if not (domain := _domain(final)) or domain in _AGGREGATORS or not page.strip():
-                return None
-            title, text = _excerpt(page, final, metadata)
-            if text and classify(final, title) == "company":
-                return {"url": final, "title": _clip(_plain(title), 0, 200), "excerpt": _passages(text, phrase, query)}
-        except (ValueError, OSError, httpx.HTTPError, etree.ParserError):
-            return None
-        return None
-
-    results = {}
-    attempted = set()
-
-    def candidates(hits):
-        for hit in hits:
-            url = hit.get("url") if isinstance(hit, dict) else None
-            domain = _domain(url)
-            if (domain and domain not in attempted and domain not in results and domain not in _AGGREGATORS
-                    and classify(url, str(hit.get("title") or "")) == "company"):
-                attempted.add(domain)
-                yield url
-
     for index, search in enumerate(queries):
-        if len(results) >= limit or len(attempted) >= attempts or deadline <= asyncio.get_running_loop().time():
+        if deadline <= asyncio.get_running_loop().time():
             break
         if index and (local_providers._values().get("provider") or "builtin") != "builtin":
             break
@@ -205,13 +200,64 @@ async def read_sites(query: str, limit: int) -> list[dict]:
                 if index:
                     break  # Optional built-in expansion must not discard earlier reads.
                 raise
-        urls = candidates(hits)
-        while batch := list(islice(urls, min(2, limit - len(results), attempts - len(attempted)))):
-            for row in await asyncio.gather(*(read(site) for site in batch), return_exceptions=True):
+        yield hits
+        if any(item.get("reason") in {"search_engine_limited", "search_budget_exhausted"} for item in diagnostics.values()):
+            break
+
+
+def _candidates(hits, seen: set[str]):
+    from app.autopilot.outreach import _AGGREGATORS
+
+    for hit in hits:
+        url = hit.get("url") if isinstance(hit, dict) else None
+        domain = _domain(url)
+        if (domain and domain not in seen and domain not in _AGGREGATORS
+                and classify(url, str(hit.get("title") or "")) == "company"):
+            seen.add(domain)
+            yield url
+
+
+async def candidates(query: str, limit: int, exclude: set[str]) -> list[str]:
+    """Find distinct businesses once for the whole screen, without selecting on the answer."""
+    deadline = asyncio.get_running_loop().time() + 60
+    urls = []
+    seen = set(exclude)
+    async for hits in _searches(query, limit, deadline):
+        urls.extend(islice(_candidates(hits, seen), limit - len(urls)))
+        if len(urls) >= limit:
+            break
+    return urls
+
+
+async def read_sites(query: str, limit: int, screened: list[str] | None = None,
+                     active: Callable[[], bool] | None = None) -> list[dict]:
+    """A founder-specified screen counts every attempt, even for unbilled, unreadable pages."""
+    if limit <= 0 or not query.strip() or active and not active():
+        return []
+    limit = min(limit, 20)
+    deadline = asyncio.get_running_loop().time() + 60
+    settings = local_providers._values()
+    provider = settings.get("provider") or "builtin"
+    paid = settings.get("firecrawl_url") or provider in {"tavily", "firecrawl"}
+    attempts = limit if paid or screened is not None else 2 * limit
+    screened = [] if screened is None else screened
+    results = {}
+    seen = set(screened)
+    async for hits in _searches(query, limit, deadline):
+        urls = _candidates(hits, seen)
+        while batch := list(islice(urls, min(2, limit - len(results), attempts - len(screened)))):
+            if active and not active():
+                return []
+            screened.extend(_domain(url) for url in batch)
+            for row in await asyncio.gather(*(read_site(query, url, deadline) for url in batch), return_exceptions=True):
                 if isinstance(row, BaseException):
                     raise row
                 if row:
-                    results.setdefault(_domain(row["url"]), row)
-        if any(item.get("reason") in {"search_engine_limited", "search_budget_exhausted"} for item in diagnostics.values()):
+                    domain = _domain(row["url"])
+                    seen.add(domain)
+                    results.setdefault(domain, row)
+        if len(results) >= limit or len(screened) >= attempts:
             break
+        if active and not active():
+            return []
     return list(results.values())

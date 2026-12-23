@@ -67,18 +67,23 @@ test("your capabilities screen keeps shipped switches and omits features without
   }
 });
 
-function harness(response, local = true) {
+function harness(response, local = true, browser = {}) {
   const exports = {}, states = [], effects = [], calls = [];
   let hook = 0;
   vm.runInNewContext(ts.transpileModule(readFileSync(join(__dirname, "CapabilitiesView.tsx"), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-  }).outputText, { exports, Set, require(name) {
+  }).outputText, { exports, Set, ...browser, require(name) {
     if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
     if (name === "react") return {
       useState(initial) { const index = hook++; if (!(index in states)) states[index] = initial;
         return [states[index], value => { states[index] = typeof value === "function" ? value(states[index]) : value; }]; },
       useRef(initial) { const index = hook++; if (!(index in states)) states[index] = { current: initial }; return states[index]; },
-      useEffect(effect) { const index = hook++; if (!(index in states)) { states[index] = true; effects.push(effect); } },
+      useEffect(effect, deps) {
+        const index = hook++;
+        if (!(index in states) || deps.some((dep, i) => dep !== states[index][i])) {
+          states[index] = deps; effects.push(effect);
+        }
+      },
     };
     if (name === "@/lib/client") return { api: async (path, init = {}) => {
       calls.push({ path, init }); return response(path, init);
@@ -91,15 +96,30 @@ function harness(response, local = true) {
   } });
   const render = () => { hook = 0; return exports.Capabilities(); };
   return { render, calls, page: exports.LocalCapabilities, async load() {
-    render(); effects.splice(0).forEach(effect => effect()); await settle(); return render();
+    render(); effects.splice(0).forEach(effect => effect()); await settle();
+    const tree = render(); effects.splice(0).forEach(effect => effect()); return tree;
   } };
 }
+
+test("opening a mail permission lands on the right switch after capabilities load", async () => {
+  for (const name of ["read_replies", "send_email"]) {
+    const scrolls = [];
+    const app = harness(() => ({ ok: true, data: { capabilities: items() } }), true, {
+      window: { location: { hash: `#${name}-title` } },
+      document: { getElementById: id => ({ scrollIntoView: () => scrolls.push(id) }) },
+    });
+    const tree = await app.load();
+    assert.deepEqual(scrolls, [`${name}-title`]);
+    assert.ok(nodes(tree).some(node => node.props.id === scrolls[0]));
+    assert.equal(app.calls.length, 1);
+  }
+});
 
 test("you can see readiness, switch a feature on and reach its setup for unrelated audiences", async () => {
   for (const audience of ["Factory scheduling", "Weekend gardening"]) {
     const initial = items();
     const app = harness((path, init) => init.method ? { ok: true, data: { ...initial.find(item => item.name === "send_email"),
-      state: "needs_setup", missing: ["App password"], next_step: "Save your App password in Keys and connections > Your outgoing mail." } }
+      state: "needs_setup", missing: ["App password"], next_step: "Save your App password in Keys and connections > Your mail account." } }
       : { ok: true, data: { capabilities: initial } });
     let tree = await app.load();
     assert.equal(nodes(tree).filter(node => node.type === "section").length, Object.keys(SETTINGS).length, audience);
@@ -115,7 +135,9 @@ test("you can see readiness, switch a feature on and reach its setup for unrelat
     assert.ok(nodes(tree).some(node => node.type === "label" && node.props.children.at(-1) === "On"));
     assert.ok(nodes(tree).some(node => node.props["aria-label"] === "Status: Needs setup"));
     assert.match(JSON.stringify(tree), /App password/);
-    assert.ok(nodes(tree).some(node => node.type === "a" && node.props.href === "/settings/local#smtp-title"));
+    const mailLinks = nodes(tree).filter(node => node.type === "a" && node.props.href === "/settings/local#smtp-title");
+    assert.equal(mailLinks.length, 2);
+    assert.ok(mailLinks.every(node => node.props.children === "Your mail account"));
     assert.equal(app.calls[1].path, "/api/local/capabilities/send_email");
     assert.deepEqual(JSON.parse(app.calls[1].init.body), { on: true });
     assert.ok(app.calls.every(call => !call.path.includes(audience)));

@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::supervisor::{terminate_owned_child, unix_new_session, RoleStatus};
 
 const HOST: &str = "127.0.0.1";
+const SERVICE_READY: Duration = Duration::from_secs(120);
 const LAUNCH_LOG_COUNT: usize = 20;
 const LAUNCH_LOG_BYTES: u64 = 2 * 1024 * 1024;
 const LAUNCH_LOG_TOTAL_BYTES: u64 = LAUNCH_LOG_COUNT as u64 * LAUNCH_LOG_BYTES;
@@ -422,6 +423,25 @@ fn migrate_related_dirs(legacy: &std::path::Path, target: &std::path::Path) -> s
     Ok(())
 }
 
+struct Probes {
+    last: Instant,
+    timeouts: [Option<(Instant, u16)>; 2],
+}
+
+impl Probes {
+    fn new() -> Self {
+        Self { last: Instant::now(), timeouts: [None; 2] }
+    }
+
+    // Elapsed time since the previous success includes laptop sleep and time spent
+    // recovering another service. Only an observed run of timeouts counts.
+    fn stalled(&mut self, index: usize, now: Instant) -> bool {
+        let (first, count) = self.timeouts[index].get_or_insert((now, 0));
+        *count += 1;
+        *count >= 3 && now.duration_since(*first) >= Duration::from_secs(60)
+    }
+}
+
 pub(crate) struct LocalStack {
     resource_dir: PathBuf,
     data_dir: PathBuf,
@@ -434,7 +454,7 @@ pub(crate) struct LocalStack {
     ports: [u16; ROLES.len()],
     reserved_ports: Mutex<Option<Result<Vec<TcpListener>, String>>>,
     children: Mutex<Vec<(&'static str, Child)>>,
-    health_checked: Mutex<Instant>,
+    probes: Mutex<Probes>,
     core_restarts: Mutex<VecDeque<Instant>>,
     stderr: Mutex<HashMap<&'static str, StartupStderr>>,
     starting: Mutex<()>,
@@ -474,7 +494,7 @@ impl LocalStack {
             ports,
             reserved_ports: Mutex::new(Some(listeners)),
             children: Mutex::new(Vec::new()),
-            health_checked: Mutex::new(Instant::now()),
+            probes: Mutex::new(Probes::new()),
             core_restarts: Mutex::new(VecDeque::new()),
             stderr: Mutex::new(HashMap::new()),
             starting: Mutex::new(()),
@@ -548,13 +568,9 @@ impl LocalStack {
             .map_err(|error| format!("Your data could not be prepared. {error}"))?;
         self.wait_for_maintenance(&mut maintenance, (started + Duration::from_secs(180)).min(deadline))?;
         log::info!("desktop_startup phase=maintenance_ready ms={}", started.elapsed().as_millis());
-        let startup_deadline = (Instant::now() + Duration::from_secs(60)).min(deadline);
+        let startup_deadline = (Instant::now() + SERVICE_READY).min(deadline);
         let mut worker_deadline = startup_deadline;
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(1))
-            .build().map_err(|error| error.to_string())?;
+        let client = Self::probe_client(3)?;
         if !self.resource_dir.join("console/apps/console/server.js").is_file() {
             return Err("Bundled console/server.js is missing".into());
         }
@@ -578,7 +594,7 @@ impl LocalStack {
                     log::info!("desktop_startup phase=ready role={role} ms={}", started.elapsed().as_millis());
                     if *role == "core" {
                         if let Some(listener) = worker_port.take() {
-                            worker_deadline = (Instant::now() + Duration::from_secs(60)).min(deadline);
+                            worker_deadline = (Instant::now() + SERVICE_READY).min(deadline);
                             self.spawn_role(1, listener, started)?;
                         }
                     }
@@ -597,7 +613,7 @@ impl LocalStack {
         }
         self.check_children()?;
         self.ready.store(true, Ordering::SeqCst);
-        *self.health_checked.lock().map_err(|error| error.to_string())? = Instant::now();
+        *self.probes.lock().map_err(|error| error.to_string())? = Probes::new();
         Ok(())
     }
 
@@ -830,11 +846,9 @@ runpy.run_path(str(root / "launcher.py"), run_name="__main__")
         self.healthy[index].store(false, Ordering::SeqCst);
         let (_, mut child) = children.remove(position);
         self.stop_role(role, &mut child);
-        let client = reqwest::blocking::Client::builder().no_proxy()
-            .redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(1))
-            .build().map_err(|error| error.to_string())?;
+        let client = Self::probe_client(3)?;
         let mut last_error = "Local core stopped responding after repeated restarts".to_string();
-        loop {
+        for _ in 0..3 {
             if role == "core" {
                 let delay = {
                     let mut attempts = self.core_restarts.lock().map_err(|error| error.to_string())?;
@@ -867,21 +881,31 @@ runpy.run_path(str(root / "launcher.py"), run_name="__main__")
             if role != "core" { return Err(error); }
             last_error = format!("Local core stopped responding after repeated restarts: {error}");
         }
+        Err(last_error)
     }
 
     fn wait_for_replacement(&self, index: usize, child: &mut Child, client: &reqwest::blocking::Client) -> Result<(), String> {
         let (role, _, _) = ROLES[index];
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + SERVICE_READY;
         loop {
             if self.stopped.load(Ordering::SeqCst) || self.cancelled.load(Ordering::SeqCst) {
                 return Err("Local startup was cancelled".into());
             }
-            if child_finished(child).map_err(|error| error.to_string())? || Instant::now() >= deadline {
+            if child_finished(child).map_err(|error| error.to_string())? {
                 return Err(format!("Local {role} did not recover"));
             }
             if self.probe_ready(index, client).unwrap_or(false) { return Ok(()); }
+            if Instant::now() >= deadline {
+                return Err(format!("Local {role} did not recover"));
+            }
             thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    fn probe_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
+        reqwest::blocking::Client::builder().no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(seconds))
+            .build().map_err(|error| error.to_string())
     }
 
     fn probe_ready(&self, index: usize, client: &reqwest::blocking::Client) -> Result<bool, reqwest::Error> {
@@ -904,23 +928,22 @@ runpy.run_path(str(root / "launcher.py"), run_name="__main__")
 
     fn check_health(&self) -> Result<(), String> {
         if !self.ready.load(Ordering::SeqCst) { return Ok(()); }
-        let mut checked = self.health_checked.lock().map_err(|error| error.to_string())?;
-        if checked.elapsed() < Duration::from_secs(5) { return Ok(()); }
-        let client = reqwest::blocking::Client::builder().no_proxy()
-            .redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(1))
-            .build().map_err(|error| error.to_string())?;
+        let mut probes = self.probes.lock().map_err(|error| error.to_string())?;
+        if probes.last.elapsed() < Duration::from_secs(5) { return Ok(()); }
+        let client = Self::probe_client(1)?;
         for index in [0, 1] {
             let (role, _, _) = ROLES[index];
             let ready = self.probe_ready(index, &client);
-            if ready.as_ref().is_ok_and(|healthy| *healthy) { continue; }
-            if role == "core" && ready.as_ref().is_err_and(|error| error.is_timeout())
-                && checked.elapsed() < Duration::from_secs(60) { return Ok(()); }
+            if ready.as_ref().is_err_and(|error| error.is_timeout())
+                && !probes.stalled(index, Instant::now()) { continue; }
+            probes.timeouts[index] = None;
+            if matches!(ready, Ok(true)) { continue; }
             let mut children = self.children.lock().map_err(|error| error.to_string())?;
             let position = children.iter().position(|(name, _)| *name == role)
                 .ok_or_else(|| format!("Local {role} is unavailable"))?;
             self.restart_role(index, &mut children, position)?;
         }
-        *checked = Instant::now();
+        probes.last = Instant::now();
         Ok(())
     }
 
@@ -1467,6 +1490,19 @@ def main():
     }
 
     #[test]
+    fn slow_responses_need_both_elapsed_time_and_repeated_misses() {
+        let mut probes = Probes::new();
+        let start = probes.last;
+        assert!(!probes.stalled(0, start));
+        assert!(!probes.stalled(1, start));
+        assert!(!probes.stalled(0, start + Duration::from_secs(30)));
+        assert!(!probes.stalled(0, start + Duration::from_secs(59)));
+        assert!(probes.stalled(0, start + Duration::from_secs(60)));
+        assert!(!probes.stalled(1, start + Duration::from_secs(600)));
+        assert!(probes.stalled(1, start + Duration::from_secs(610)));
+    }
+
+    #[test]
     fn core_restart_backoff_and_rolling_limit() {
         let start = Instant::now();
         let mut attempts = VecDeque::new();
@@ -1542,12 +1578,13 @@ else:
     assert os.environ['APP_ROLE'] == ('worker' if role == 'worker' else 'api')
     assert os.environ['WARDEN_URL'].startswith('http://127.0.0.1:')
     assert os.path.isfile(os.path.join(args.data_dir, 'maintenance'))
-time.sleep(0.8 if role == 'console' else 0.5)
+data = os.environ['COMPANY_OS_DATA_DIR']
 if role == 'worker':
-    data = os.environ['COMPANY_OS_DATA_DIR']
     assert os.path.isfile(os.path.join(data, 'core-ready'))
-    while os.path.exists(os.path.join(data, 'hold-worker')):
-        time.sleep(0.01)
+deadline = time.monotonic() + 20
+while os.path.exists(os.path.join(data, 'hold-' + role)):
+    assert time.monotonic() < deadline
+    time.sleep(0.01)
 if os.path.exists(os.path.join(os.environ['COMPANY_OS_DATA_DIR'], 'fail-' + role)):
     sys.exit(9)
 if role == 'console':
@@ -1597,8 +1634,10 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
             std::env::set_var("SUPYMEM_STARTUP_PRIVATE_FIXTURE", domain);
             let started = Instant::now();
             std::fs::create_dir_all(&stack.data_dir).unwrap();
+            let hold_core = stack.data_dir.join("hold-core");
+            let hold_console = stack.data_dir.join("hold-console");
             let hold_worker = stack.data_dir.join("hold-worker");
-            std::fs::write(&hold_worker, "").unwrap();
+            for marker in [&hold_core, &hold_console, &hold_worker] { std::fs::write(marker, "").unwrap(); }
             thread::scope(|scope| {
                 let boot = scope.spawn(|| stack.start_with_console(|| {
                     let status = stack.status();
@@ -1607,16 +1646,22 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     std::fs::remove_file(&hold_worker).unwrap();
                     Ok(())
                 }));
+                // Prove actual concurrency, independent of how fast this machine imports Python.
+                while ![0, 2, 3].iter().all(|&index| stack.status()[index].owned) {
+                    assert!(started.elapsed() < Duration::from_secs(15), "core, console and bridge must start together");
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(!stack.status()[1].owned);
+                std::fs::remove_file(&hold_core).unwrap();
                 while !stack.status()[0].healthy {
-                    assert!(started.elapsed() < Duration::from_secs(5));
+                    assert!(started.elapsed() < Duration::from_secs(15));
                     thread::sleep(Duration::from_millis(10));
                 }
                 assert!(!stack.status()[2].healthy);
                 assert!(stack.start().unwrap_err().contains("already starting"));
+                std::fs::remove_file(&hold_console).unwrap();
                 boot.join().unwrap().unwrap();
             });
-            println!("cold_start_fixture domain={domain} ms={}", started.elapsed().as_millis());
-            assert!(started.elapsed() < Duration::from_millis(1500), "independent processes must overlap");
             assert_eq!(stack.status().len(), 4, "desktop owns core, worker, console and bridge");
             let bridge = stack.command("bridge", stack.ports[3]);
             let bridge_env = bridge.get_envs().collect::<HashMap<_, _>>();
@@ -1629,11 +1674,18 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
             assert_eq!(std::fs::metadata(&stack.log_path).unwrap().permissions().mode() & 0o777, 0o600);
             {
                 let before_probe = stack.status();
-                std::fs::write(root.join("data/slow-probe-core"), "").unwrap();
-                *stack.health_checked.lock().unwrap() = Instant::now() - Duration::from_secs(5);
+                for role in ["core", "worker"] {
+                    std::fs::write(root.join("data").join(format!("slow-probe-{role}")), "").unwrap();
+                }
+                // A long sleep is not a string of failed probes.
+                stack.probes.lock().unwrap().last = Instant::now() - Duration::from_secs(600);
                 assert!(stack.failure().is_none(), "A temporary probe timeout must not stop your healthy app");
+                assert_eq!(stack.status()[0].pid, before_probe[0].pid, "Core restarted on the first slow response after wake");
+                assert_eq!(stack.status()[1].pid, before_probe[1].pid, "Worker restarted on the first slow response after wake");
                 thread::sleep(Duration::from_secs(2));
+                stack.probes.lock().unwrap().last = Instant::now() - Duration::from_secs(5);
                 assert!(stack.failure().is_none());
+                assert_eq!(stack.probes.lock().unwrap().timeouts, [None; 2]);
                 assert_eq!(stack.status()[0].pid, before_probe[0].pid);
                 assert!(stack.status().iter().all(|role| role.owned && role.healthy));
             }
@@ -1655,7 +1707,11 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
             assert_eq!(restarted[0].pid, original[0].pid);
             assert_eq!(restarted[2].pid, original[2].pid);
             std::fs::write(root.join("data/stalled-worker"), "").unwrap();
-            *stack.health_checked.lock().unwrap() = Instant::now() - Duration::from_secs(5);
+            {
+                let mut probes = stack.probes.lock().unwrap();
+                probes.last = Instant::now() - Duration::from_secs(5);
+                probes.timeouts[1] = Some((Instant::now() - Duration::from_secs(60), 2));
+            }
             assert!(stack.failure().is_none());
             assert_ne!(stack.status()[1].pid, restarted[1].pid);
             assert!(TcpListener::bind((HOST, descendant_port)).is_err());
@@ -1683,7 +1739,11 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
             for (marker, elapsed) in [("stalled-core", 60), ("not-ready-core", 5)] {
                 let original = recovering.status();
                 std::fs::write(root.join("data").join(marker), "").unwrap();
-                *recovering.health_checked.lock().unwrap() = Instant::now() - Duration::from_secs(elapsed);
+                {
+                    let mut probes = recovering.probes.lock().unwrap();
+                    probes.last = Instant::now() - Duration::from_secs(elapsed);
+                    if marker == "stalled-core" { probes.timeouts[0] = Some((probes.last, 2)); }
+                }
                 assert!(recovering.failure().is_none(), "Your saved work should recover without closing your app");
                 let restarted = recovering.status();
                 assert!(restarted.iter().all(|role| role.owned && role.healthy));
@@ -1697,7 +1757,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
             for marker in ["not-ready-core", "fail-core"] {
                 std::fs::write(root.join("data").join(marker), "").unwrap();
             }
-            *rejected.health_checked.lock().unwrap() = Instant::now() - Duration::from_secs(5);
+            rejected.probes.lock().unwrap().last = Instant::now() - Duration::from_secs(5);
             assert!(rejected.failure().unwrap().contains("Retry"));
             assert_eq!(rejected.core_restarts.lock().unwrap().len(), 3);
             assert!(rejected.status().iter().all(|role| !role.owned));

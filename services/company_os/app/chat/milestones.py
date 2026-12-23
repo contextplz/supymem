@@ -7,7 +7,7 @@ from app.chat.navigation_map import in_chat
 import hashlib
 import json
 import re
-from dataclasses import replace
+from contextlib import nullcontext
 from datetime import timedelta
 
 from sqlalchemy import event, func, select
@@ -42,10 +42,11 @@ def _scoped(venture_id: str, key: str) -> str:
     return "chat:" + hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
 
-def bump_milestone(venture_id: str, *, key: str, body_md: str) -> bool:
-    """Rewrite an existing milestone, moving it to today only within the notice cap. False if absent."""
-    with db()() as s:
-        serialize_writes(s, key="chat-notices:" + venture_id)
+def bump_milestone(venture_id: str, *, key: str, body_md: str, session=None) -> bool:
+    """Rewrite one milestone within the notice cap. A supplied session owns the write transaction."""
+    with (nullcontext(session) if session is not None else db()()) as s:
+        if session is None:
+            serialize_writes(s, key="chat-notices:" + venture_id)
         row = s.scalar(select(ChatMessage).where(ChatMessage.idempotency_key == _scoped(venture_id, key)))
         if row is None:
             return False
@@ -56,7 +57,8 @@ def bump_milestone(venture_id: str, *, key: str, body_md: str) -> bool:
         row.body_md = stamp_speaker(scrub(body_md), manager_speaker(venture_id))
         if row.created_at.date() == now.date() or count < DAILY_MESSAGE_LIMIT:
             row.created_at = now
-        s.commit()
+        if session is None:
+            s.commit()
         return True
 
 

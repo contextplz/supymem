@@ -4,13 +4,12 @@ import { useEffect, useState } from "react";
 import { api, verifiedSessionSubject } from "@/lib/client";
 import { desktopInvokeQuiet, desktopInvokeOrThrow, isDesktopShell } from "@/lib/desktop";
 import { isLocalConsole } from "@/lib/localMode";
-import { CODING_AGENTS, OPEN_MAC_APP, codingAgentState, macReportedTools } from "@/lib/codingAgents";
-import { localToolNextStep, type DetectedLocalTool } from "@/lib/localToolGuidance";
+import { CODING_AGENTS, OPEN_MAC_APP, codingAgentState, codingSignIn, macReportedTools } from "@/lib/codingAgents";
+import { localToolNextStep, type DetectedLocalTool as CodingTool } from "@/lib/localToolGuidance";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 import styles from "@/components/marketing/MarketingLab.module.css";
 
 type Consent = Record<string, boolean>;
-type CodingTool = DetectedLocalTool & { unsafe_location?: boolean; unsafe_location_message?: string; candidate?: string; candidate_path?: string; build_blocked_message?: string };
 const CHOICES_LOAD_ERROR = "Your coding tool choices could not be loaded. Select Try again in Settings > Keys and connections > Coding tools.";
 const TOOLS_CHECK_ERROR = "Your coding tools could not be checked. In Settings > Keys and connections > Coding tools, select Re-detect coding tools.";
 const UNSAFE_LOCATION = "Reinstall your coding tool in a folder only you or your administrator can change, then select Re-detect coding tools here.";
@@ -27,34 +26,39 @@ export function CodingAgentTilesView({ consent, tools, busy, error, loading, det
     {error ? <><ErrorNotice error={error} source="connections.coding_agents" /><button type="button" onClick={onRetry}>Try again</button></>
       : <p className="page-loading" role="status">Loading your coding tools. Please wait.</p>}</section> : null;
   return <section aria-labelledby="coding-agents-heading"><h2 id="coding-agents-heading">Coding tools</h2>
-    <p className={styles.muted}>Allowing a tool does not start work. Ask Charlie to build your app when you are ready.</p>
+    <p className={styles.muted}>Ask Charlie to build your app with a tool you allow below. Without a coding subscription, choose <strong>Build with my model</strong> in Builds.</p>
     <div className={styles.connectionsGrid} style={{ alignItems: "start" }}>{CODING_AGENTS.map(agent => {
       const tool = tools?.[agent.name], reported = tool && codingAgentState(tool);
-      const login = { claude: "claude auth login", codex: "codex login", cursor: "cursor-agent login", opencode: "opencode auth login" }[agent.name];
+      const allowed = consent[agent.name] === true;
       const local = isLocalConsole();
       const state = detecting ? "Checking…" : local && !tool ? "Not checked"
         : tool?.unsafe_location ? "Found in an unsafe location"
         : tool?.build_blocked_message ? "Git needed"
         : tool?.candidate ? "Approval needed" : tool?.installed === false ? "Not installed"
-        : reported === "Builds unavailable" ? "Builds unavailable" : reported === "Ready" ? "Ready" : "Sign in needed";
+        : reported === "Builds unavailable" ? "Builds unavailable" : reported === "Ready" ? (allowed ? "Ready" : "Available") : "Sign in needed";
       return <article key={agent.name} className={`${styles.connector} ${styles.connectionTile}`} aria-label={agent.label}>
         <h3>{agent.label}</h3>
         <span role="status" className={`${styles.pill} ${state === "Ready" ? styles.pillLive : styles.pillWarn}`}>{state}</span>
         <p className={styles.muted}>{tool?.unsafe_location ? (tool.unsafe_location_message || UNSAFE_LOCATION)
-          : tool?.build_blocked_message || (state === "Builds unavailable" && tool ? localToolNextStep(tool) : `Use your ${agent.plan} subscription for builds you request.`)}</p>
+          : tool?.build_blocked_message || (state === "Builds unavailable" && tool ? localToolNextStep(tool)
+            : agent.name === "opencode" ? "Use your OpenAI, Anthropic or GitHub Copilot login through OpenCode."
+            : `Use your ${agent.plan} subscription for builds you request.`)}</p>
         {tool?.candidate && <p className={styles.muted}>Review this location: <code>{tool.candidate_path}</code>. {consent[agent.name] ? "Select Check connection to approve it." : "Turn on Allow to approve it."}</p>}
         {(state === "Sign in needed" || state === "Approval needed") && <p className={styles.muted}>
-          In Terminal, run <code>{login}</code> with your own subscription login before you approve the tool.
+          {state === "Approval needed" ? "If needed, sign in from Terminal with " : "Sign in from Terminal with "}<code>{agent.login}</code>.
         </p>}
         <button type="button" className={styles.btn} disabled={busy || tool?.unsafe_location} onClick={() => onConnect(agent.name)}>{checking === agent.name ? "Checking..." : "Check connection"}</button>
         {(checking === agent.name || results[agent.name]) && <p role="status" aria-live="polite">{checking === agent.name ? "Checking your connection..." : results[agent.name]}</p>}
         <label style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 8 }}>
-          <input type="checkbox" role="switch" data-usage-control="connections_action" checked={consent[agent.name] === true} disabled={busy || (consent[agent.name] !== true && state !== "Ready" && !tool?.candidate)}
+          <input type="checkbox" role="switch" data-usage-control="connections_action" checked={allowed} disabled={busy || (!allowed && (tool?.unsafe_location || (reported !== "Ready" && !tool?.candidate)))}
             aria-label={`Allow Charlie to use ${agent.label}`} onChange={event => onConsent(agent.name, event.target.checked)} />
           <span>Allow Charlie to use {agent.label}</span>
         </label>
-        {(!local || tool) && !tool?.unsafe_location && <details><summary>{state === "Builds unavailable" ? "How to build" : "How to sign in"}</summary><p className={styles.muted}>{tool ? localToolNextStep(tool) : OPEN_MAC_APP}</p>
-          <p className={styles.muted}>Your sign-in stays in {agent.label}. Your AI provider key does not connect this coding tool. Supymem never copies your sign-in or switches to API-key billing.</p></details>}
+        {(!local || tool) && !tool?.unsafe_location && <details><summary>{state === "Builds unavailable" ? "How to build" : "How to sign in"}</summary>
+          {state !== "Builds unavailable" && <p className={styles.muted}>{!tool ? OPEN_MAC_APP : reported === "Ready" && allowed ? codingSignIn(agent.name) : localToolNextStep(tool)}</p>}
+          {(!tool?.installed || !tool.cli_path) && <p><a href={agent.guide} target="_blank" rel="noopener noreferrer">{agent.label} installation guide{agent.name === "cursor" && " for Mac"}</a></p>}
+          {agent.name === "opencode" && <p className={styles.muted}>You can try <a href="https://opencode.ai/docs/providers/#copilot" target="_blank" rel="noopener noreferrer">GitHub Copilot Free</a> within its model and usage limits. Choose GitHub Copilot when signing in. Saved API keys in the same OpenCode profile block builds.</p>}
+          <p className={styles.muted}>Your sign-in stays in {agent.label}. Supymem won’t switch this tool to API-key billing.</p></details>}
       </article>;
     })}</div>
     <button type="button" disabled={busy} onClick={onRedetect}>Re-detect coding tools</button>
@@ -106,7 +110,7 @@ export function CodingAgentTiles() {
   async function redetect(provider?: string) {
     if (!subject || busy) return;
     setBusy(true); setError("");
-    setFeedback(previous => ({ subject, checking: provider || null, results: previous?.subject === subject ? previous.results : {} }));
+    setFeedback({ subject, checking: provider || null, results: {} });
     try {
       if (!isDesktopShell() && !isLocalConsole()) throw new Error(OPEN_MAC_APP);
       const allowed = provider && saved?.subject === subject && saved.consent[provider] === true;
@@ -120,7 +124,7 @@ export function CodingAgentTiles() {
           setDetected({ subject, tools });
           const detail = (checked.data as { detail?: { code?: string; message?: string } } | null)?.detail;
           const message = (detail?.code === "coding_tool_not_connected" || detail?.code === "coding_git_not_installed") && typeof detail.message === "string" ? detail.message
-            : "Sign in with your subscription, review the tool location in Settings > Keys and connections > Coding tools, then select Check connection again.";
+            : `${codingSignIn(provider)} Review the tool location and select Check connection again.`;
           setFeedback(previous => ({ subject, checking: null, results: { ...previous?.results, [provider]: message } }));
           return;
         }
@@ -158,7 +162,7 @@ export function CodingAgentTiles() {
 
   async function onConsent(provider: string, allow: boolean) {
     if (!saved || saved.subject !== verifiedSessionSubject() || busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setFeedback(null);
     try {
       const candidate = allow ? detected?.tools?.[provider]?.candidate : undefined;
       const result = await api("/api/ui-config/coding-agents/consent", { method: "POST", body: JSON.stringify({ provider, allow, candidate }) });
@@ -169,16 +173,20 @@ export function CodingAgentTiles() {
         setError(detail.message);
         return;
       }
+      if (!result.ok && result.status === 409 && allow && isLocalConsole()) {
+        setError(`${codingSignIn(provider)} Select Re-detect coding tools, review the location, then turn on Allow again.`);
+        return;
+      }
       if (!result.ok || !consent) throw new Error();
       setSaved({ subject: saved.subject, consent });
       if (isLocalConsole()) {
-        const tools = macReportedTools(await reportedTools());
-        if (saved.subject === verifiedSessionSubject()) setDetected({ subject: saved.subject, tools });
+        const tools = macReportedTools(await reportedTools().catch(() => null));
+        if (saved.subject !== verifiedSessionSubject()) return;
+        setDetected({ subject: saved.subject, tools });
+        if (!tools) setError(TOOLS_CHECK_ERROR);
       }
     } catch {
-      if (saved.subject === verifiedSessionSubject()) setError(allow && isLocalConsole()
-        ? "Sign in with your subscription, then select Re-detect coding tools in Settings > Keys and connections > Coding tools, review the location, and turn on Allow again."
-        : "Your coding tool choice could not be saved. Open Settings > Keys and connections > Coding tools and try again.");
+      if (saved.subject === verifiedSessionSubject()) setError("Your coding tool choice could not be saved. Open Settings > Keys and connections > Coding tools and try again.");
     } finally {
       setBusy(false);
     }

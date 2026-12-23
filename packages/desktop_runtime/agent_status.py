@@ -74,8 +74,9 @@ def stop_probes() -> None:
     global _PROBES_CLOSED
     with _PROBE_LOCK:
         _PROBES_CLOSED = True
-        for process in _PROBES:
+        for process in tuple(_PROBES):
             _stop_probe(process)
+            _PROBES.remove(process)
 
 
 atexit.register(stop_probes)
@@ -370,9 +371,11 @@ def _run_probe(binary, arguments, tracker, cwd, env, expected) -> tuple[int, byt
     finally:
         with _PROBE_LOCK:
             try:
-                _stop_probe(process)
+                # App shutdown may already have stopped this process group.
+                if process in _PROBES:
+                    _stop_probe(process)
+                    _PROBES.remove(process)
                 process.wait(timeout=.5)
-                _PROBES.discard(process)
             finally:
                 process.stdout.close()
 

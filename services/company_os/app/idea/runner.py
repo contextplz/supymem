@@ -517,7 +517,7 @@ def _perform(run_id: str, payload: dict):
                 from app.research.metered import _transmit_with_deadline
                 dial = dict(messages=messages, purpose=PURPOSE, workspace_id=run.workspace_id,
                     tier="pro", max_tokens=MAX_TOKENS, config=override,
-                    response_schema=response_schema(), single_attempt=True, trace_id=run.id,
+                    response_schema=response_schema(snapshot), single_attempt=True, trace_id=run.id,
                     use_workspace_override=False)
                 response = asyncio.run(_transmit_with_deadline(
                     sole.transmit, dial, CLARIFY_TIMEOUT_SECONDS))
@@ -646,6 +646,8 @@ def _apply(run_id: str, payload: dict):
                 structured["_selected_test"] = prior_structured["_selected_test"]
                 if prior_structured.get("_test_requested") is True:
                     structured["_test_requested"] = True
+                elif prior_structured.get("_first_test_method") == "private_app":
+                    structured["_first_test_method"] = "private_app"
             if prior_structured.get("_website_answers"):
                 structured["_website_answers"] = dict(prior_structured["_website_answers"])
                 founder = next((turn["text"] for turn in reversed(_loads(run.snapshot).get("conversation", []))
@@ -697,20 +699,35 @@ def _apply(run_id: str, payload: dict):
                     structured[field] = ""
             parsed.understanding = Understanding.model_validate({key: value for key, value in structured.items() if key in Understanding.model_fields})
             structured["project_intent"] = "personal" if prior_structured.get("project_intent") == "personal" else "startup"
+            # Set before the branch: the repeat guard below can turn a question into a proposal.
+            personal = (_project_intent(session, row.workspace_id, row.venture_id) == "personal"
+                        and structured["project_intent"] == "personal")
+            if personal and sources and not any(structured.get(key) for key in ("offer", "workflow", "summary")):
+                # An ungrounded paraphrase was removed. Keep the founder's brief visible for review.
+                structured["summary"] = sources[0][:2000]
+            test = ""
+            test_proposal = False
+            if (is_local() and not personal and parsed.case == "know" and not row.questions_asked
+                    and not payload.get("force_propose") and payload.get("first_question_fallback")):
+                from app.idea.agent import existing_business, first_private_test, private_app_allowed
+                from app.ventures.stage import get_stage
+
+                test = snapshot.get("selected_test") or first_private_test(parsed.message, known)
+                if test and not structured.get("_selected_test"):
+                    structured["_selected_test"] = test
+                    if (parsed.first_test_method == "private_app" and not snapshot.get("website_answers")
+                            and not existing_business(snapshot) and private_app_allowed(test, sources)
+                            and get_stage(row.venture_id, session=session)["stage"] in {"idea", "exploring"}):
+                        structured["_first_test_method"] = "private_app"
+                # An unusable test still leaves a reviewable idea. Never spend a
+                # second call just because the safety check removed the test.
+                test_proposal = bool(test) or parsed.message.strip().lower().startswith("proposed private test")
+                if test_proposal and not snapshot.get("selected_test"):
+                    parsed.message = test or CONFIRM
             rev = _append_revision(session, row, structured, source="agent", summary=structured["summary"])
             row.case = parsed.case
             if row.state == "recon":
                 advance(session, row, "clarifying")
-            # Set before the branch: the repeat guard below can turn a question into a proposal.
-            personal = (_project_intent(session, row.workspace_id, row.venture_id) == "personal"
-                        and structured["project_intent"] == "personal")
-            test = ""
-            if (is_local() and not personal and parsed.case == "know" and not row.questions_asked
-                    and not payload.get("force_propose") and payload.get("first_question_fallback")):
-                from app.idea.agent import first_private_test
-                test = snapshot.get("selected_test") or first_private_test(parsed.message, known)
-                if parsed.message.strip().lower().startswith("proposed private test"):
-                    parsed.message = test or CONFIRM
             if parsed.action == "proposal":
                 if row.state in {"reviewing", "proposing", "validating"}:
                     advance(session, row, "clarifying")
@@ -761,7 +778,7 @@ def _apply(run_id: str, payload: dict):
             from app.ventures.startup_review import enabled
             from app.ventures.journey_overrides import chose_customers, read as journey_choices
             from app.gstack import office_hours
-            new_questions = (parsed.action == "proposal" and not test and not personal and enabled(session, row.venture_id)
+            new_questions = (parsed.action == "proposal" and not test_proposal and not personal and enabled(session, row.venture_id)
                              and (not is_local() or payload.get("first_question_fallback")
                                   or _chat_entry_deferred(session, row.workspace_id, row.venture_id)
                                   or chat_entry_goal(session, row.workspace_id, row.venture_id))
@@ -792,36 +809,43 @@ def _apply(run_id: str, payload: dict):
                         head, _, rest = body.partition("\n\n") if row.questions_asked == 1 else ("", "", body)
                         body = (head + "\n\n" if head else "") + parsed.message.strip() + "\n\n" + rest
                 else:
-                    if snapshot.get("selected_test"):
+                    if personal:
+                        body = personal_proposal(structured)
+                    elif snapshot.get("selected_test"):
                         body = f"**Untested offer**\n\n{structured['summary']}\n\n{saved_turn.text}"
                     else:
-                        body = (saved_turn.text + _understanding_summary(_loads(rev.structured))
-                                + "\n\nYour idea is ready. Review it, then validate it when you're happy.")
+                        body = saved_turn.text + _understanding_summary(_loads(rev.structured))
                     from app.chat.idea_proposal import proposal_actions
-                    from app.intake.smart import website_test_metric
+                    from app.intake.smart import website_goal, website_test_metric
 
-                    actions = proposal_actions(row.id, rev.id)
+                    actions = proposal_actions(row.id, rev.id, structured)
                     website_test = not personal and website_test_metric(snapshot.get("selected_test", ""))
                     if website_test:
                         from app.chat.execute import local_capability_reply
 
+                        goal = website_goal(snapshot["selected_test"])
                         body += "\n\nWillingness to pay is still unknown."
                         if local_capability_reply("research"):
                             body += " Public research needs setup first."
                         elif blocked := local_capability_reply("run_for_me_experiments"):
                             body += " " + blocked["body_md"]
+                        elif goal and (blocked := local_capability_reply("background_work")):
+                            body += " " + blocked["body_md"]
                         elif structured.get("_test_requested"):
-                            body += " Choose **Looks right** to start the six-site check."
+                            if goal:
+                                body += (f" Choose **Looks right** to assess {goal.goal} businesses "
+                                         f"across up to {goal.limit} websites.")
+                            else:
+                                body += " Choose **Looks right** to start the six-site check."
                         else:
                             command = "Run the first test"
                             actions[0]["style"] = "secondary"
                             actions.insert(0, {"label": command, "action": "chat.reply", "text": command,
                                                "payload": {"text": command}, "style": "primary"})
-                    if personal:  # personal projects skip GStack: the Idea page holds the final confirm
-                        actions[0] = {"label": "Looks right", "href": f"/v/{row.venture_id}/idea", "style": "primary"}
-                    from app.knowledge.pmf import idea_references
+                    if not personal:
+                        from app.knowledge.pmf import idea_references
 
-                    references = idea_references(structured)
+                        references = idea_references(structured)
                 key = "chat:" + hashlib.sha256(json.dumps(
                     [row.venture_id, "assistant", f"idea-turn:{saved_turn.id}"],
                     separators=(",", ":")
@@ -837,7 +861,8 @@ def _apply(run_id: str, payload: dict):
                     ChatMessage.workspace_id == row.workspace_id, ChatMessage.venture_id == row.venture_id,
                     ChatMessage.conversation_id == message.conversation_id, ChatMessage.role == "assistant",
                     ChatMessage.created_at >= row.created_at,
-                    ChatMessage.kind == "entry_pending").order_by(ChatMessage.created_at.desc()).limit(1)) if is_local() and (test or row.questions_asked == 1) else None
+                    ChatMessage.kind == "entry_pending").order_by(ChatMessage.created_at.desc()).limit(1)) if is_local() and (
+                        test_proposal or row.questions_asked == 1 or personal and saved_turn.kind == "proposal") else None
                 if pending:
                     pending.kind, pending.body_md = message.kind, message.body_md
                     pending.actions_json, pending.citations_json = message.actions_json, message.citations_json
@@ -854,7 +879,7 @@ _SUMMARY_FIELDS = (("problem", "Problem"), ("customer", "Customer"), ("offer", "
                    ("workflow", "How it works"), ("current_workaround", "How it is handled today"),
                    ("why_now", "Why now"), ("evidence", "What you have learned"),
                    ("first_user_path", "First users"), ("pricing_hypothesis", "Pricing"),
-                   ("desired_outcome", "Goal"))
+                   ("desired_outcome", "Goal"), ("requirements", "Needs"), ("constraints", "Limits"))
 
 
 def _summary_text(value: str) -> str:
@@ -871,30 +896,41 @@ def _summary_text(value: str) -> str:
     return " ".join(sentence for sentence in sentences if not sentence.endswith("?")) or sentences[0]
 
 
+def personal_proposal(fields: dict) -> str:
+    details = {key: value for key, value in fields.items()
+               if key in {"summary", "offer", "workflow", "problem", "desired_outcome", "requirements", "constraints"}}
+    return ("**Your private project**" + _understanding_summary(details)
+            + "\n\nChoose **Looks right** to save this draft. You can decide whether to build it next.")
+
+
 def _understanding_summary(u) -> str:
-    """The idea as understood, as bullets the founder can check (empty fields are skipped)."""
+    """Keep each sentence once, preferring specific fields over a pasted brief."""
     fields = u if isinstance(u, dict) else vars(u)
-    # A field that only repeats the summary or an earlier field adds nothing for the founder to check.
     seen = set()
-    lines = []
-    for key, label in _SUMMARY_FIELDS:
-        value = _summary_text(fields.get(key) or "")
-        normalized = value.casefold().rstrip(" .!?")
-        if value and normalized not in seen:
-            lines.append(f"- **{label}:** {value}")
-            seen.add(normalized)
-    for key, label in (("requirements", "Needs"), ("constraints", "Limits")):
-        values = []
-        for item in fields.get(key) or []:
-            value = _summary_text(item)
-            normalized = value.casefold().rstrip(" .!?")
-            if value and normalized not in seen:
-                values.append(value)
-                seen.add(normalized)
-        if values:
-            lines.append(f"- **{label}:** {'; '.join(values)}")
-    summary = _summary_text(fields.get("summary") or "")
-    if summary and summary.casefold().rstrip(" .!?") not in seen:
+
+    def distinct(value):
+        keep = []
+        for sentence in re.split(r"(?<=[.!?])\s+", _summary_text(value)):
+            key = sentence.casefold().rstrip(" .!?").removeprefix("you report ")
+            if key and key not in seen:
+                seen.add(key)
+                keep.append(sentence)
+        return " ".join(keep)
+
+    # A single-sentence offer also supplies the original casing when the
+    # workflow simply echoes it. Long briefs can contain all the other fields.
+    offer = fields.get("offer") or ""
+    shown = {} if re.search(r"[.!?]\s+", offer) else {"offer": distinct(offer)}
+    for key, _ in _SUMMARY_FIELDS:
+        if key in {"offer", "problem"}:
+            continue
+        value = fields.get(key) or ""
+        shown[key] = "; ".join(filter(None, map(distinct, value))) if isinstance(value, list) else distinct(value)
+    if "offer" not in shown:
+        shown["offer"] = distinct(offer)
+    shown["problem"] = distinct(fields.get("problem") or "")
+    lines = [f"- **{label}:** {shown[key]}" for key, label in _SUMMARY_FIELDS if shown[key]]
+    if summary := distinct(fields.get("summary") or ""):
         lines.insert(0, summary)
     return ("\n\n" + "\n".join(lines)) if lines else ""
 
@@ -1386,8 +1422,8 @@ def post_fallback_question(payload: dict[str, Any], *, run_id: str | None = None
                 advance(session, row, "clarifying")
             advance(session, row, "proposing")
             advance(session, row, "reviewing")
-            body = text + _understanding_summary(understanding)
-            actions = in_chat(proposal_actions(row.id, revision.id))
+            body = personal_proposal(understanding) if intent == "personal" else text + _understanding_summary(understanding)
+            actions = in_chat(proposal_actions(row.id, revision.id, understanding))
         turn = ClarifierTurn(id=turn_id, session_id=row.id, workspace_id=row.workspace_id,
             venture_id=row.venture_id, turn=_next_turn_number(session, row.id), role="agent",
             kind="question" if field else "proposal", text=text, options=json.dumps(question) if question else None,

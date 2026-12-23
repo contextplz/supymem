@@ -24,7 +24,7 @@ REGISTRY = {
 }
 
 UNAVAILABLE = {
-    "computer_use": {"title": "Computer use", "next_step": "Computer use is not in this version yet; ask me to write a brief for your connected coding tool instead.",
+    "computer_use": {"title": "Computer use", "next_step": "Full desktop control is not in this version yet, but you can say “Test my app” to check a saved app in Chrome or “Put this in Pages” to create a document on Mac.",
         "surfaces": {"paths": ["/computer-use", "/computer", "/mac-tasks", "/setup/permissions"], "actions": ["mac.task.prepare", "browser.task.prepare"], "settings": ["mac"], "guide": ["mac"]}},
     "voice": {"title": "Voice", "next_step": "Voice is not in this version yet; type your request in chat instead.",
         "surfaces": {"paths": ["/voice"], "settings": ["voice"], "guide": ["voice"]}},

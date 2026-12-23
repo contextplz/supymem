@@ -15,9 +15,10 @@ const load = (file, imports = require) => {
 };
 const progress = load(path.join(__dirname, '../../lib/loopProgress.ts'));
 const markdown = load(path.join(__dirname, '../../lib/chatMarkdown.ts'));
-const { ProductBuildReview } = load(path.join(__dirname, 'ProductBuildReview.tsx'),
-  name => name === '@/lib/loopProgress' ? progress : name === '@/lib/chatMarkdown' ? markdown
+const review = (desktop = {}, hooks = require('react')) => load(path.join(__dirname, 'ProductBuildReview.tsx'),
+  name => name === '@/lib/desktop' ? desktop : name === 'react' ? hooks : name === '@/lib/loopProgress' ? progress : name === '@/lib/chatMarkdown' ? markdown
     : name === '@/components/chat/ChatLink' ? {ChatAnchor: 'a'} : require(name));
+const { ProductBuildReview } = review();
 const loop = { provider: 'claude', workspace_slug: 'dinner', profile: 'web_app_vercel_v1',
   phase: 'implement', max_iterations: 6, max_wall_seconds: 2700, per_call_seconds: 720, max_turns: 40 };
 
@@ -105,6 +106,8 @@ test('scoped coding work offers the checked files, not an app preview', () => {
     const html = renderToStaticMarkup(createElement(ProductBuildReview, {...props,
       watch: {state: 'stopped', task_verified: true, evidence: {processes_stopped: true, outcome: 'pass'}}}));
     assert.match(html, /files passed the workspace checks/);
+    assert.match(html, /behavior (?:is|was) not verified/i);
+    assert.doesNotMatch(html, /Tests passed|Your build passed|finished work|What you built/);
     assert.match(html, /Open result folder/);
     assert.doesNotMatch(html, /local app preview|try your preview|workspace_utility_v1/);
     const stopped = renderToStaticMarkup(createElement(ProductBuildReview, {...props, inlineStage: 'Stopped',
@@ -153,14 +156,34 @@ for (const domain of ['Supplier invoicing', 'Family trail planner']) {
     for (const provider of ['claude', 'codex', 'cursor', 'opencode']) {
       const html = renderToStaticMarkup(createElement(ProductBuildReview, {local: true,
         loop: {...loop, provider}, watch: {state: 'stopped', task_verified: true,
-          evidence: {processes_stopped: true, outcome: 'pass'}}, onRevealFolder() {},
+          evidence: {processes_stopped: true, outcome: 'pass'}}, onRevealFolder() {}, onOpenEditor() {},
       }));
-      assert.match(html, /Your build is finished|Open result folder/);
+      assert.match(html, /Open result folder/);
       assert.match(html, new RegExp({claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', opencode: 'OpenCode'}[provider]));
       assert.doesNotMatch(html, /coding loop|approval|credits|checkpoint|—|background:#111/i);
     }
   });
 }
+
+test('only installed editors are offered, without starting the coding tool or opening an editor automatically', async () => {
+  const calls = [], opened = [];
+  let loadEditors, installed = [];
+  const { ProductBuildReview } = review({desktopInvokeQuiet: async (command, args) => {
+    calls.push([command, args.editorsOnly]);
+    return [{name: 'Visual Studio Code'}, {name: 'arbitrary'}, {name: 'Visual Studio Code'}];
+  }}, {
+    useState: () => [installed, value => {installed = value;}], useEffect: effect => {loadEditors = effect;},
+  });
+  const props = {local: true, loop: {...loop, provider: 'cursor'}, onOpenEditor: name => opened.push(name), onRevealFolder() {}};
+  const html = () => renderToStaticMarkup(createElement(ProductBuildReview, props));
+  assert.doesNotMatch(html(), /Open in/);
+  loadEditors();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [['list_local_tools', true]]);
+  assert.equal((html().match(/Open in VS Code/g) || []).length, 1);
+  assert.doesNotMatch(html(), /Open in Cursor|arbitrary/);
+  assert.deepEqual(opened, []);
+});
 
 test('product review makes the three gates and approved limits explicit', () => {
   const html = renderToStaticMarkup(createElement(ProductBuildReview, { loop,

@@ -12,7 +12,7 @@ from dataclasses import replace
 from decimal import Decimal
 from llm_gateway.errors import ProviderCallError
 
-from app.chat.actions import ChatAction, beta_blocked, get_action
+from app.chat.actions import ChatAction, get_action
 from app.chat.blockers import with_explain
 from app.chat.confirm import ConfirmationCard
 from app.chat.context import ChatContext, assemble
@@ -168,7 +168,58 @@ def _founder_analytics_summary(brief: dict) -> tuple[str, bool]:
     return " ".join(parts), has_waitlist_count or state in {"no_app", "recorded", "empty"}
 
 
-def _known_amounts(venture_id: str, text: str, reply: dict | None = None) -> str:
+_DATASET = re.compile(r"\b(?:worksheets?|spreadsheets?|csv|data|cases?|examples?|scenarios?|invoices?|bills?|"
+                      r"shipments?|transactions?|records?|rows?|orders?)\b", re.I)
+_FICTIONAL = re.compile(r"\b(?:fictional|synthetic|hypothetical|simulated|mock|imaginary|made[- ]up)\b", re.I)
+_REAL_DATA = re.compile(r"\b(?:real|actual|live|verified)\s+(?:\w+\s+){0,2}" + _DATASET.pattern
+                        + r"|\b(?:not|no|ignore|instead of)\s+(?:the\s+)?" + _FICTIONAL.pattern, re.I)
+_EXAMPLE_LABEL = "**Illustrative figures from example data. Verify calculations before use.**"
+_CLAUSE_BREAK = re.compile(r"(?<=\n)|(?<=[.!?;])(?=\s)")
+_REAL_MONEY = re.compile(r"\b(?:account|platform|usage|your model|revenue|spend|balance|earnings?|earned|"
+                         r"income|paid|payments?|collected|received(?=\s+\$)|(?:you|we) made)\b", re.I)
+_BUYER_COMMITMENT = re.compile(r"\b(?:will|would|agreed to|committed to|willing(?:ness)? to) pay\b", re.I)
+
+
+def _negated_claim(text: str, position: int) -> bool:
+    clause = re.split(r"[.!?;\n]|\b(?:but|however)\b", text[:position], flags=re.I)[-1]
+    return bool(_NEGATED.search(clause))
+
+
+def _example_request(text: str, editing: bool = False) -> bool:
+    from app.chat.idea_bridge import worksheet_edit
+
+    if _REAL_DATA.search(text):
+        return False
+    if _FICTIONAL.search(text):
+        return any(_FICTIONAL.search(part) and _DATASET.search(part) for part in _CLAUSE_BREAK.split(text))
+    return editing and worksheet_edit(text) and not _REAL_MONEY.search(text)
+
+
+def _amount_history(venture_id: str, user_id: str | None = None) -> tuple[list[str], bool]:
+    """Keep example inputs out of real claims, even across consecutive worksheet edits."""
+    from app.chat.store import list_messages
+
+    try:
+        history = list_messages(venture_id, limit=30)
+    except Exception as exc:  # Never fail a reply over an unavailable allowlist.
+        log_founder_exception(exc, venture_id, "chat.scrub.messages")
+        return [], False
+    stated = []
+    example = sheet = False
+    for turn in history:
+        text = turn.get("content") or turn.get("body_md") or ""
+        if turn.get("role") in {"user", "founder"}:
+            example = _example_request(text, sheet)
+            sheet = False
+            if not example:
+                stated.append(text)
+        else:
+            sheet = example and turn.get("role") == "assistant" and text.startswith(_EXAMPLE_LABEL)
+            example = False
+    return stated, bool(example and user_id and history[-1].get("id") == user_id)
+
+
+def _known_amounts(venture_id: str, text: str, reply: dict | None = None, *, history: list[str] | None = None) -> str:
     """Founder amounts plus verified spend and cap from the owned reasoning run."""
     bits = [text]
     if reply and reply.get("kind") in {"deep_answer_pending", "deep_answer"}:
@@ -183,13 +234,7 @@ def _known_amounts(venture_id: str, text: str, reply: dict | None = None) -> str
                         bits.append(f"${current['spend_micro'] / 1_000_000:.2f} ${current['cap_micro'] / 1_000_000:.2f}")
         except Exception as exc:
             log_founder_exception(exc, venture_id, "chat.scrub.reasoning")
-    try:
-        from app.chat.store import list_messages
-
-        bits += [str(m.get("body_md") or "") for m in list_messages(venture_id, limit=30)
-                 if m.get("role") in {"user", "founder"}]
-    except Exception as exc:  # noqa: BLE001 - never fail a reply over a scrub allowlist
-        log_founder_exception(exc, venture_id, "chat.scrub.messages")
+    bits.extend(history if history is not None else _amount_history(venture_id)[0])
     try:
         from app.db.models import Venture
         from app.ventures.founder_facts import FOUNDER_SOURCES, read
@@ -209,7 +254,8 @@ def _known_amounts(venture_id: str, text: str, reply: dict | None = None) -> str
                  for r in ledger.list_for_venture(venture_id)]
     except Exception as exc:  # noqa: BLE001
         log_founder_exception(exc, venture_id, "chat.scrub.experiments")
-    return " ".join(bits)
+    # Example inputs are not receipts for actual spending or customer payments.
+    return " ".join(bit for bit in bits if not _example_request(bit))
 
 
 _INTERNAL_FIELD_RE = re.compile(r"`?\b[a-z]+(?:_[a-z]+)*\s*=\s*(?:True|False|None)\b`?")
@@ -230,42 +276,37 @@ def strip_invented_rules(body: str) -> str:
     return " ".join(kept).strip() + " Starting a new venture never archives or replaces this one."
 
 
-_EXAMPLE_DATA = re.compile(
-    r"\b(?:fictional|synthetic|hypothetical|simulated|mock)\s+(?:\w+\s+){0,2}"
-    r"(?:data|cases?|examples?|scenarios?|invoices?|bills?|shipments?|transactions?|records?|rows?|orders?)\b", re.I,
-)
-
-
-def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "", *, request: str = "") -> str:
+def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "", *, request: str = "", example_edit: bool = False) -> str:
     """Strip unverified dollar amounts / past-tense publish claims at L1; stated and proposed product prices stay.
 
     Internal field assignments such as ``paused=True`` never reach a founder at any autonomy level."""
     body = strip_invented_rules(_INTERNAL_FIELD_RE.sub("that setting", body))
     if (ctx.governance.get("autonomy") or "L1") == "L1":
-        # A worksheet can contain computed amounts absent from its inputs.
-        # Only the current founder request can declare a fictional dataset.
+        # The founder establishes that this is an example. The model's formatting cannot.
         given = _stated_dollars(known)
         proposed = {match.start("amount") for match in _PROPOSED_PRICE_RE.finditer(body)}
-        worksheet = _EXAMPLE_DATA.search(request) and re.search(r"(?im)^(?:```csv\b|\|.+\|)", body)
-        if worksheet and _DOLLAR_RE.search(body):
+        worksheet = _example_request(request, example_edit)
+        if worksheet and not body.startswith(_EXAMPLE_LABEL):
             # Computed results need not repeat a cell (e.g. break-even per bill).
             # Scope the whole illustration, never the founder's actual account.
-            body = "**Illustrative figures from example data. Verify calculations before use.**\n\n" + body
+            body = _EXAMPLE_LABEL + "\n\n" + body
 
         def check_line(line: str) -> str:
-            if worksheet and not re.search(r"\b(?:your|actual|verified)\s+(?:account|platform|model|usage|revenue|spend|balance|earnings)\b", line, re.I):
+            if worksheet and not _REAL_MONEY.search(line) and all(
+                _negated_claim(line, claim.start()) for claim in _BUYER_COMMITMENT.finditer(line)
+            ):
                 return line
             return _DOLLAR_RE.sub(lambda match: given.get(Decimal(match[0].replace(",", "")[1:]),
                 match[0] if not worksheet and match.start() in proposed else "[amount unavailable]"), line)
 
-        body = "\n".join(map(check_line, body.split("\n"))) if worksheet else check_line(body)
+        # A calculated result and an unsupported payment claim may share a paragraph.
+        body = "".join(map(check_line, _CLAUSE_BREAK.split(body))) if worksheet else check_line(body)
         if not ctx.website.get("published"):
             identifiers = [match.span() for match in re.finditer(r"https?://[^\s<>]+|[^\s<>@]+@[^\s<>@]+\.[A-Za-z]{2,}", body)]
             def publication_claim(match):
                 if any(start <= match.start() < end for start, end in identifiers):
                     return match.group(0)
-                clause = re.split(r"[.!?;\n]|\b(?:but|however)\b", body[:match.start()], flags=re.IGNORECASE)[-1]
-                return match.group(0) if _NEGATED.search(clause) else "prepared"
+                return match.group(0) if _negated_claim(body, match.start()) else "prepared"
 
             body = _PUBLISHED_CLAIM.sub(publication_claim, body)
     return body
@@ -623,6 +664,28 @@ def _same_card(left, right) -> bool:
             and left["confirmation"].get("resulting_state", {}) == right["confirmation"].get("resulting_state", {}))
 
 
+async def _saved_task_command(venture_id: str, text: str, source_message_id: str) -> dict | None:
+    from fastapi import HTTPException
+    from app.tasks import chat as task_chat
+    from app.chat.store import idempotent_message
+
+    try:
+        authority = task_chat.reply_authority(venture_id, text, source_message_id=source_message_id)
+        existing = idempotent_message(venture_id, "assistant", authority.assistant_key,
+                                     output_authority=authority.output_authority)
+        if existing is not None:
+            authority.update(existing)
+            return authority
+        return await task_chat.handle_message(venture_id, text, source_message_id=source_message_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_founder_exception(exc, venture_id, "task.reply")
+        # A Task may have saved a funded response before its handler failed.
+        # Retain the existing request journal; never dial an ordinary fallback.
+        raise HTTPException(409, detail={"error": {"code": "chat_request_outcome_unknown"}}) from None
+
+
 async def _dispatch_intent(
     venture_id: str, ctx: ChatContext, intent: str, text: str, speaker: dict | None,
     actor_subject: str | None = None, source_message_id: str | None = None,
@@ -632,6 +695,11 @@ async def _dispatch_intent(
     from app.chat.execute import start_requested_work, _action_capability, local_capability_reply
     from app.chat.experiments import scan_request
     from app.chat import hosting
+    # The words inside a saved title are data, even if they sound like a new request.
+    if intent == "cancel" and source_message_id is not None:
+        reply = await _saved_task_command(venture_id, text, source_message_id)
+        return reply or {"kind": "needs_you", "body_md": "I couldn't verify this stop request. Nothing stopped.",
+                         "actions": [], "citations": []}
     if is_local() and intent in {"start_product_build", "pagebuilder.build"} and hosting.matches(text):
         intent = "hosting"
     page_advice = (is_local() and intent in {"start_product_build", "pagebuilder.build"}
@@ -1041,27 +1109,9 @@ async def _prepare_intent(
     if intent != "experiment_from_review" and (prepared_experiment := await asyncio.to_thread(experiments.named_prepare, venture_id, text)) is not None:
         return prepared_experiment
     if source_message_id is not None:
-        from fastapi import HTTPException
-        from app.tasks import chat as task_chat
-        from app.chat.store import idempotent_message
-
-        try:
-            authority = task_chat.reply_authority(venture_id, text, source_message_id=source_message_id)
-            existing = idempotent_message(venture_id, "assistant", authority.assistant_key,
-                                         output_authority=authority.output_authority)
-            if existing is not None:
-                authority.update(existing)
-                return authority
-            handled = await task_chat.handle_message(venture_id, text, source_message_id=source_message_id)
-            if handled is not None:
-                return handled
-        except HTTPException:
-            raise
-        except Exception as exc:
-            log_founder_exception(exc, venture_id, "task.reply")
-            # A Task may have saved a funded response before its handler failed.
-            # Retain the existing request journal; never dial an ordinary fallback.
-            raise HTTPException(409, detail={"error": {"code": "chat_request_outcome_unknown"}}) from None
+        handled = await _saved_task_command(venture_id, text, source_message_id)
+        if handled is not None:
+            return handled
     if intent.startswith("experiment_"):
         return await experiments.dispatch(venture_id, intent, text)
     if intent == "email_revision":
@@ -1934,6 +1984,11 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         )
         return {**reply, "id": saved.get("id")}
 
+    if is_local() and not question_id and not reply_to_question:
+        from app.chat import pilot_control
+        if pilot_command := pilot_control.command(text):
+            return await pilot_control.reply(venture_id, text, pilot_command)
+
     if is_local():
         from app.ventures import market_plan
         if plan := market_plan.answer(venture_id, text):
@@ -1944,6 +1999,12 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
     if is_local() and not question_id:
         from app.chat import site_trial
         from app.intake.smart import website_test_metric
+
+        if not reply_to_question and site_trial.draft_requested(text):
+            append_message(venture_id, role="user", body_md=text)
+            reply = local_capability_reply("content") or await site_trial.private_draft(venture_id, text)
+            return append_message(venture_id, role="assistant", body_md=reply["body_md"],
+                                  kind="website_draft", citations=reply.get("citations"), actions=reply.get("actions"))
 
         # A typed request can reopen the saved test while a question is visible.
         # A question chip never starts a test or a build.
@@ -2639,8 +2700,11 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         reply["actions"] = [action for action in reply.get("actions", [])
                             if isinstance(action, dict) and action.get("kind") == "recovery_link"]
     # gtm_review is rendered from saved journey state (real send counts), not model text.
-    body = (reply["body_md"] if exact_material or task_reply or saved_outreach or (len(acts) == 1 and acts[0][0] in {"saved_work", "gtm_review"})
-            else scrub_hallucinations(reply["body_md"], ctx, _known_amounts(venture_id, text, reply), request=text))
+    body = reply["body_md"]
+    if not (exact_material or task_reply or saved_outreach or (len(acts) == 1 and acts[0][0] in {"saved_work", "gtm_review"})):
+        history, example = _amount_history(venture_id, saved_user["id"])
+        known = _known_amounts(venture_id, "" if example else text, reply, history=history)
+        body = scrub_hallucinations(body, ctx, known, request=text, example_edit=example)
     body = stamp_speaker(body, speaker, preserve_exact=exact_material)
     try:
         saved = append_message(

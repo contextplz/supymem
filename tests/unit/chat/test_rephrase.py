@@ -322,6 +322,7 @@ def test_small_route_reuses_metered_async_completion(rephrase, monkeypatch):
 @pytest.mark.parametrize("opening", ["pls explain", "Could you explain"])
 @pytest.mark.parametrize("idea", ["Inventory alerts for warehouse teams", "Walking clubs for families"])
 def test_chat_keeps_original_and_guards_original_metadata_private(env, monkeypatch, opening, idea):
+    from tests.company_os_harness import founder_chat
     from sqlalchemy import select
     from app.chat import assistant, guard, llm_router, rephrase, store
     from app.db.models import ChatMessage, Venture
@@ -334,7 +335,9 @@ def test_chat_keeps_original_and_guards_original_metadata_private(env, monkeypat
         session.commit()
     original = f"{opening} that for the second one — keep https://example.com and 10 owners"
     interpreted = f"Explain {idea} for 10 owners, keeping https://example.com."
-    store.append_message(venture_id, role="assistant", body_md=f"First: interviews. Second: {idea}.")
+    catalog = client.get(f"/ventures/{venture_id}/chat/conversations").json()
+    with founder_chat(catalog):
+        store.append_message(venture_id, role="assistant", body_md=f"First: interviews. Second: {idea}.")
     guarded, main_calls = [], []
     real_guard = guard.guard_reply
 
@@ -383,7 +386,9 @@ def test_chat_keeps_original_and_guards_original_metadata_private(env, monkeypat
             ChatMessage.role == "user").order_by(ChatMessage.created_at.desc())).first()
         assert row is not None and "https://example.com" in row.body_md and "10 owners" in row.body_md
         assert {"interpreted_request": interpreted} in json.loads(row.citations_json)
-    history = store.list_messages(venture_id)
+    with founder_chat(catalog) as scope:
+        assert scope.id == response.json()["conversation_id"]
+        history = store.list_messages(venture_id)
     assert next(message for message in reversed(history) if message["role"] == "user")["body_md"] == row.body_md
     assert interpreted not in json.dumps(history)
     assert interpreted not in response.text

@@ -143,3 +143,24 @@ test('you see scrubbed commands from each coding tool without exposing its permi
     params: {title: 'password=private-fixture'}}));
   assert.doesNotMatch(JSON.stringify(permission), /private-fixture/);
 });
+
+test('running builds show the latest real update without expanding logs or showing commands', () => {
+  const show = text => renderToStaticMarkup(createElement(LoopProgress, {
+    maximum: 3, collapsed: true, live: true, events: [{ at: 1, text: "An earlier step" }, { at: 2, text }],
+  })).split('<details>')[0];
+  assert.match(show('Checking dispatch rules'), /Checking dispatch rules/);
+  assert.doesNotMatch(show('Checking dispatch rules'), /An earlier step/);
+  assert.doesNotMatch(show('Running: git status --short'), /git status/);
+  assert.doesNotMatch(show('token=private-fixture'), /private-fixture/);
+});
+
+test('a quiet build shows how recently the tool actually reported work', () => {
+  const now = Date.parse('2026-12-23T09:17:00Z');
+  const latest = at => renderToStaticMarkup(createElement(LoopProgress, {
+    maximum: 3, collapsed: true, live: true, now, events: [{ at, text: "Editing src/orders.ts" }],
+  })).split('<details>')[0];
+  assert.match(latest('2026-12-23T09:12:00Z'), /Editing src\/orders.ts.*Last update 5 min ago/);
+  assert.match(latest((now - 60000) / 1000), /Last update 1 min ago/);
+  assert.doesNotMatch(latest((now - 17000) / 1000), /min ago/);
+  assert.doesNotMatch(latest("invalid"), /min ago|NaN/);
+});

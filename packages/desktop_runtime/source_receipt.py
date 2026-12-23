@@ -50,8 +50,11 @@ def capture(*, venture_id: str, workspace_id: str, actor_id: str,
     Repeated calls return the original receipt. A changed workspace never
     rewrites the archived version or changes the order's source identity.
     """
+    # device_orders.device_caller derives local device IDs as local-<24 hex>.
+    if not isinstance(device_id, str) or not (_ID.fullmatch(device_id) or re.fullmatch(r"local-[0-9a-f]{24}", device_id)):
+        raise ValueError("source_receipt_identity_invalid")
     if not all(isinstance(value, str) and _ID.fullmatch(value) for value in
-               (venture_id, workspace_id, device_id, plan_task_id, order_id, execution_id)):
+               (venture_id, workspace_id, plan_task_id, order_id, execution_id)):
         raise ValueError("source_receipt_identity_invalid")
     if not isinstance(actor_id, str) or not 1 <= len(actor_id) <= 256:
         raise ValueError("source_receipt_actor_invalid")

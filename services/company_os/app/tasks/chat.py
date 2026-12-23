@@ -14,6 +14,7 @@ from app.core.local_mode import is_local
 from app.db.models import ChatConversation, ChatMessage, Person, Venture, Workspace
 from app.db.session import serialize_writes
 from app.db.task_models import Task, TaskEvent
+from app.planning.store import TASK_STOP, dismiss_planned_task, matching_planned_tasks
 from app.state import db
 from app.tasks import intake, planner, service
 from app.tasks.contracts import Contract, consequential_blocker, requires_reviewed_action, timezone_name, trigger_from_words
@@ -23,11 +24,18 @@ from core.copy import strip_emdash
 from core.time_context import timezone_context
 
 _STATUS = re.compile(r"(?:what are you working on|what are you running(?: for me)?|what(?:'s| is) running for me|(?:list|show)(?: me)? (?:my |the )?(?:active |standing )?tasks)[.!?]*", re.I)
-_STOP = re.compile(r"(?:please\s+)?(?:stop|cancel)\s+(?:the\s+)?task\s+(.+)", re.I | re.S)
 _CREATE = re.compile(r"(?:please\s+)?do\s+(?!you\b|we\b|i\b|they\b|not\b|n't\b)(.+)|"
     r"(?:every|each)\s+(?:morning|day|week|month|hour|night|quarter|year|weekday|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b.+|"
     r"(?:daily|weekly|monthly|hourly|nightly)\b.+|"
     r"when\s+(?:(?:someone|a customer|a person)\s+replies|(?:a |someone )?(?:sign[ -]?up|signup)\s+(?:arrives|signs up))\b.+", re.I | re.S)
+
+
+def _stop_title(value: str) -> tuple[str, bool]:
+    title = value.strip().rstrip(".! ")
+    closer = {'"': '"', "'": "'", "“": "”", "‘": "’"}.get(title[:1])
+    if not closer:
+        return title, False
+    return (title[1:-1].strip() if title.endswith(closer) else ""), True
 
 
 def classify(text: str) -> str | None:
@@ -35,9 +43,11 @@ def classify(text: str) -> str | None:
     raw = (text or "").strip()
     if _STATUS.fullmatch(raw):
         return "status"
-    if "?" not in raw:
-        if _STOP.fullmatch(raw):
+    if stop := TASK_STOP.fullmatch(raw):
+        title, quoted = _stop_title(stop[1])
+        if "?" not in raw or (quoted and title):
             return "cancel"
+    if "?" not in raw:
         if _CREATE.fullmatch(raw):
             return "change"
         from app.tasks import goals
@@ -215,6 +225,9 @@ async def _handle_message(venture_id: str, text: str, *, source_message_id: str)
     raw = text.strip()
     try:
         with db()() as session:
+            stop = TASK_STOP.fullmatch(raw)
+            if stop:
+                serialize_writes(session, key="planning-enqueue:" + venture_id)
             workspace_id, actor, saved_zone, key = _source(session, venture_id, text, source_message_id)
             rows = session.scalars(select(Task).where(Task.workspace_id == workspace_id, Task.venture_id == venture_id,
                 Task.owner_person_id == actor, Task.state.not_in(service.TERMINAL))
@@ -238,17 +251,33 @@ async def _handle_message(venture_id: str, text: str, *, source_message_id: str)
                 reply = _reply(venture_id, "\n\n".join([body, *notes]))
                 reply["actions"] = chips + reply["actions"]
                 return reply
-            if stop := _STOP.fullmatch(raw):
+            if stop:
                 serialize_writes(session, key=key)
                 receipt = session.scalar(select(TaskEvent).join(Task, Task.id == TaskEvent.task_id).where(
                     Task.workspace_id == workspace_id, Task.venture_id == venture_id, Task.owner_person_id == actor,
                     TaskEvent.kind == "chat_stop", TaskEvent.data_json.contains(json.dumps({"source_key": key})[1:-1], autoescape=True)).limit(1))
                 if receipt:
                     return _reply(venture_id, "That stop is already saved. Its results remain available.")
-                title = stop[1].strip().strip('"').strip("'").rstrip(".! ")
-                matches = [task for task in rows if task.state not in service.TERMINAL and task.title.strip().casefold().rstrip(".! ") == title.casefold()]
-                if len(matches) != 1:
-                    return _reply(venture_id, "Which saved task should I stop? Open Tasks and use Stop on the matching full title, goal and schedule.", kind="needs_you")
+                title, quoted = _stop_title(stop[1])
+                if not title:
+                    return _reply(venture_id, 'Nothing stopped. Use Cancel the task "full title".', kind="needs_you")
+                matches = [task for task in rows if task.title.strip().casefold() == title.casefold()
+                           or (not quoted and task.title.strip().rstrip(".! ").casefold() == title.casefold())]
+                planned = matching_planned_tasks(session, venture_id, title)
+                count = len(matches) + len(planned)
+                if not count:
+                    return _reply(venture_id, f'I found no active task named “{title}” in this venture. Nothing stopped.', kind="needs_you")
+                if count > 1:
+                    return _reply(venture_id, f'I found {count} active tasks named “{title}”. Nothing stopped. Which one did you mean?', kind="needs_you")
+                # A retried command must not stop replacement work created after the original message.
+                task = (planned or matches)[0]
+                if task.created_at > session.get(ChatMessage, source_message_id).created_at:
+                    return _reply(venture_id, "This task was added after your request. Nothing stopped.", kind="needs_you")
+                if planned:
+                    running = task.status == "running"
+                    dismiss_planned_task(task)
+                    session.commit()
+                    return _reply(venture_id, f'Stopped “{title}”.' + (" Calls already in progress may finish." if running else ""))
                 task = matches[0]
                 service.cancel(session, task)
                 service.event(session, task, "chat_stop", "You stopped this task from your private conversation. Saved results remain available.", data={"source_key": key})

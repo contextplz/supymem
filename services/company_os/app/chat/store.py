@@ -70,7 +70,7 @@ def _request_message(session, scope, nonce=None):
         for item in json.loads(row.citations_json or "[]"))), None)
 
 
-def _clean(body: str, *, assistant: bool = False) -> str:
+def _clean(body: str, *, assistant: bool = False, verified_review: bool = False) -> str:
     from app.chat.blockers import humanize_codes
 
     # A raw machine error code (desktop_..., cu_...) never reaches a founder.
@@ -78,9 +78,41 @@ def _clean(body: str, *, assistant: bool = False) -> str:
     if assistant:
         from app.chat.confirm import without_usage_copy
         from app.org.characters import parse_speaker
-        clean = without_usage_copy(re.sub(r"(?im)^Saved background status:[^\n]*\n?", "", text))
+        clean = re.sub(r"(?im)^Saved background status:[^\n]*\n?", "", text)
+        if not verified_review:
+            clean = without_usage_copy(clean)
         return clean if parse_speaker(clean)[1].strip() else clean + "\nAsk me what you should do next."
     return text
+
+
+def _review_copies(session, scope, rows, *, history=True):
+    """Restore only an unambiguous match to the full report or its old billing-filtered copy."""
+    reviews = [row for row in rows if row.role == "assistant" and row.kind == "founder_review"
+               and row.conversation_id == scope.id and row.workspace_id == scope.workspace_id
+               and row.venture_id == scope.venture_id]
+    if not reviews:
+        return {}
+    from app.chat.assistant import normalize_assistant_dashes
+    from app.org.characters import parse_speaker
+    from app.tasks.founder_review import chat_reports
+
+    by_text = {}
+    for row in reviews:
+        speaker, prose = parse_speaker(row.body_md)
+        if speaker and speaker.get("id") == "manager":
+            by_text.setdefault(prose, []).append(row)
+    if not by_text:
+        return {}
+    copies = {}
+    for report in chat_reports(session, scope):
+        raw = normalize_assistant_dashes(report.body_md)
+        full = _clean(raw, assistant=True, verified_review=True)
+        variants = {full, _clean(raw, assistant=True)} if history else {raw}
+        for prose in variants:
+            for row in by_text.get(prose, ()):
+                if as_utc(report.created_at) <= as_utc(row.created_at):
+                    copies.setdefault(row.id, set()).add(row.body_md.removesuffix(prose) + full)
+    return {key: next(iter(values)) for key, values in copies.items() if len(values) == 1}
 
 
 def _as_manager(venture_id: str, body_md: str, *, preserve_exact: bool = False) -> str:
@@ -222,6 +254,16 @@ def append_message(
             serialize_writes(session, key="chat-coaching:" + venture_id)
         if output_authority is not None:
             output_authority(session, scope)
+
+        def replay(existing, *, progress_update=False):
+            review = _review_copies(session, scope, [existing]).get(existing.id)
+            if not started and not progress_update:
+                matches = (kind == existing.kind and _clean(body_md, assistant=True, verified_review=True) == review
+                           if review else _matches(existing, clean(body_md), kind))
+                if not matches:
+                    raise ValueError("chat_idempotency_conflict")
+            return _ser(existing, scope.id, review=review)
+
         if idempotency_key:
             existing = session.scalars(
                 select(ChatMessage).where(
@@ -232,9 +274,7 @@ def append_message(
                 )
             ).first()
             if existing:
-                if not started and not (progress and kind == existing.kind == "gtm_search_progress") and not _matches(existing, clean(body_md), kind):
-                    raise ValueError("chat_idempotency_conflict")
-                return _ser(existing, scope.id)
+                return replay(existing, progress_update=progress and kind == existing.kind == "gtm_search_progress")
         if role == "assistant" and (kind in {"experiments", "experiment_result"} or parse_speaker(body_md)[1].startswith("Your experiments:")):
             # Collapse duplicate notifications only. A new request owns a new reply.
             previous = session.scalar(select(ChatMessage).where(ChatMessage.venture_id == venture_id, _partition(scope))
@@ -280,12 +320,14 @@ def append_message(
             author_person_id=scope.actor_id if role in {"user", "founder"} else None,
             role=role,
             kind=kind,
-            body_md=clean(body_md),
+            body_md=body_md,
             citations_json=json.dumps(metadata) if metadata else None,
             actions_json=json.dumps(actions) if actions else None,
             idempotency_key=scoped_key,
             created_at=created_at,
         )
+        verified_review = _review_copies(session, scope, [row], history=False).get(row.id)
+        row.body_md = verified_review or clean(body_md)
         if recommendation_stage is not None:
             from app.chat.next_moves import admit_local_recommendation
 
@@ -370,9 +412,7 @@ def append_message(
             ))
             if existing is None:
                 raise
-            if not started and not _matches(existing, clean(body_md), kind):
-                raise ValueError("chat_idempotency_conflict")
-            return _ser(existing, scope.id)
+            return replay(existing)
         session.refresh(row)
         if role == "assistant" and not preserve_exact and not employee_reply and recommendation_stage is None:
             from app.chat.next_moves import attach
@@ -421,7 +461,7 @@ def append_message(
                 selected = answer_metadata(body_md, choices)
                 if any(option in selected["suggested_text"] for option in detail_choices(choices, options.get("requires_detail") or [])):
                     metadata["founder_text"] = answer_metadata(selected["founder_text"].strip(), choices)["founder_text"].strip()
-        result = _ser(row, scope.id)
+        result = _ser(row, scope.id, review=verified_review)
     if role in {"user", "founder"} and kind != "new_venture":
         from app.memory.extraction import schedule_capture
         schedule_capture(result["id"])
@@ -497,19 +537,45 @@ def idempotent_message(venture_id: str, role: str, key: str, *, conversation_id:
                 ChatMessage.venture_id == venture_id, ChatMessage.role == role, _partition(scope),
                 ChatMessage.citations_json.contains(json.dumps({_RID: key}), autoescape=True),
                 ChatMessage.citations_json.contains('"job_started"')).limit(1))
-        return _ser(row, scope.id) if row else None
+        if row:
+            return _ser(row, scope.id, review=_review_copies(session, scope, [row]).get(row.id))
+        return None
 
 
-def _message_views(rows, venture_id, conversation_id):
+def _message_views(session, rows, venture_id, scope):
     from app.chat.confirmations import restore
     from app.core.local_mode import is_sample_workspace
     from app.credits.policy import get_policy
+    from app.db.models import PlannedTask
     from app.inbox import MESSAGE_KINDS
 
     samples = {wid: is_sample_workspace(wid) for wid in {row.workspace_id for row in rows if row.role == "assistant"}}
     flags = get_policy("feature_flags") if any(row.kind in MESSAGE_KINDS for row in rows) else None
-    return restore([_ser(row, conversation_id, sample=samples.get(row.workspace_id, False), flags=flags or {})
-                    for row in reversed(rows)], venture_id)
+    reviews = _review_copies(session, scope, rows)
+    messages = [_ser(row, scope.id, sample=samples.get(row.workspace_id, False), flags=flags or {}, review=reviews.get(row.id))
+                for row in reversed(rows)]
+    # Retain the original message, but offer only work that can still start.
+    offers = [(message, action) for message in messages if message["role"] == "assistant"
+              for action in message["actions"] if action.get("action") == "build.tool.start"
+              and isinstance(action.get("payload"), dict) and "first_test_revision" in action["payload"]]
+    if offers:
+        from app.chat.build_moves import first_example
+
+        pending = first_example(venture_id)
+        for message, action in offers:
+            if not pending or action["payload"]["first_test_revision"] != pending[0]:
+                message["actions"].remove(action)
+    runs = [(message, action) for message in messages if message["role"] == "assistant"
+            for action in message["actions"] if (action.get("action") or action.get("name")) == "task.run"
+            and isinstance(action.get("task_id"), str)]
+    if runs:
+        closed = set(session.scalars(select(PlannedTask.id).where(
+            PlannedTask.venture_id == venture_id, PlannedTask.status != "open",
+            PlannedTask.id.in_({action["task_id"] for _, action in runs}))))
+        for message, action in runs:
+            if action["task_id"] in closed:
+                message["actions"].remove(action)
+    return restore(messages, venture_id)
 
 
 def list_messages(venture_id: str, *, limit: int = 100, conversation_id: str | None = None) -> list[dict]:
@@ -522,7 +588,7 @@ def list_messages(venture_id: str, *, limit: int = 100, conversation_id: str | N
             .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
             .limit(max(1, min(limit, 200)))
         ).all()
-        return _message_views(rows, venture_id, scope.id)
+        return _message_views(session, rows, venture_id, scope)
 
 
 def page_messages(venture_id: str, *, before: str | None = None, limit: int = 100, conversation_id: str | None = None) -> tuple[list[dict], str | None]:
@@ -546,7 +612,7 @@ def page_messages(venture_id: str, *, before: str | None = None, limit: int = 10
                                .limit(page_size + 1)).all()
         has_more = len(rows) > page_size
         rows = rows[:page_size]
-        return _message_views(rows, venture_id, scope.id), rows[-1].id if has_more and rows else None
+        return _message_views(session, rows, venture_id, scope), rows[-1].id if has_more and rows else None
 
 
 def save_interpreted_request(venture_id: str, message_id: str, interpreted: str) -> None:
@@ -583,10 +649,15 @@ def attach_diagram(message_id: str, part: dict, *, question: str = "") -> list[d
         return parts
 
 
-def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample: bool | None = None, flags=None) -> dict:
+def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample: bool | None = None, flags=None,
+         review: str | None = None) -> dict:
     # These server-selected kinds carry exact saved founder statements. Their
     # punctuation/URLs must match the source memory displayed for correction.
     cites = json.loads(r.citations_json) if r.citations_json else []
+    site_goal = None
+    if r.role == "assistant" and r.kind in {"experiment_running", "experiment_result"}:
+        site_goal = next((c["site_goal_id"] for c in cites if "site_goal_id" in c), None)
+        cites = [c for c in cites if "site_goal_id" not in c]
     exact_memory = (r.role == "user" and r.kind == "memory_command") or (r.role == "assistant" and r.kind == "memory_list")
     from app.org.characters import parse_speaker
     from app.inbox import MESSAGE_KINDS, QUOTED_HISTORY
@@ -596,7 +667,7 @@ def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample:
     inbox_flag = "cos_brief_v1" if r.kind == "cos_brief" else "inbox_briefing_v1"
     visible_inbox = r.kind in MESSAGE_KINDS and isinstance(flags, dict) and flags.get(inbox_flag) is True
     body = (r.body_md if exact_memory or visible_inbox else QUOTED_HISTORY if r.kind in MESSAGE_KINDS
-            else _clean(r.body_md, assistant=r.role == "assistant"))
+            else review or _clean(r.body_md, assistant=r.role == "assistant"))
     if visible_inbox:
         from app.chat.guard import _RULES
         if _RULES[0][1].search(body):
@@ -652,6 +723,7 @@ def _ser(r: ChatMessage, admitted_conversation_id: str | None = None, *, sample:
         **({"next_moves": card} if r.role == "assistant" and (card := next(
             (c["next_moves"] for c in cites if isinstance(c.get("next_moves"), dict)), None)) else {}),
         **({"gtm_search_progress": progress} if (progress := _search_progress(cites)) else {}),
+        **({"site_goal_id": site_goal} if isinstance(site_goal, str) and site_goal.startswith("exp_") else {}),
         **({key: value for key, value in next((c["exploration_options"] for c in cites if "exploration_options" in c), {}).items()
             if key in {"round_id", "options", "comparison", "state", "selected_option_id", "execution_mode", "status"}}
            if r.kind == "exploration_options" else {}),

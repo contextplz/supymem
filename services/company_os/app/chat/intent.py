@@ -491,7 +491,7 @@ VENTURE_SCREEN_ROUTES = {
     "research report": "research", "research dossier": "research", "report": "research",
     "context": "context", "priorities": "context", "startup review": "context",
     "linkedin": "linkedin", "linkedin people": "linkedin",
-    "leads": "leads", "my leads": "leads", "market map": "market-map",
+    "leads": "leads", "my leads": "leads",
     "account": "account", "download": "download", "ads": "ads", "lab": "lab", "marketing": "marketing",
     "media": "media", "community": "community", "guide": "guide", "capabilities": "capabilities",
     "all ventures": "ventures", "new venture": "new", "company connections": "company connections",
@@ -1102,6 +1102,15 @@ _EMAIL_COUNTS = {"a": 1, "an": 1, "one": 1, "ek": 1, "two": 2, "three": 3, "four
                  "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 _EMAIL_SPEC = (r"(?:(?P<count>" + "|".join(_EMAIL_COUNTS) + r"|\d+)\s+(?!words?\b))?"
                r"(?:(?!(?:that|which|who|to|for|about|with|of|from|and|or|on|in)\b)[\w-]+\s+){0,8}?(?P<noun>e-?mails?|invitations)\b")  # a page that collects emails is not an email
+
+
+def draft_word_limit(request: str) -> int | None:
+    """A ceiling allows shorter drafts. An exact length request is handled separately."""
+    match = re.search(r"\b(under|fewer than|less than|at most|up to|no more than)\s+(\d+)\s+words?\b",
+                      request, re.IGNORECASE)
+    if not match:
+        return None
+    return int(match[2]) - int(match[1].lower() in {"under", "fewer than", "less than"})
 
 
 def outreach_email_count(text: str) -> int:

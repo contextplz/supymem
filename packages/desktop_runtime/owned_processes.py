@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 import threading
 from pathlib import Path
@@ -89,6 +90,18 @@ class OwnedProcesses:
             except psutil.AccessDenied:
                 self.complete = False
 
+    def _possible_workspace_child(self, process, identity):
+        if identity in self.baseline or identity[1] < self.started_at - .1:
+            return False
+        if sys.platform == "darwin" and os.name != "nt":
+            # A helper still parented by an older app (e.g. the founder's
+            # editor) cannot belong to this run. Orphans may live under launchd.
+            parent = process.parent()
+            if (parent is not None and parent.pid not in (1, self.owner.pid)
+                    and parent.create_time() < self.started_at - .1):
+                return False
+        return True
+
     def _capture_workspace_processes(self):
         if not self.workspaces:
             return
@@ -103,7 +116,7 @@ class OwnedProcesses:
                         continue
                 elif process.uids().real != os.getuid():
                     continue
-                if identity in self.baseline or identity[1] < self.started_at - .1:
+                if not self._possible_workspace_child(process, identity):
                     continue
                 cwd = Path(process.cwd()).resolve()
                 if any(cwd == workspace or workspace in cwd.parents for workspace in self.workspaces):
@@ -195,8 +208,10 @@ class OwnedProcesses:
                 try:
                     if (process.pid, process.create_time()) not in self.observed:
                         continue
-                    if force: process.kill()
-                    else: process.terminate()
+                    if force:
+                        process.kill()
+                    else:
+                        process.terminate()
                 except (ProcessLookupError, psutil.NoSuchProcess, psutil.AccessDenied):
                     continue
 

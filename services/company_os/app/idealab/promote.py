@@ -148,9 +148,8 @@ def promote(
 
     factory = db()
     with factory() as session:
-        session.add(ven)
-        from app.ventures.startup_review import pin_at_creation
-        pin_at_creation(session, ven)
+        from app.entry.service import add_venture
+        add_venture(session, ven, actor_id)
         session.flush()
         for slot in slots:
             session.add(

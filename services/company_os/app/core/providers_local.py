@@ -744,6 +744,35 @@ async def sample_provider(request: Request):
         raise HTTPException(422, "Your sample settings could not be saved. Check your data folder permissions, then retry.") from None
 
 
+@router.post("/local/providers/models")
+async def list_provider_models(request: Request):
+    """List the account's choices without saving a draft or making an inference."""
+    from app.llm.founder_provider import compatible_provider_models
+    from llm_gateway.errors import ProviderCallError
+
+    if _sample_mode():
+        raise HTTPException(409, "Save your own AI settings before contacting a provider.")
+    try:
+        draft = _validated_settings(await _provider_body(request))
+        if draft.provider == "azure_openai":
+            raise HTTPException(422, "Enter the deployment name from your Azure resource.")
+        candidate = _candidate(draft, _model_document())
+        # Model discovery must also work before the founder has chosen a model.
+        candidate["models"].setdefault("chat", "discovery")
+        settings = _effective(draft.provider, {"providers": {draft.provider: candidate}})
+        if not _usable(settings):
+            raise HTTPException(422, "Enter the required service address and API key first.")
+        config = _provider_config(settings)
+        config.timeout_seconds = PROVIDER_PROBE_TIMEOUT_SECONDS
+        async with asyncio.timeout(PROVIDER_PROBE_TIMEOUT_SECONDS):
+            names = await compatible_provider_models(config, check_selected=False)
+    except LocalProviderError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (ProviderCallError, ValueError, RuntimeError, TimeoutError):
+        raise HTTPException(502, "Couldn’t list models. Check the connection or enter a model name.") from None
+    return JSONResponse({"models": (names or [])[:1000]}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/local/providers/test")
 async def test_provider(request: Request):
     if _sample_mode():

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { ChatActionPendingError } from "./chatConfirmError.ts";
-import {chatConversationCatalog, chatConversationItem, chatRouteCurrent, conversationChatPath, conversationListPath, conversationResponseMatches, conversationSelectionKey, historyGroups, type ChatConversation} from "./chatConversations.ts";
+import {chatConversationCatalog, chatConversationItem, conversationDraftSubject, chatRouteCurrent, conversationChatPath, conversationListPath, conversationResponseMatches, conversationSelectionKey, historyGroups, type ChatConversation} from "./chatConversations.ts";
 import {chatFlight, waitForChatRequest } from "./chatStop.ts";
 import {isClientChatAction} from "./chatPrefill.ts";
 
@@ -139,6 +139,33 @@ function conversationsPage() {
 }
 
 async function loadedConversations() {const page = conversationsPage(); page.render("ven_one"); await flush(); return {page, view: page.render("ven_one")};}
+
+test("only a verified local private default opens automatically, and the selected chat wins", async () => {
+  assert.equal(conversationDraftSubject("per_local000000", true), "founder");
+  assert.equal(conversationDraftSubject("per_local000000", false), "per_local000000");
+  assert.equal(conversationDraftSubject("usr_other", true), "usr_other");
+  const saved = {...catalog(), default_conversation_id: "chat_private"};
+  for (const wrong of ["unknown", "chat_legacy"]) {
+    assert.equal(chatConversationCatalog({...saved, default_conversation_id: wrong}, "ven_one", "usr_one"), null);
+  }
+  assert.equal(chatConversationCatalog({...saved, items: [{...item("chat_private"), archived: true}]}, "ven_one", "usr_one"), null);
+  for (const [local, selected, wanted] of [[true, "", "chat_private"], [true, "missing", "chat_private"],
+      [true, "chat_legacy", "chat_legacy"], [false, "", "chat_legacy"]] as const) {
+    const page = conversationsPage();
+    page.context.isLocalConsole = () => local;
+    page.context.watchActivity = (_feed: unknown, read: () => Promise<unknown>) => {void read(); return () => {};};
+    if (selected) page.storage.set(conversationSelectionKey("usr_one", "ven_one"), selected);
+    page.setApi(async () => ({ok: true, status: 200, data: saved}));
+    page.render("ven_one"); await flush();
+    const active = page.render("ven_one");
+    assert.equal(active.conversationId, wanted);
+    assert.equal(active.conversationDraftId, wanted === "chat_private" ? wanted : null);
+    assert.equal(page.calls.length, 1, "loading a venture does not create another chat");
+    active.selectConversation("chat_legacy");
+    assert.equal(page.render("ven_one").conversationId, "chat_legacy");
+    assert.equal(page.storage.get(conversationSelectionKey("usr_one", "ven_one")), "chat_legacy");
+  }
+});
 
 test("local venture switch loads saved chats once the destination route commits, even on a quiet feed", async () => {
   const page = conversationsPage();
@@ -331,12 +358,19 @@ test("actual foreign catalog, private creation receipt and unavailable legacy Co
   assert.equal(current.page.render("ven_one").conversationId, "chat_legacy");
 });
 
-test("actual delayed catalog cannot switch back after selection and failed creation retries use the same request key", async () => {
-  const {page, view} = await loadedConversations(), delayed = deferred<any>();
+test("Builds to Idea to a private chat keeps the selection through a delayed catalog and retries creation with the same request key", async () => {
+  const {page} = await loadedConversations(), delayed = deferred<any>();
+  page.location.pathname = "/v/ven_one/idea/current";
+  const view = page.render("ven_one");
+  assert.equal(view.conversationId, "chat_legacy");
   page.setApi(async () => delayed.promise);
   const refresh = view.reloadConversations(); view.selectConversation("chat_private");
+  assert.equal(page.storage.get(conversationSelectionKey("usr_one", "ven_one")), "chat_private");
+  page.location.pathname = "/v/ven_one";
   delayed.resolve({ok: true, status: 200, data: catalog()}); await refresh;
   let selected = page.render("ven_one"); assert.equal(selected.conversationId, "chat_private");
+  selected.selectConversation("chat_private");
+  assert.equal(page.render("ven_one").conversationKey, selected.conversationKey, "reopening the same chat preserves its composer");
   page.setApi(async () => ({ok: false, status: 0, data: null as any}));
   assert.equal(await selected.newConversation(), false); selected = page.render("ven_one");
   page.setApi(async () => ({ok: true, status: 200, data: item("confirmed_new")}));
@@ -468,7 +502,7 @@ function ventureChat(newConversation?: (prompt?: string) => Promise<boolean>) {
     {items: [{id: "saved_current", role: "assistant", body_md: "Saved history"}], next_cursor: null, conversation_id: active.id}});
   const router = {push: (href: string) => navigations.push(href)};
   const hook = hookHarness(functions("../components/chat/useVentureChat.ts", ["chatPayloadDigest", "sameVentureScreen", "useChatScopeState", "latestManagerName", "deepAnswerProgress", "startRequestedToolBuild", "useVentureChat"]), "useVentureChat", {
-    JSON, crypto, TextEncoder, encodeURIComponent, conversationChatPath, conversationResponseMatches, setTimeout, chatFlight, waitForChatRequest, AbortSignal, AbortController, isClientChatAction, ChatActionPendingError,
+    JSON, crypto, TextEncoder, encodeURIComponent, conversationChatPath, conversationDraftSubject, conversationResponseMatches, setTimeout, chatFlight, waitForChatRequest, AbortSignal, AbortController, isClientChatAction, ChatActionPendingError,
     URL, VENTURE_SCREENS: new Set(["", "idea", "now", "tasks", "org", "site", "research", "market", "feedback", "charter", "plan", "builds", "analytics", "import", "evolution", "people", "connections", "settings"]),
     useRouter: () => router, verifiedSessionSubject: () => active.actor, verifiedSessionEpoch: () => active.epoch,
     useChatConversations: () => {
@@ -540,6 +574,7 @@ test("actual retired send/confirm/poll callbacks do no new IO and delayed replie
   const pending = old.sendChat("Old chat request");
   page.active.id = "new_chat"; page.active.version++;
   const before = page.requests.length;
+  await old.reloadHistory();
   assert.equal(await old.sendChat("must refuse"), false); assert.equal(await old.confirmChatAction("task.run", {id: "task"}), false);
   for (const poll of [...page.timers]) await poll(); assert.equal(page.requests.length, before);
   delayed.resolve({ok: true, status: 200, data: {id: "old_reply", role: "assistant", body_md: "Private old reply", conversation_id: "chat_private"}});

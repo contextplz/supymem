@@ -284,7 +284,6 @@ export function CompanyOffice({ ventureId, pathname, standalone = false, onSetti
   }
   function runCommand(index: number) { closePalette(); shown[index]?.run(); }
   function go(next: HomeTab) { setSelected(next); router.push(`${homeHref}${next === "home" ? "" : `?office=${next}`}`); }
-  // The chat stays mounted under the company tabs (as in #1248); from other pages these only open it.
   async function newChat() {
     if (!ventureId) {
       const entry = document.getElementById("entry-message");
@@ -300,8 +299,9 @@ export function CompanyOffice({ ventureId, pathname, standalone = false, onSetti
   }
   function openHistory(id: string) {
     setSelected(id);
+    // The chat stays mounted on subpages. Select before navigation can retire its route.
+    window.dispatchEvent(new CustomEvent("supymem:chat-jump", { detail: { id } }));
     if (!chatFirst) nativeRouter.push(homeHref);
-    if (onHome) window.dispatchEvent(new CustomEvent("supymem:chat-jump", { detail: { id } }));
   }
   function openDepartment(name: string) { router.push(`${homeHref}?office=departments&department=${encodeURIComponent(name)}`); }
   function grabDepartment(name: string, event: ReactPointerEvent<HTMLElement>, intent: "add" | "remove") {

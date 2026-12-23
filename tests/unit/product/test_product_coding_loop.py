@@ -156,6 +156,17 @@ def run(worker, gateway, coding, manifest):
     return coding_loop.run_coding_loop(worker, manifest, gateway, coding, time.monotonic() + 60)
 
 
+def utility(tmp_path, monkeypatch, edit, instruction):
+    worker, gateway, coding, manifest, calls, posted = setup(tmp_path, monkeypatch, [edit], max_iterations=1)
+    gateway.execution_id = "dex_utility"
+    coding._git_state = OwnedCoding._git_state
+    coding._verify_changes = OwnedCoding._verify_changes
+    manifest["instruction"] = instruction
+    manifest["coding_loop_verification"].update(profile="workspace_utility_v1", check_recipe="workspace_utility_checks_v1",
+                                                phase="implement")
+    return worker, gateway, coding, manifest, calls, posted
+
+
 @pytest.mark.parametrize("domain", ["supplier_invoices", "trail_packing"])
 @pytest.mark.parametrize("changed", [True, False])
 def test_utility_run_checks_and_records_only_real_workspace_changes(tmp_path, monkeypatch, domain, changed):
@@ -163,16 +174,11 @@ def test_utility_run_checks_and_records_only_real_workspace_changes(tmp_path, mo
         if changed:
             (workspace / f"{domain}.py").write_text("def list_items(items):\n    return sorted(items)\n")
 
-    worker, gateway, coding, manifest, calls, posted = setup(tmp_path, monkeypatch, [edit], max_iterations=1)
-    gateway.execution_id = "dex_utility"
-    coding._git_state = OwnedCoding._git_state
-    coding._verify_changes = OwnedCoding._verify_changes
-    manifest["instruction"] = f"Add a script for {domain}"
-    manifest["coding_loop_verification"].update(profile="workspace_utility_v1", check_recipe="workspace_utility_checks_v1",
-                                                phase="implement")
+    worker, gateway, coding, manifest, calls, posted = utility(tmp_path, monkeypatch, edit, f"Add a script for {domain}")
     if changed:
         result = run(worker, gateway, coding, manifest)
         assert result["task_verified"] and not result["task_acceptance_verified"]
+        assert "behavior" in posted[0]["summary"] and "not verified" in posted[0]["summary"]
         assert [item["path"] for item in result["changed_files"]] == [f"{domain}.py"]
         assert posted[0]["file_manifest_sha256"] == result["file_manifest_sha256"]
     else:
@@ -180,6 +186,79 @@ def test_utility_run_checks_and_records_only_real_workspace_changes(tmp_path, mo
             run(worker, gateway, coding, manifest)
         assert posted == []
     assert calls == [manifest["instruction"]]
+
+
+@pytest.mark.parametrize("file,original,broken", [
+    ("billing.py", "def charge(total, refund):\n    return total + refund\n", "def charge(total, refund:\n    return total - refund\n"),
+    ("tax.json", '{"rate":0.1}', '{"rate":0.2,}'),
+], ids=["python", "json"])
+def test_utility_does_not_verify_a_broken_edit(tmp_path, monkeypatch, file, original, broken):
+    from desktop_runtime.owned_coding import coding_failure_details
+
+    (tmp_path / file).write_text(original)
+    (tmp_path / "notes.md").write_text("An unrelated edit")
+
+    def edit(workspace):
+        (workspace / file).write_text(broken)
+        return provider_outcome(b'{"type":"turn.completed"}', "codex")
+
+    worker, gateway, coding, manifest, _, posted = utility(tmp_path, monkeypatch, edit, f"Update {file}")
+    with pytest.raises(ValueError, match="coding_syntax_invalid") as error:
+        run(worker, gateway, coding, manifest)
+    assert "syntax" in coding_failure_details(error.value, "check")["message"]
+    assert not posted and (tmp_path / file).read_text() == original
+    assert (tmp_path / "notes.md").read_text() == "An unrelated edit"
+
+
+@pytest.mark.parametrize("change", ["source", "rewrite_config", "remove_config"])
+def test_existing_utility_keeps_the_original_project_manifest(tmp_path, monkeypatch, change):
+    package = tmp_path / "package.json"
+    original = '{"name":"refunds", "private":true, "type":"module", "version":"1.0.0"}'
+    package.write_text(original)
+    source = tmp_path / "billing.js"
+    source.write_text("export const charge = (total, refund) => total + refund;\n")
+
+    def edit(workspace):
+        source.write_text("export const charge = (total, refund) => total - refund;\n")
+        if change == "rewrite_config":
+            package.write_text('{"type":"module"}')
+        elif change == "remove_config":
+            package.unlink()
+
+    worker, gateway, coding, manifest, _, posted = utility(tmp_path, monkeypatch, edit, "Fix refunds in billing.js")
+    if change == "source":
+        result = run(worker, gateway, coding, manifest)
+        assert result["artifact_verified"] and not result["task_acceptance_verified"]
+        assert [item["path"] for item in result["changed_files"]] == ["billing.js"]
+        assert "total - refund" in source.read_text()
+    else:
+        with pytest.raises(ValueError, match="coding_sandbox_denied"):
+            run(worker, gateway, coding, manifest)
+        assert not posted and "total + refund" in source.read_text()
+    assert package.read_text() == original
+
+
+def test_utility_rejects_an_unsupported_project_before_running_a_tool(tmp_path, monkeypatch):
+    from desktop_runtime.owned_coding import coding_failure_details
+
+    package = tmp_path / "package.json"
+    original = '{"name":"billing","scripts":{"test":"node app.js"}}'
+    package.write_text(original)
+    worker, gateway, coding, manifest, calls, posted = utility(tmp_path, monkeypatch, lambda _: None, "Update billing.js")
+    with pytest.raises(ValueError, match="coding_project_unsupported") as error:
+        run(worker, gateway, coding, manifest)
+    assert "scripts" in coding_failure_details(error.value, "preflight")["message"]
+    assert not calls and not posted and package.read_text() == original
+
+
+def test_utility_checks_syntax_without_running_the_code(tmp_path, monkeypatch):
+    def edit(workspace):
+        (workspace / "report.py").write_text("raise RuntimeError('This script must not run')\n")
+
+    worker, gateway, coding, manifest, *_ = utility(tmp_path, monkeypatch, edit, "Add report.py")
+    result = run(worker, gateway, coding, manifest)
+    assert result["syntax_checked"] == ["report.py"]
+    assert not result["task_acceptance_verified"]
 
 
 def plan_then_implement(tmp_path, monkeypatch, changes, checks, **kwargs):
@@ -483,7 +562,8 @@ def test_ignored_and_untracked_source_are_restored(tmp_path):
 @pytest.mark.parametrize("fault", ["gitfile", "worktree", "include", "commondir", "alternates", "env"])
 def test_git_boundary_rejects_before_mutation(tmp_path, monkeypatch, fault):
     workspace, outside = tmp_path / "venture", tmp_path / "outside"
-    workspace.mkdir(); outside.mkdir()
+    workspace.mkdir()
+    outside.mkdir()
     _trusted_git(workspace, "init", "--quiet")
     _trusted_git(outside, "init", "--quiet")
     if fault == "gitfile":

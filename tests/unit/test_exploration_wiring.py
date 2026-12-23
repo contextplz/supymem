@@ -7,10 +7,15 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from tests.company_os_harness import local_chat as local_chat
+from tests.company_os_harness import founder_messages, local_chat as local_chat
 
-from tests.unit.test_exploration import exploration_market, market, seed, venture
-from tests.unit.test_autonomous_experiments import confirm_saved_idea, credit_meter
+from tests.unit.test_exploration import (
+    exploration_market as exploration_market,
+    market as market,
+    seed,
+    venture as venture,
+)
+from tests.unit.test_autonomous_experiments import confirm_saved_idea, credit_meter as credit_meter
 
 
 @pytest.fixture(autouse=True)
@@ -168,7 +173,6 @@ def test_j1_idea_card_parallel_comparison_selection_and_next_step(exploration_ma
 
 @pytest.mark.parametrize("enabled", [False, True], ids=["flag-off", "flag-on"])
 def test_confirmed_startup_intake_posts_one_exploration_card(startup_intake, monkeypatch, enabled):
-    from app.chat.store import list_messages
     from app.core.jobs import enqueue
     from app.core.local_mode import is_local
     from app.db.models import Job, Venture
@@ -214,8 +218,9 @@ def test_confirmed_startup_intake_posts_one_exploration_card(startup_intake, mon
     vid = receipt["venture_id"]
     assert receipt["status"] == "committed" and receipt["created_new"] is True
     assert calls == []
-    assert not [item for item in list_messages(vid) if item["kind"] == "exploration_options"]
-    assert len([item for item in list_messages(vid) if item["kind"] == "entry_pending"]) == 1
+    initial = founder_messages(client, vid)
+    assert not [item for item in initial if item["kind"] == "exploration_options"]
+    assert len([item for item in initial if item["kind"] == "entry_pending"]) == 1
     with db()() as session:
         assert session.scalar(select(Job).where(Job.venture_id == vid,
             Job.kind == "experiment.exploration.prepare")) is None
@@ -234,7 +239,7 @@ def test_confirmed_startup_intake_posts_one_exploration_card(startup_intake, mon
                     await dispatch("experiment.exploration.prepare", payloads[0])
                     await dispatch("experiment.exploration.prepare", payloads[0])
         asyncio.run(run())
-        messages = [item for item in list_messages(vid) if item["kind"] == "exploration_options"]
+        messages = [item for item in founder_messages(client, vid) if item["kind"] == "exploration_options"]
         assert len(messages) == 1 and len(messages[0]["options"]) == 3
         assert calls == ["experiment.exploration"]
         assert messages[0]["actions"][0]["action"] == "experiment.exploration.start"
@@ -247,7 +252,7 @@ def test_confirmed_startup_intake_posts_one_exploration_card(startup_intake, mon
         assert json.loads(session.get(EntryChatProposal, proposal_id).receipt_json) == receipt
         assert len(list(session.scalars(select(Job).where(Job.venture_id == vid,
             Job.kind == "experiment.exploration.prepare")))) == int(expected_enabled)
-    assert len([item for item in list_messages(vid) if item["kind"] == "exploration_options"]) == int(expected_enabled)
+    assert sum(item["kind"] == "exploration_options" for item in founder_messages(client, vid)) == int(expected_enabled)
 
 
 @pytest.fixture
@@ -298,12 +303,15 @@ def complete_startup_intake(venture_id):
     chat_start.enqueue_ready_exploration(venture_id)
 
 
-def assert_exploration_failure(venture_id, messages, caplog, *, queued):
+def assert_exploration_failure(client, venture_id, messages, caplog, *, queued):
     from app.chat.store import list_messages
     from app.core.local_mode import is_local
 
-    posted = list_messages(venture_id)
+    posted = founder_messages(client, venture_id)
     if queued:
+        if is_local():
+            shared = list_messages(venture_id)
+            assert not [item for item in shared if item["kind"] == "experiment_failed"]
         failures = [message for message in posted if message["kind"] == "experiment_failed"]
         assert len(failures) == 1 and posted[:-1] == messages and posted[-1] == failures[0]
         body = failures[0]["body_md"].lower()
@@ -451,7 +459,6 @@ def test_confirmed_startup_posts_one_first_experiment_plan(
 @pytest.mark.parametrize("failure", ["enqueue", "prepare", "informative-card", "append"])
 def test_first_experiment_plan_failure_keeps_onboarding_committed(startup_intake, monkeypatch, caplog, failure):
     from app.chat import market_beliefs
-    from app.chat.store import list_messages
     from app.core import jobs
     from app.core.local_mode import is_local
     from app.credits.policy import set_policy
@@ -500,7 +507,7 @@ def test_first_experiment_plan_failure_keeps_onboarding_committed(startup_intake
     assert response.status_code == 200, response.text
     receipt = response.json()
     vid = receipt["venture_id"]
-    messages = list_messages(vid)
+    messages = founder_messages(client, vid)
     assert receipt["status"] == "committed"
     assert len([message for message in messages if message["kind"] == "entry_pending"]) == 1
     with db()() as session:
@@ -515,17 +522,17 @@ def test_first_experiment_plan_failure_keeps_onboarding_committed(startup_intake
         install_default_handlers()
         if failure == "informative-card":
             asyncio.run(dispatch("experiment.exploration.prepare", payload))
-            posted = list_messages(vid)
+            posted = founder_messages(client, vid)
             assert len(posted) == len(messages) + 1
             assert posted[-1]["kind"] == "text" and "<!--employee:Charlie:" in posted[-1]["body_md"]
             assert posted[-1]["body_md"].endswith("\nNothing was launched.")
             asyncio.run(dispatch("experiment.exploration.prepare", payload))
-            assert list_messages(vid) == posted
+            assert founder_messages(client, vid) == posted
         else:
             with pytest.raises(RuntimeError, match="plan"):
                 asyncio.run(dispatch("experiment.exploration.prepare", payload))
     if failure != "informative-card":
-        assert_exploration_failure(vid, messages, caplog, queued=payload is not None)
+        assert_exploration_failure(client, vid, messages, caplog, queued=payload is not None)
     assert asyncio.run(chat_start.confirm(proposal_id, actor)) == receipt
     with db()() as session:
         saved = session.get(EntryChatProposal, proposal_id)
@@ -539,7 +546,6 @@ def test_first_experiment_plan_failure_keeps_onboarding_committed(startup_intake
 def test_intake_exploration_retries_direction_races_without_stale_options_or_duplicate_cards(
         startup_intake, monkeypatch, caplog, direction_changes):
     from app.chat.conversations import bind_job_conversation
-    from app.chat.store import list_messages
     from app.core.jobs import RetryableError, complete_job, fail_job, lease
     from app.db.models import Job, Venture
     from app.db.supymem_models import IdeaRevision, IdeaSession
@@ -611,7 +617,7 @@ def test_intake_exploration_retries_direction_races_without_stale_options_or_dup
         with pytest.raises(RetryableError, match="exploration_direction_changed") as raised:
             run(job)
         assert len(prepared_directions) == 3 and not beliefs.load(vid).get("rounds")
-        assert not [item for item in list_messages(vid) if item["kind"] == "exploration_options"]
+        assert not [item for item in founder_messages(client, vid) if item["kind"] == "exploration_options"]
         complete_startup_intake(vid)
         with db()() as session:
             failed_at = utcnow()
@@ -634,7 +640,7 @@ def test_intake_exploration_retries_direction_races_without_stale_options_or_dup
         session.commit()
         assert session.get(Job, job.id).status == "succeeded"
     rounds = beliefs.load(vid)["rounds"]
-    cards = [item for item in list_messages(vid) if item["kind"] == "exploration_options"]
+    cards = [item for item in founder_messages(client, vid) if item["kind"] == "exploration_options"]
     assert len(rounds) == len(cards) == 1 and len(cards[0]["options"]) == 3
     assert rounds[0]["direction"] == prepared_directions[-1] == direction
     assert all(view["icp"]["who"] in item["statement"] and view["icp"]["problem"] in item["statement"]
@@ -643,9 +649,51 @@ def test_intake_exploration_retries_direction_races_without_stale_options_or_dup
     assert len(set(request_ids)) == len(request_ids)
 
 
+@pytest.mark.parametrize("selected", [False, True], ids=["outside-chat", "selected-chat"])
+def test_failed_exploration_worker_replies_only_to_its_founder(startup_intake, monkeypatch, selected):
+    from contextlib import nullcontext
+    from app.chat.conversations import bind_conversation, create
+    from app.chat.store import list_messages
+    from app.db.models import Job
+    from app.entry import service
+    from app.experiments import exploration
+    from app.state import db
+    from tests.security.test_durable_journey_boundary import run_queued
+
+    async def unavailable(*_args, **_kwargs):
+        raise RuntimeError("exploration unavailable")
+
+    monkeypatch.setattr(exploration, "act", unavailable)
+    client, proposal_id, actor, *_ = startup_intake
+    receipt = client.post("/entry/chat/confirm", json={"proposal_id": proposal_id}).json()
+    vid = receipt["venture_id"]
+    catalog = client.get(f"/ventures/{vid}/chat/conversations").json()
+    with service.venture_scope(vid, actor_id=actor, workspace_id=receipt["workspace_id"]):
+        other = create(vid, idempotency_key="private-experiment")["id"]
+        with bind_conversation(vid, other) if selected else nullcontext():
+            complete_startup_intake(vid)
+
+    kind = "experiment.exploration.prepare"
+    with db()() as session:
+        job = session.scalars(select(Job).where(Job.kind == kind, Job.venture_id == vid)).one()
+        job_id = job.id
+        payload = json.loads(job.payload_json)
+        assert payload["_actor_subject"] == actor
+        assert payload.get("_chat_conversation", {}).get("conversation_id") == (other if selected else None)
+    run_queued(kind, through_job_id=job_id)
+    with db()() as session:
+        job = session.get(Job, job_id)
+        assert job.attempts == 1
+        assert job.status == "retry_wait" and job.last_error == "handler_failed:RuntimeError"
+    default = catalog.get("default_conversation_id") or catalog["legacy_conversation_id"]
+    with service.venture_scope(vid, actor_id=actor, workspace_id=receipt["workspace_id"]):
+        destinations = [cid for cid in {default, other, catalog["legacy_conversation_id"]}
+                        for item in list_messages(vid, conversation_id=cid) if item["kind"] == "experiment_failed"]
+        assert destinations == [other if selected else default]
+
+
 @pytest.mark.parametrize("failure", ["enqueue", "exploration", "append"])
 def test_exploration_failure_does_not_change_intake_confirmation(startup_intake, monkeypatch, caplog, failure):
-    from app.chat.store import list_messages
     from app.core import jobs
     from app.db.models import Job
     from app.db.supymem_models import EntryChatProposal
@@ -680,7 +728,7 @@ def test_exploration_failure_does_not_change_intake_confirmation(startup_intake,
     assert response.status_code == 200, response.text
     receipt = response.json()
     vid = receipt["venture_id"]
-    messages = list_messages(vid)
+    messages = founder_messages(client, vid)
     normal = [item for item in messages if item["kind"] == "entry_pending"]
     assert receipt["status"] == "committed" and len(normal) == 1
     assert receipt["message"] in normal[0]["body_md"]
@@ -696,7 +744,7 @@ def test_exploration_failure_does_not_change_intake_confirmation(startup_intake,
         install_default_handlers()
         with pytest.raises(RuntimeError, match="exploration"):
             asyncio.run(dispatch("experiment.exploration.prepare", payload))
-    assert_exploration_failure(vid, messages, caplog, queued=payload is not None)
+    assert_exploration_failure(client, vid, messages, caplog, queued=payload is not None)
     assert asyncio.run(chat_start.confirm(proposal_id, actor)) == receipt
     with db()() as session:
         assert json.loads(session.get(EntryChatProposal, proposal_id).receipt_json) == receipt

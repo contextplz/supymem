@@ -1409,6 +1409,75 @@ def test_review_recovers_reported_criteria_only_from_the_same_idea(local_routine
         assert "earlier_revision" not in current and current["untrusted"]["decision_rule"] == "Current criterion."
 
 
+def test_verified_review_keeps_customer_credits_in_chat_and_recovers_old_copies(local_routine_env, monkeypatch):
+    from app.chat.router import _handle_message
+    from app.chat.store import append_message, idempotent_message, list_messages
+    from app.credits import metered
+    from app.db.models import ChatConversation, ChatMessage, MoneyLedgerEntry, VentureDocument, Workspace
+    from app.db.supymem_models import ClarifierTurn, Experiment, IdeaSession, IdeaRevision
+    from app.tasks import usage
+
+    env, case = local_routine_env, local_routine_env["case"]
+    for model in (ClarifierTurn, Experiment, IdeaSession, IdeaRevision, MoneyLedgerEntry):
+        model.__table__.create(env["factory"].kw["bind"], checkfirst=True)
+    condition = "Failure case: The carrier credits only FL-101 and FL-102."
+    draft = f"Recovery must reach 88.2%.\n\n{condition} Recovery totals $360, leaving a $90 gap."
+
+    async def model(messages, **options):
+        reservation = usage.before_call(120, 200)
+        usage.after_call(reservation, 80, 120)
+        review = dict(source="pilot", why="Recovery is uncertain.", next_step="Check the discrepancy.", draft=draft)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
+            message=SimpleNamespace(content=json.dumps(review)))])
+
+    monkeypatch.setattr(metered, "llm", model)
+    with founder(case):
+        answer = asyncio.run(_handle_message(case["venture"], "Pilot result: Simulated review of three invoices.",
+                                             actor_subject=case["actor"]))
+        with env["factory"]() as session:
+            report = session.scalars(select(VentureDocument).where(VentureDocument.kind == "task_report")).one()
+            assert report.body_md.endswith(draft)
+            row = session.get(ChatMessage, answer["id"])
+            assert row.body_md.endswith(draft)
+            assert answer["content"] == report.body_md
+            # Earlier builds removed the sentence as if it were platform billing copy.
+            row.body_md = row.body_md.replace(condition, "")
+            other = dict(case, conversation="second_private_chat")
+            session.add(ChatConversation(id=other["conversation"], workspace_id=case["workspace"],
+                venture_id=case["venture"], creator_person_id=case["actor"], visibility="private",
+                creation_key="other", title="Separate", created_at=report.created_at, updated_at=report.created_at))
+            session.flush()
+            session.add(ChatMessage(id="similar", role="assistant", kind=row.kind, body_md=row.body_md,
+                workspace_id=row.workspace_id, venture_id=row.venture_id, conversation_id=other["conversation"],
+                created_at=row.created_at))
+            session.commit()
+        restored = next(m for m in list_messages(case["venture"]) if m["id"] == answer["id"])
+        assert restored["content"] == report.body_md
+        assert restored["parts"] == [{"type": "text", "text": report.body_md}]
+        delivery = dict(role="assistant", kind="founder_review", body_md=report.body_md,
+                        idempotency_key="routine-result:private-review")
+        posted = append_message(case["venture"], **delivery)
+        assert posted["content"] == report.body_md
+        assert append_message(case["venture"], **delivery) == posted
+        assert idempotent_message(case["venture"], "assistant", delivery["idempotency_key"]) == posted
+        with pytest.raises(ValueError, match="chat_idempotency_conflict"):
+            append_message(case["venture"], **{**delivery, "body_md": report.body_md.replace("FL-101", "FL-201")})
+    with founder(other):
+        assert condition not in list_messages(case["venture"])[0]["body_md"]
+        assert condition not in append_message(case["venture"], **delivery)["body_md"]
+    with env["factory"]() as session:
+        session.get(Workspace, case["workspace"]).owner_id = env["cases"][1 - env["cases"].index(case)]["actor"]
+        session.commit()
+    with founder(case):
+        assert condition not in str(list_messages(case["venture"]))
+    with env["factory"]() as session:
+        session.get(Workspace, case["workspace"]).owner_id = case["actor"]
+        session.get(VentureDocument, report.id).body_md += " Changed after verification."
+        session.commit()
+    with founder(case):
+        assert condition not in str(list_messages(case["venture"]))
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_pilot_result_revises_private_work_once(local_routine_env, monkeypatch, legacy):
     from app.credits import metered

@@ -139,6 +139,18 @@ test("a missing saved proposal offers a safe resume without discarding your draf
   }
 });
 
+test("the model app starter can be edited and keeps an existing founder draft", async () => {
+  const ui = renderer([]);
+  ui.location.search = "?guide_prompt=model-build";
+  ui.render(); await flush();
+  assert.match(ui.render().draft, /^Use my model to build an app/);
+  const edit = "Check duplicate invoices in a CSV before approving a payment.";
+  ui.drafts.set(entryDraftKey(ui.owner.actor, ui.location)!, edit);
+  ui.remount(); await flush();
+  assert.equal(ui.render().draft, edit);
+  assert.equal(posts(ui).length, 0);
+});
+
 test("session/history restoration never replaces a founder's non-empty composer", async () => {
   const ui = renderer([]);
   const history = deferred<any>();

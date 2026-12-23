@@ -9,7 +9,8 @@ import { CodingAgentTiles } from "./CodingAgentTiles";
 import styles from "@/components/marketing/MarketingLab.module.css";
 
 const SECTIONS = [
-  ["send_email", "Mail", "smtp"], ["research", "Search", "search"],
+  ["read_replies", "Read replies", "smtp"], ["send_email", "Send email", "smtp"],
+  ["research", "Search", "search"],
   ["publish_pages", "Publishing", "publishing"], ["connected_apps", "Connected apps", "composio"],
 ] as const;
 type Capability = NonNullable<ReturnType<typeof capabilityView>>;

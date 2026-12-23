@@ -26,6 +26,23 @@ def _capture(provider="codex") -> dict:
                    order_id="dwo_test", execution_id="dex_test", provider=provider)
 
 
+def test_local_device_receipt_is_bound_to_one_device(monkeypatch, tmp_path):
+    _workspace(monkeypatch, tmp_path)
+    device = "local-" + "0123456789abcdef" + "0" * 8
+    order = dict(venture_id="ven_test", workspace_id="wsp_test", actor_id="person_test",
+                 device_id=device, plan_task_id="tsk_test", workspace_slug="safe-venture",
+                 order_id="dwo_test", execution_id="dex_test", provider="codex")
+    receipt = capture(**order)
+    assert receipt["device_id"] == device and load_archive(receipt)
+    with pytest.raises(ValueError, match="source_receipt_reconciliation_required"):
+        capture(**{**order, "device_id": "local-" + "f" * 24})
+    for invalid in (device[:-1], device + "0", "local-" + "g" * 24, "dev-one", None):
+        with pytest.raises(ValueError, match="source_receipt_identity_invalid"):
+            capture(**{**order, "device_id": invalid})
+    with pytest.raises(ValueError, match="source_receipt_identity_invalid"):
+        capture(**{**order, "workspace_id": device})
+
+
 @pytest.mark.parametrize("domain", ["Supplier invoice checks", "Family trail journals"])
 @pytest.mark.parametrize("mode", ["local", "hosted"])
 @pytest.mark.parametrize("legacy", [False, True])

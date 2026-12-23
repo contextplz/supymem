@@ -1199,6 +1199,22 @@ test('sidebar suggestions use its selected venture and count only new cards', as
   assert.equal(label(rendered), '2'); assert.match(rendered.props['aria-label'], /^2 waiting in this venture$/);
   cleanup(); assert.equal(callbacks.size, 0);
 });
+test('one click starts one private build and explains the wait', async () => {
+  setup(); let finish, calls = 0;
+  const h = harness('components/chat/ChatDock.tsx', { './useChatComposer': { useChatComposer: () => ({ draft: '', pending: false, setDraft() {}, clearError() {} }) } });
+  const action = { label: 'Build and test with my model', action: 'build.tool.start', payload: { first_test_revision: 'rev1' } };
+  const props = {hideComposer: true, messages: [{id: 'test', role: 'assistant', body_md: 'Try the workflow', actions: [action]}],
+    onSend() {}, onAction: () => {calls++; return new Promise(resolve => {finish = resolve;});}};
+  const button = () => nodes(h.render(h.exports.ChatDock, props)).find(node => node.type === 'button' && node.props['data-usage-control'] === 'chat_followup_action');
+  const click = button().props.onClick;
+  click(); click();
+  assert.equal(calls, 1);
+  assert.equal(label(button()), 'Building and testing…');
+  assert.equal(button().props.disabled, true);
+  finish(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(button().props['aria-busy'], false);
+});
 for (const confirmation of [false, true]) {
   test(`one-shot chat action locks immediately, retries failure, and stays settled (confirmation=${confirmation})`, async () => {
     setup(); let finish, calls = 0, fail = true;
@@ -1530,6 +1546,178 @@ test('shared composer restores local drafts on relaunch and keeps sends until ac
   assert.equal(values.get('usr_one:ven_one'), 'Another draft');
 });
 
+test('only a saved reply for this request clears a recovered draft, including after restart and switching chats', async () => {
+  setup();
+  const saved = new Map();
+  window.localStorage = {getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key)};
+  const body = 'Build a dashboard for SaaS renewals';
+  const id = 'receipt_a', key = 'usr_one:ven_saas:private', other = 'usr_one:ven_saas:other';
+  const reply = {id: 'msg_1', role: 'assistant', kind: 'navigation', body_md: 'Open your build.', client_request_id: id};
+  const retry = {id: 'local-uncertain-' + id, role: 'system', body_md: 'Check your request.'};
+  const create = () => {
+    const h = harness('components/chat/useChatComposer.ts', {'@/lib/usageControl': {announceUsageControl() {}}});
+    const timeout = async (text, options) => {assert.equal(text, body); options?.onRequest?.(id); return false;};
+    return (scope = key, history = []) => {
+      const render = () => h.render(() => h.exports.useChatComposer(timeout, scope, false, undefined, history), {});
+      render(); for (const layout of h.layouts) layout(); return render();
+    };
+  };
+  for (const mode of ['delayed', 'restart', 'identity', 'switch', 'new typing', 'retyped']) {
+    saved.clear();
+    let show = create();
+    show().setDraft(body);
+    assert.equal(await show().submit(), false);
+    assert.equal(show(key, [retry]).draft, body);
+    if (mode === 'restart') show = create();
+    if (mode === 'identity') {
+      show = create();
+      assert.equal(show(null).draft, '');
+      assert.equal(show(key).draft, body);
+    }
+    if (mode === 'switch') {
+      show(other).setDraft(body);
+      assert.equal(show(other, [reply]).draft, body, 'Same words in another chat are still a draft');
+    }
+    assert.equal(show(key, [{...reply, client_request_id: 'earlier-request'}]).draft, body);
+    assert.equal(show(key, [{...reply, role: 'user'}]).draft, body);
+    const next = mode === 'new typing' ? 'Check the CSV export' : mode === 'retyped' ? body : '';
+    if (next) show().setDraft(next);
+    assert.equal(show(key, [reply]).draft, next, mode);
+    assert.equal(create()(key).draft, next, mode + ' after relaunch');
+    if (mode === 'switch') assert.equal(create()(other).draft, body);
+  }
+});
+
+test('closing one chat while a send is pending cannot overwrite the draft in a reopened chat', async () => {
+  setup();
+  const saved = new Map();
+  window.localStorage = {getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key)};
+  const body = 'Test the invoice tool', key = 'usr_one:ven_one:private';
+  let finish;
+  const send = (_, options) => new Promise(resolve => {options?.onRequest?.('original'); finish = resolve;});
+  const open = () => {
+    const h = harness('components/chat/useChatComposer.ts', {'@/lib/usageControl': {announceUsageControl() {}}});
+    const render = (messages = []) => h.render(() => h.exports.useChatComposer(send, key, false, undefined, messages), {});
+    render();
+    const cleanups = h.layouts.map(effect => effect()).filter(Boolean);
+    return {render, close: () => cleanups.forEach(cleanup => cleanup()), flush: () => h.layouts.forEach(effect => effect())};
+  };
+  for (const [ok, edit] of [[false, 'A separate request'], [true, body], [true, '']]) {
+    saved.clear();
+    const first = open();
+    first.render().setDraft(body);
+    const pending = first.render().submit();
+    first.close();
+    const next = open();
+    assert.equal(next.render().draft, body);
+    if (edit) next.render().setDraft(edit);
+    finish(ok);
+    await pending;
+    next.render(ok ? [{id: 'saved', role: 'assistant', client_request_id: 'original'}] : []);
+    next.flush();
+    assert.equal(next.render().draft, edit);
+    assert.equal(open().render().draft, edit);
+  }
+});
+
+test('pilot status and returning from another screen refresh saved work without replacing a draft', () => {
+  setup();
+  const h = harness('components/chat/ChatDock.tsx', {
+    '@/components/layout/LocalModeBoundary': {useLocalMode: () => true, useFeatureVisibility: () => () => true},
+    '@/components/builds/PilotPanel': {PilotPanel: 'pilot'},
+  });
+  const messages = [{id: 'pilot', role: 'assistant', kind: 'pilot_control', body_md: 'Watching the pilot.'}];
+  const reads = [];
+  function render(visible, conversationId = 'pilot_1') {
+    const view = nodes(h.render(h.exports.ChatDock, {ventureId: 'ven_billing', subject: 'founder', conversationId,
+      messages, visible, historyReady: true, onSend: () => assert.fail('a refresh must not send'),
+      onReloadHistory: () => reads.push(conversationId)}));
+    h.effects.find(effect => effect.toString().includes('hiddenChat'))?.();
+    return {field: view.find(node => node.type === 'textarea').props, panel: view.find(node => node.type === 'pilot')?.props};
+  }
+  const first = render(true);
+  assert.deepEqual(reads, []);
+  first.field.onChange('Ask the bookkeeper about exceptions');
+  first.panel.onChange();
+  assert.deepEqual(reads, ['pilot_1']);
+  messages.push({id: 'receipt', role: 'assistant', kind: 'founder_review', body_md: 'Three checks passed.'});
+  assert.equal(render(true).field.value, 'Ask the bookkeeper about exceptions');
+  render(false);
+  messages.shift(); // The pilot controls are no longer on screen.
+  const reopened = render(true);
+  assert.equal(reopened.panel, undefined);
+  assert.equal(reopened.field.value, 'Ask the bookkeeper about exceptions');
+  render(true);
+  render(false);
+  render(true, 'pilot_2');
+  assert.deepEqual(reads, ['pilot_1', 'pilot_1']);
+});
+
+test('the retained chat on Builds notifies once for a fresh reply and leaves the pilot controls to Builds', () => {
+  setup();
+  const events = [];
+  window.dispatchEvent = event => {if (event.type === 'supymem:builds-changed') events.push(event.detail);};
+  const h = harness('components/chat/ChatDock.tsx', {
+    'next/navigation': {usePathname: () => '/v/ven_quotes/builds', useRouter: () => ({})},
+    '@/components/layout/LocalModeBoundary': {useLocalMode: () => true, useFeatureVisibility: () => () => true},
+    '@/components/builds/PilotPanel': {PilotPanel: 'pilot'},
+  });
+  const messages = [];
+  function update(historyReady = true) {
+    const tree = nodes(h.render(h.exports.ChatDock, {ventureId:'ven_quotes', subject:'founder', conversationId:'chat_1',
+      messages:[...messages], visible:false, historyReady, onSend:assert.fail}));
+    assert.ok(!tree.find(n=>n.type==='pilot'));
+    h.effects.find(fn=>fn.toString().includes('supymem:builds-changed'))?.();
+  }
+  update(false);
+  messages.push({id:'msg_watch', role:'assistant', kind:'pilot_control', body_md:'Watching my pilot.'});
+  update();
+  messages.push({id:'msg_prompt',role:'user',body_md:'Revise the app.'}); update();
+  messages.push({id:'local-refusal',role:'assistant',body_md:'Could not send.'}); update();
+  assert.deepEqual(events,[]);
+  messages.push({id:'msg_ready',role:'assistant',kind:'navigation',body_md:'I saved your version.'});
+  update(); update();
+  assert.deepEqual(events,[{ventureId:'ven_quotes'}]);
+});
+
+test('a slow request pauses its queue until its saved navigation reply arrives and preserves a third draft', async () => {
+  setup();
+  const h = harness('components/chat/ChatDock.tsx', {'@/lib/usageControl': {announceUsageControl() {}}});
+  const sent = [], finishes = [];
+  const onSend = (text, options) => {
+    sent.push(text);
+    options?.onRequest?.('nonce-' + sent.length);
+    return new Promise(done => finishes.push(done));
+  };
+  let messages = [];
+  const show = () => {
+    const render = () => nodes(h.render(h.exports.ChatDock, {messages, onSend, ventureId: 'ven_saas', subject: 'usr_one'}));
+    render(); for (const layout of h.layouts) layout(); render();
+    for (const effect of h.effects) if (String(effect).includes('takeNext')) effect();
+    const view = render();
+    return {field: view.find(node => node.type === 'textarea').props,
+      send: view.find(node => node.type === 'button' && node.props['data-usage-control'] === 'chat_send').props};
+  };
+  const first = 'Build a working renewal tracker';
+  const second = 'Test it with two sample accounts';
+  const third = 'Show me the saved totals';
+  for (const text of [first, second]) {show().field.onChange(text); show().send.onClick();}
+  assert.deepEqual(sent, [first]);
+  messages = [{id: 'local-uncertain-nonce-1', role: 'system', body_md: 'The request is still running.'}];
+  finishes.shift()(false); await new Promise(resolve => setImmediate(resolve));
+  show();
+  assert.deepEqual(sent, [first], 'Do not lose the queued instruction while the first result is uncertain');
+  show().field.onChange(third);
+  messages = [{id: 'saved', role: 'assistant', client_request_id: 'nonce-1', kind: 'navigation', body_md: 'Open the tracker.'}];
+  assert.equal(show().field.value, third);
+  assert.deepEqual(sent, [first, second]);
+  finishes.shift()(true); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(show().field.value, third);
+  assert.equal(show().send.disabled, false);
+});
+
 test('restored failed sends select the rendered text once in both composers across domains', async () => {
   for (const body of ['Summarize invoice exceptions for dental suppliers', 'Plan a quiet weekend of birdwatching']) {
     for (const component of ['ChatBar', 'ChatDock']) {
@@ -1766,6 +1954,23 @@ test('answer prefills exclude audience context but confirm audience answers and 
     assert.ok(explicitPrefill); explicitPrefill.props.onClick(); await new Promise(resolve => setImmediate(resolve));
     assert.equal(composer.draft, ''); assert.deepEqual(sent, [detail, audience, audience]);
   }
+});
+
+test('a saved personal proposal keeps its review action in chat until reviewed', async () => {
+  setup();
+  const h = harness('components/chat/ChatDock.tsx');
+  const review = { label: 'Show my idea review here', action: 'idea.review', style: 'primary' };
+  const message = { id: 'proposal', role: 'assistant', kind: 'idea_clarification_ready',
+    body_md: 'Review your private app.', actions: [review, { label: 'Edit', action: 'idea.proposal.edit' }] };
+  const calls = [];
+  const render = messages => nodes(h.render(h.exports.ChatDock, {home: true, ventureId: 'a', messages,
+    onSend() {}, onAction: async name => {calls.push(name); return true;} }))
+    .filter(node => node.type === 'button' && label(node) === review.label);
+  const actions = render([message]);
+  assert.equal(actions.length, 1);
+  await actions[0].props.onClick();
+  assert.deepEqual(calls, ['idea.review']);
+  assert.equal(render([message, {id: 'after', role: 'assistant', kind: 'confirmation', body_md: 'Ready.'}]).length, 0);
 });
 
 test('saved defaults stay visible as Use chips, confirm on tap and never silently prefill chat', async () => {

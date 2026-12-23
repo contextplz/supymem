@@ -50,7 +50,7 @@ test('primary clarification precedes open questions and research using real navi
     const questions = {label: 'Show the open questions', action: 'chat.reply', payload: {text: `Show the open questions for ${idea}`}, style: 'secondary'};
     const research = {label: 'Review saved research', action: 'research', style: 'primary'};
     const context = vm.createContext({m: {role: 'assistant', body_md: idea, actions: [questions, research], next_moves: {actions: [clarification]}},
-      ventureId, home: true, visibleIndex: 0, visibleMessages: [{}], inChatActions: routes.exports.inChatActions,
+      ventureId, home: true, latest: true, options: [], inChatActions: routes.exports.inChatActions,
       isChatNavigationAction: routes.exports.isChatNavigationAction, chatRouteAction: routes.exports.chatRouteAction,
       isQuestionReply: policy.exports.isQuestionReply});
     const actions = vm.runInContext(compile('const actions = ' + linkActions + '; actions;'), context);

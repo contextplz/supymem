@@ -750,6 +750,12 @@ if sys.platform == 'linux':
 # Keep the synthetic timeout below the two-second prompt-stop assertion.
 agent_status._PROBE_TIMEOUT_SECONDS = 1.1
 errors = []
+stopped = []
+stop = agent_status._stop_probe
+def record_stop(process):
+    stopped.append(process.pid)
+    stop(process)
+agent_status._stop_probe = record_stop
 def probe():
     try:
         agent_status._probe({str(binary)!r}, ['status'])
@@ -783,6 +789,7 @@ for process_id in json.loads(Path({str(pids)!r}).read_text()):
 assert stopped_promptly
 assert unrelated_alive
 assert errors == ['coding_status_unavailable']
+assert len(stopped) == 1, 'a closed connection check must never signal the same process group twice'
 if {shutdown!r}:
     try: agent_status._probe({str(binary)!r}, ['--version'])
     except ValueError: pass

@@ -2473,14 +2473,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const elements = Object.fromEntries(['status', 'progress', 'retry', 'heading', 'log-path', 'failure-details', 'failure-help'].map(name =>
   [name, { textContent: '', hidden: true, addEventListener(type, callback) { this.click = callback; } }]));
-let failCheck = false, scheduled;
+let failCheck = false, scheduled, roles = [];
 const context = {document: {getElementById: name => elements[name]}, URLSearchParams,
   setTimeout: callback => {scheduled = callback;}, clearTimeout() {},
   window: {location: {search: '?' + new URLSearchParams({starting: '1', log: process.argv[2]})},
     __TAURI__: {core: {invoke: async command => {
       if (command === 'desktop_retry_console') {failCheck = false; return;}
       if (failCheck) throw new Error('check failed');
-      return [{role: 'core', healthy: false}, {role: 'worker', healthy: true}, {role: 'console', healthy: true}];
+      return roles;
     }}}}};
 (async () => {
   vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), context);
@@ -2488,7 +2488,17 @@ const context = {document: {getElementById: name => elements[name]}, URLSearchPa
   assert.equal(elements['failure-help'].hidden, true);
   assert.equal(elements.retry.hidden, true);
   assert.equal(elements['failure-details'].hidden, true);
+  assert.doesNotMatch(elements.status.textContent, /app is ready/);
+  roles = [{role: 'core', healthy: true}, {role: 'worker', healthy: true},
+    {role: 'console', healthy: true}, {role: 'bridge', healthy: false}];
+  await scheduled();
+  assert.doesNotMatch(elements.status.textContent, /app is ready/);
   failCheck = true; await scheduled();
+  assert.equal(elements.retry.hidden, true);
+  failCheck = false; await scheduled();
+  assert.equal(elements.progress.value, 3);
+  failCheck = true;
+  for (let i = 0; i < 3; i++) await scheduled();
   assert.equal(elements['failure-help'].hidden, false);
   assert.equal(elements.retry.hidden, false);
   assert.equal(elements.progress.hidden, true);

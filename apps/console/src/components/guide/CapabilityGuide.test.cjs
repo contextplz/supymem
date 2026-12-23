@@ -86,9 +86,12 @@ test('your local guide explains every build through your own coding tool across 
     const page = text(localCard(tree, 'page'));
     const build = text(localCard(tree, 'app-build'));
     const tools = text(localCard(tree, 'coding-tools'));
-    assert.match(build, /product, fixes, scrapers and small experiment tools/);
+    assert.match(build, /Open my project folder.*without credentials.*reports\/revenue.sql/);
     assert.match(build, /Charlie helps you choose what to build/);
-    assert.match(build, /writes.*brief.*starts it.*checks/);
+    assert.match(build, /writes.*brief.*starts it.*which checks ran/);
+    assert.match(build, /Try the files yourself/);
+    assert.match(text(localCard(tree, 'competitors')), /private question.*saved website check/);
+    assert.match(text(localCard(tree, 'application')), /checked answers in TextEdit/);
     assert.match(build, /your laptop/);
     for (const copy of [page, build]) {
       assert.match(copy, /Watch or stop.*Build activity/);
@@ -140,7 +143,7 @@ test('every local example fills a chat draft without replacing its screen link o
       assert.equal(card.find(node => node.props['data-usage-control'] === 'guide_open').props.href,
         guide.guideDestinationHref(destination, domain.ventureId));
     }
-    assert.deepEqual(prefills, prompts.map(card => ["pilot", "routines", "application", "competitors"].includes(card.id) ? {privatePrompt: card.prompt} : card.prompt));
+    assert.deepEqual(prefills, prompts.map(card => ["pilot", "watch-pilot", "model-build", "routines", "application", "competitors"].includes(card.id) ? {privatePrompt: card.prompt} : card.prompt));
   }
 });
 
@@ -240,7 +243,7 @@ test("guide fills the window with stretching panels and a scrolling card canvas 
     assert.match(canvas, /overflow:\s*auto/);
     const start = domain.tree.find(node => node.type === "section" && node.props.id === "guide-begin");
     const choices = nodes(start).filter(node => node.props["aria-pressed"] !== undefined);
-    assert.equal(choices.length, 4);
+    assert.equal(choices.length, 6);
     assert.equal(choices.filter(node => node.props["aria-pressed"]).length, 1);
   });
 });
@@ -308,14 +311,16 @@ test('desktop guide teaches a decision with offline artwork and only fills a dra
   for (const id of ['model-build','application','documents','pilot','routines']) localCard(tree,id);
 });
 
-test('all four illustrated examples switch drafts and respect feature setup', () => {
+test('all six illustrated examples switch drafts and respect feature setup', () => {
   const lifecycle = {effects: [], read: {state: 'ready', items: readyCapabilities}};
   const drafts = [];
   const view = () => render('ven_trial', {}, [], drafts, lifecycle);
   const drawings = new Set();
   for (const [label, expected] of [
     ['I have an idea', 'Design an experiment to test whether my audience has this problem.'],
+    ['I need an app', {privatePrompt:'Use my model to build an app that calculates monthly cost from seats and price per seat. Save every quote.'}],
     ['I need customers', 'Find customers who fit my venture.'],
+    ['I’m testing with users', {privatePrompt:'Watch my pilot for a week. At least four of five people must finish setup unaided. Nobody should use the wrong endpoint.'}],
     ['I have results', {privatePrompt: 'Run a founder review now.'}],
     ['I’m stepping away', {privatePrompt: 'Every morning run a founder review.'}],
   ]) {
@@ -329,7 +334,7 @@ test('all four illustrated examples switch drafts and respect feature setup', ()
     next.find(n => n.props['data-usage-control'] === 'guide_example').props.onClick();
     assert.deepEqual(drafts.pop(), expected);
   }
-  assert.equal(drawings.size, 4);
+  assert.equal(drawings.size, 6);
   for (const [label, id] of [['I have results', 'pilot'], ['I’m stepping away', 'routines']]) {
     view().find(n => n.type === 'button' && text(n) === label).props.onClick();
     for (const missing of ['routines', 'background_work', 'content']) {
@@ -343,6 +348,21 @@ test('all four illustrated examples switch drafts and respect feature setup', ()
       assert.ok(!nodes(card).some(node => node.props['data-guide-prompt']));
     }
   }
+});
+
+test("the app example opens an editable starter without a venture and names one exact expected result", () => {
+  const lifecycle = {effects: [], read: {state:"ready", items:readyCapabilities}};
+  const drafts = [];
+  const view = () => render(undefined, {}, [], drafts, lifecycle);
+  view().find(node => node.type === "button" && text(node) === "I need an app").props.onClick();
+  const example = view();
+  assert.equal(example.find(node=>node.props.className==='primary')?.props.href, '/new?guide_prompt=model-build');
+  const card = localCard(example,'model-build');
+  assert.equal(nodes(card).find(node=>node.props['data-usage-control']==='guide_open').props.href, '/new?guide_prompt=model-build');
+  assert.match(text(card), /Expected: \$100/);
+  assert.deepEqual(drafts, []);
+  assert.equal(guide.guidePromptById('model-build'), guide.GUIDE_CAPABILITIES.find(card=>card.id==='model-build').prompt);
+  assert.equal(guide.guidePromptById('model-build&send=1'), undefined);
 });
 
 test("desktop guide opens an editable first offer and separates checking from changing direction", () => {

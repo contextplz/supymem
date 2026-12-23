@@ -76,12 +76,17 @@ def _fact(value, source="founder message", confidence=.95):
     return {"value": value, "source": source, "quote": value, "confidence": confidence}
 
 
+def _request(text: str) -> bool:
+    from app.chat.idea_bridge import _DIRECT_QUESTION, _OTHER_REQUEST, _WORK_REQUEST
+    return bool(_DIRECT_QUESTION.match(text) or _OTHER_REQUEST.match(text) or _WORK_REQUEST.match(text))
+
+
 def _workaround_statement(text):
-    from app.chat.idea_bridge import _DIRECT_QUESTION, _OTHER_REQUEST, _WORK_REQUEST, informational_request
+    from app.chat.idea_bridge import informational_request
     # ponytail: explicit English present-use clauses, use typed multilingual extraction if statements are missed.
     match = re.search(r"\b(?:uses?|(?:am|is|are) using|pays? .{0,35} for|workaround is|still .{0,25} by text|(?:phones?|calls?) .{0,80}(?:waitlist|one by one))\b", text, re.I)
     return (match is not None and not informational_request(text)
-            and not (_DIRECT_QUESTION.match(text) or _OTHER_REQUEST.match(text) or _WORK_REQUEST.match(text))
+            and not _request(text)
             and not re.match(r"^\s*(?:please(?:\s*,\s*|\s+))?(?:use|pay|phone|call)\b", text, re.I)
             and not re.search(r"\b(?:can|could|would|should|will|might|may|to|who|that)\b", text[:match.start()], re.I))
 
@@ -178,7 +183,8 @@ def literal_facts(text, *, source="founder message", field=None):
         testimony = re.search(r"\b(?:said|told|interviewed|spoke|talked|observed)\b", clause, re.I)
         if testimony:
             result["evidence"] = _fact(clause, source)
-        elif source != "gstack" and field != "metric" and re.search(r"\b(?:struggl\w*|spending|fixing|cannot|can't|lose|lost|frustrat\w*)\b", clause, re.I):
+        elif (source != "gstack" and field != "metric" and not _request(clause)
+                and re.search(r"\b(?:struggl\w*|spending|fixing|cannot|can't|lose|lost|frustrat\w*)\b", clause, re.I)):
             result["problem"] = _fact(clause, source)
     if isinstance(field, str) and field.startswith("gstack_"):
         field = GSTACK_FIELDS.get(field.removeprefix("gstack_"))
