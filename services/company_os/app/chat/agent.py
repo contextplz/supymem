@@ -15,11 +15,8 @@ import asyncio
 import os
 import re
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urlparse
-
-if TYPE_CHECKING:
-    from app.ventures.private_script import Calculator
 
 MAX_STEPS = 4
 WALL_S = 45.0
@@ -134,7 +131,7 @@ def _partial(ctx, why: str) -> dict[str, Any]:
     return {"body": body, "partial": True, "resumable": why not in {"outcome_unknown", "budget"}}
 
 
-async def run_turn(messages: list[dict[str, Any]], ctx, *, clock=time.monotonic, calculator: Calculator | None = None,
+async def run_turn(messages: list[dict[str, Any]], ctx, *, clock=time.monotonic,
                    request_id: str | None = None, final_messages: list[dict] | None = None) -> dict[str, Any] | None:
     """Run the bounded loop. Returns {body, partial, steps, citations, actions} or None if no model."""
     from llm_gateway.messages import assistant_message_preserving_reasoning
@@ -147,11 +144,8 @@ async def run_turn(messages: list[dict[str, Any]], ctx, *, clock=time.monotonic,
 
     deadline = clock() + WALL_S
     system = messages[0]["content"].replace("\n" + DIAGRAM_PROMPT, "")
-    rules = calculator.rules if calculator else TOOL_RULES
-    msgs = [{**messages[0], "content": f"{system}\n\n{rules}"}, *messages[1:]]
-    specs = [calculator.spec] if calculator else tool_specs()
-    limit = 2 if calculator else MAX_STEPS
-    steps, result = 0, None
+    msgs = [{**messages[0], "content": f"{system}\n\n{TOOL_RULES}"}, *messages[1:]]
+    specs, steps, result = tool_specs(), 0, None
     output_tokens = 0
     model_round = 0  # Distinct original ID per paid round; limits unchanged.
     while result is None:
@@ -194,30 +188,25 @@ async def run_turn(messages: list[dict[str, Any]], ctx, *, clock=time.monotonic,
         counts = extract_confirmed_token_usage(getattr(response, "usage", None))
         output_tokens += counts["completion_tokens"] if counts else 0
         calls = list(getattr(response.choices[0].message, "tool_calls", None) or [])
-        if not calls or steps >= limit:
+        if not calls or steps >= MAX_STEPS:
             text = _choice_text(response)
             result = {"body": text, "partial": False} if text else _partial(ctx, "steps")
             break
         msgs.append(assistant_message_preserving_reasoning(response))
         for call in calls:  # every call id needs a tool reply, even the ones we refuse
-            if steps >= limit or clock() > deadline:
+            if steps >= MAX_STEPS or clock() > deadline:
                 out = "error: tool_limit_reached; answer now with what you have"
             else:
                 steps += 1
                 try:
                     out = await asyncio.wait_for(
-                        calculator.call(call.function.name, call.function.arguments) if calculator
-                        else execute_tool(call.function.name, call.function.arguments, ctx),
+                        execute_tool(call.function.name, call.function.arguments, ctx),
                         timeout=max(0.1, deadline - clock()))
                 except (asyncio.TimeoutError, TimeoutError):
                     out = "error: tool_timeout"
             msgs.append({"role": "tool", "tool_call_id": call.id, "content": out})
-        if steps >= limit:
+        if steps >= MAX_STEPS:
             msgs.append({"role": "user", "content": "Tool limit reached. Answer now from what you have."})
-    if calculator and result.get("partial"):
-        result = {"body": "I reached the limit before I could explain the result." if calculator.value
-                  else "I couldn’t finish the calculation. Ask for one smaller comparison.",
-                  "partial": True, "resumable": False}
     if result.get("partial") and ctx.sources and not ctx.paid_search_outcome_unknown:
         finish = [*msgs, {"role": "user", "content": "No more tools. Answer now from what you have and say what you could not check."}]
         final_id = f"{request_id}:finish" if request_id else None
@@ -258,7 +247,6 @@ async def run_turn(messages: list[dict[str, Any]], ctx, *, clock=time.monotonic,
 
 
 async def answer(messages: list[dict[str, Any]], *, venture_id: str, workspace_id: str | None,
-                 calculator: Calculator | None = None,
                  request_id: str | None = None, final_messages: list[dict] | None = None) -> dict[str, Any] | None:
     """Convenience: run a turn with a fresh ToolContext at the default per-turn budget."""
     from app.tools import ToolContext
@@ -271,7 +259,6 @@ async def answer(messages: list[dict[str, Any]], *, venture_id: str, workspace_i
     if founder_input.get("venture_id") == venture_id:
         ctx.founder_urls = re.findall(r"https?://[^\s<>\"'`]+", founder_input.get("original", ""))
     turn = await run_turn(messages, ctx, request_id=request_id,
-        **({"calculator": calculator} if calculator else {}),
         **({"final_messages": final_messages} if final_messages else {}))
     if turn and turn.get("partial") and turn.get("resumable", True) and founder_input.get("venture_id") == venture_id and founder_input.get("original"):
         from app.state import MEM

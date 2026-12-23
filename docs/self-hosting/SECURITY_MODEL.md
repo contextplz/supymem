@@ -38,7 +38,7 @@ Imported pages, documents, and generated code are untrusted. They cannot authori
 
 ## Calculations on Mac
 
-For an ordinary question, your model receives the question and can check the math using a local calculation. The result goes back to your model to explain. For a reusable script, the script writer omits rows below the `Input:` line and the optional expected answer. These stay in chat, which may inform later model requests. Use invented examples in chat and enter sensitive data directly in your private preview.
+For an ordinary question, your model receives the question and relevant context. It can write a calculation that produces the answer and formula directly on your Mac. For a reusable script, the script writer omits rows below the `Input:` line and the optional expected answer. The conversation, including results, may inform later model requests. Use invented examples in chat and enter sensitive data directly in your private preview.
 
 Supymem chooses a fixed Node command, runs it in a disposable read-only folder under the macOS sandbox and blocks network access. It passes no provider keys or login environment. Each run is limited to six seconds and 64 KiB of output. A model can propose a function, never a shell command. The separate browser preview runs the function in a restricted frame. Review generated code before using it elsewhere.
 

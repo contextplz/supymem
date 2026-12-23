@@ -167,44 +167,97 @@ def test_local_calculation_stops_before_saving_a_failed_or_unreadable_result(ven
     assert client.get(base + "/model-apps").json() == []
 
 
-def test_local_agent_gets_only_a_calculator_for_a_private_cost_question(venture, monkeypatch):
-    from app.chat import agent, assistant
+def test_cost_question_needs_one_draft_without_provider_tool_support(venture, monkeypatch):
+    from app.chat import assistant
     from app.ventures.private_script import runtime
-    from tests.unit.chat.test_agentic_tools import _resp
 
     client, vid, _ = venture
     base = f"/ventures/{vid}"
-    turns = []
+    calls = []
     runs = []
-    formula = "const [price,cost,fixed]=JSON.parse(input);return String(Math.ceil(fixed / (price-cost)))"
+    formula = "const [price,cost,fixed]=JSON.parse(input);return Math.ceil(fixed / (price-cost)) + ' accounts'"
+    replies = iter([
+        {"javascript": formula, "input": "[29,4,2201]", "answer": ""},
+        {"javascript": "", "input": "", "answer": "What is your fixed cost per month?"},
+        {"javascript": formula, "input": "[29,4,2201]", "answer": "Try 88 accounts."},
+        {"javascript": "return (", "input": "", "answer": ""},
+    ])
 
     async def model(messages, **kwargs):
-        assert [tool["function"]["name"] for tool in kwargs["tools"]] == ["calculate"]
-        turns.append(messages[-1])
-        if len(turns) == 1:
-            return _resp(
-                calls=[
-                    ("web_search", {"query": "unexpected"}),
-                    ("calculate", {"input": "[29,4,2201]", "javascript": formula}),
-                ]
-            )
-        receipts = [message["content"] for message in messages if message["role"] == "tool"]
-        assert len(receipts) == 2 and receipts[0] == "error: unavailable" and "89" in receipts[1]
-        return _resp("You need 89 accounts at a $25 contribution per account.")
+        assert not kwargs.get("tools")
+        assert "javascript" in kwargs["response_schema"]["properties"]
+        assert kwargs["single_attempt"]
+        calls.append(messages[-1])
+        return json.dumps(next(replies))
 
     original = runtime.run
 
     def run(code, values, **kwargs):
         runs.append((code, values))
-        return original(code, values, **kwargs) if sys.platform == "darwin" else ["89"]
+        if sys.platform == "darwin":
+            return original(code, values, **kwargs)
+        if code == formula:
+            return ["89 accounts"]
+        raise runtime.ProgramError("Invalid result")
 
     monkeypatch.setattr(runtime, "available", lambda: True)
     monkeypatch.setattr(runtime, "run", run)
-    monkeypatch.setattr(agent, "_estimate", lambda *args, **kwargs: 100)
     monkeypatch.setattr(assistant, "_complete", model)
-    response = client.post(base + "/chat", json={"message": QUESTION, "idempotency_key": "cost-check"})
-    assert response.status_code == 200, response.text[:180]
-    body = response.json()["body_md"]
-    assert "89 accounts" in body and "Calculated on this Mac" in body, body
-    assert runs == [(formula, ["[29,4,2201]"])] and len(turns) == 2
+
+    def ask(text, key):
+        response = client.post(base + "/chat", json={"message": text, "idempotency_key": key})
+        assert response.status_code == 200, response.text[:180]
+        return response.json()["body_md"]
+
+    for _ in range(2):
+        body = ask(QUESTION, "cost-check")
+        assert "89 accounts" in body and "Calculated on this Mac" in body, body
+    assert runs == [(formula, ["[29,4,2201]"])] and len(calls) == 1
+    clarify = ask("If price is $29 and hosting costs $4 how many accounts cover all costs?", "clarify")
+    assert "fixed cost" in clarify and "Calculated on this Mac" not in clarify
+    for key in ("ambiguous", "invalid"):
+        failed = ask(QUESTION, key)
+        assert "couldn't" in failed and "88 accounts" not in failed and "Calculated on this Mac" not in failed
+    assert len(calls) == 4 and len(runs) == 2
     assert client.get(base + "/model-apps").json() == []
+
+
+@mac
+def test_script_example_never_overwrites_personal_data(tmp_path):
+    from pathlib import Path
+
+    from tests.company_os_harness import load_company_os_app
+
+    load_company_os_app()
+    from app.api.model_apps import _document
+    from app.ventures.private_script import Program
+    from desktop_runtime.cu_browser.chrome import CHROME_BIN
+
+    if not Path(CHROME_BIN).exists():
+        pytest.skip("Requires Google Chrome for Mac")
+    pw = pytest.importorskip("playwright.sync_api")
+    path = tmp_path / "index.html"
+    path.write_text(_document(Program(title="Net", javascript=GOOD, examples=SAMPLES).application()))
+    with pw.sync_playwright() as api:
+        browser = api.chromium.launch(channel="chrome", chromium_sandbox=True)
+        try:
+            page = browser.new_page(offline=True)
+            page.goto(path.as_uri())
+            app = page.frame_locator("iframe")
+            data, result = app.locator("textarea"), app.locator("output")
+            data.fill("55,8")
+            app.get_by_role("button", name="Run").press("Enter")
+            pw.expect(result).to_have_text("47")
+            pw.expect(page.locator("#note")).to_have_text("Saved in this browser")
+            for restore in (True, False):
+                app.get_by_role("button", name="Use example").press("Enter")
+                pw.expect(result).to_have_text("80")
+                if restore:
+                    app.get_by_role("button", name="Back to my data").press("Enter")
+                else:
+                    page.reload()
+                pw.expect(data).to_have_value("55,8")
+                pw.expect(result).to_have_text("47")
+                pw.expect(data).to_be_editable()
+        finally:
+            browser.close()

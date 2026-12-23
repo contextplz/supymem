@@ -1412,19 +1412,21 @@ async def answer_question(
     final_messages = diagram_messages(messages, question=question,
         preferences=(brief.get("memory") or {}).get("preferences"), actions=actions)
     turn = None
-    calculator = None
     if not (supplied_evidence_only or summary_turns or progress_question or portfolio_comparison or result_question or discovery_copy):
         from app.chat import agent
 
-        research = agent.wants_tools(question)
-        if not research and is_local():
-            from app.ventures import private_script
-            calculator = private_script.calculator(venture_id, wid, question)
-        if research or calculator:
+        if agent.wants_tools(question):
             turn = await agent.answer(messages, venture_id=venture_id, workspace_id=wid,
                                       request_id=f"{request_id}:tools" if request_id else None,
-                                      **({"calculator": calculator} if calculator else {}),
                                       **({"final_messages": final_messages} if final_messages is not messages else {}))
+        elif wid and is_local() and final_messages is messages:
+            from app.ventures import private_script
+
+            if private_script.can_calculate(venture_id, wid, question):
+                result = await private_script.calculate(
+                    venture_id, wid, messages, f"{request_id}:calculate" if request_id else None,
+                )
+                turn = {"body": result}
     body = await _answer_body(messages, final_messages, workspace_id=wid, turn=turn,
         request_id=f"{request_id}:{'tools' if turn else 'answer'}" if request_id else None)
     if body and not (turn or answer_only or supplied_evidence_only or summary_turns):
@@ -1486,10 +1488,6 @@ async def answer_question(
 
     from app.chat.diagram_check import checked_parts
     parts = checked_parts(parts, question=question, body=body, actions=[] if answer_only else out_actions)
-    if calculator and (receipt := calculator.receipt()):
-        body += "\n\n" + receipt
-        if parts:
-            parts.append({"type": "text", "text": receipt})
     log_reply(parts, tokens=output_tokens, started=started)
     return {
         "kind": "text",
