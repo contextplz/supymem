@@ -1,9 +1,14 @@
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
 
-from tests.unit.chat.test_build_routing import venture as venture
+import pytest
+
+from tests.unit.chat import test_build_routing
+
+venture = test_build_routing.venture
 
 
 def test_local_founder_can_build_reopen_and_export_without_a_coding_subscription(venture, monkeypatch):
@@ -61,18 +66,28 @@ def test_local_revise_keeps_original_and_limits_the_revision_to_a_saved_app(vent
     assert client.get(base).json() == [result.json(), first]
 
 
-def test_desktop_preview_persists_after_a_clean_restart_and_keeps_projects_apart(tmp_path):
-    from pathlib import Path
-    import pytest
+@pytest.fixture
+def preview_browser():
     from tests.company_os_harness import load_company_os_app
+
     load_company_os_app()
     from desktop_runtime.cu_browser.chrome import CHROME_BIN
+
+    with pytest.importorskip("playwright.sync_api").sync_playwright() as pw:
+        if Path(CHROME_BIN).exists():
+            browser = pw.chromium.launch(channel="chrome", chromium_sandbox=True)
+        elif Path(pw.firefox.executable_path).exists():
+            browser = pw.firefox.launch()
+        else:
+            pytest.skip("Needs the desktop browser or the CI renderer")
+        yield browser
+        browser.close()
+
+
+def test_desktop_preview_persists_after_a_clean_restart_and_keeps_projects_apart(tmp_path, preview_browser):
     from app.api.model_apps import Source, _document
     from app.ventures.preview_server import Preview
 
-    if not Path(CHROME_BIN).exists():
-        pytest.skip("Requires Google Chrome for Mac")
-    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
     app = Source(title="Incidents", html="<input><button>Report</button><output></output>", css="",
         javascript="""const summary = document.querySelector('output');
         summary.textContent = window.project.state?.last || 'Empty';
@@ -82,25 +97,60 @@ def test_desktop_preview_persists_after_a_clean_restart_and_keeps_projects_apart
           summary.textContent = last;
         };""")
     saved = "Stale endpoint /v1/init & 'renew'"
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", chromium_sandbox=True)
-        for name, expected in (("one", "Empty"), ("two", "Empty"), ("one", saved)):
-            with Preview(_document(app), tmp_path / (name + ".sqlite3")) as preview:
-                page = browser.new_page()
-                page.goto(preview.url)
-                frame = page.frame_locator('iframe[title="App"]')
-                assert frame.locator("output").text_content(timeout=3500) == expected
-                if name == "one" and expected == "Empty":
-                    stale = browser.new_page()
-                    stale.goto(preview.url)
-                    frame.locator("input").fill(saved)
-                    frame.get_by_role("button").click()
-                    page.get_by_text("Saved on this computer").wait_for(timeout=3500)
-                    stale.frame_locator("iframe").get_by_role("button").click()
-                    stale.get_by_text("Another window", exact=False).wait_for(timeout=3500)
-                    stale.close()
-                page.close()
-        browser.close()
+    for name, expected in (("one", "Empty"), ("two", "Empty"), ("one", saved)):
+        with Preview(_document(app), tmp_path / (name + ".sqlite3")) as preview:
+            page = preview_browser.new_page()
+            page.goto(preview.url)
+            frame = page.frame_locator('iframe[title="App"]')
+            assert frame.locator("output").text_content(timeout=3500) == expected
+            if name == "one" and expected == "Empty":
+                stale = preview_browser.new_page()
+                stale.goto(preview.url)
+                frame.locator("input").fill(saved)
+                frame.get_by_role("button").click()
+                page.get_by_text("Saved on this computer").wait_for(timeout=3500)
+                stale.frame_locator("iframe").get_by_role("button").click()
+                stale.get_by_text("Another window", exact=False).wait_for(timeout=3500)
+                stale.close()
+            page.close()
+
+
+def test_saved_means_the_last_edit_has_reached_disk(tmp_path, preview_browser):
+    from app.ventures.browser_page import render
+    from app.ventures.preview_server import Preview
+
+    page_html = render("Ledger", "<button>Check</button><output></output>", "", """
+        document.querySelector('output').value = window.project.state?.total ?? 'empty';
+        document.querySelector('button').onclick = () => {
+          for (let total = 1; total <= 50; total++) window.project.save({total});
+        };
+    """, "ledger")
+    with Preview(page_html, tmp_path / "ledger.db") as preview:
+        page = preview_browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(preview.url)
+        # Hold each POST until the test releases it, independently of disk speed.
+        page.evaluate("""() => {
+          const send = window.fetch.bind(window);
+          const counts = document.body.dataset;
+          let edits = 0;
+          window.saves = [];
+          addEventListener("message", e => { if (e.data.save) counts.edits = ++edits });
+          window.fetch = (url, init) => new Promise(done => {
+            counts.writes = saves.push({data:JSON.parse(init.body), write:()=>done(send(url, init))});
+          });
+        }""")
+        frame = page.frame_locator("iframe")
+        frame.get_by_role("button").click()
+        page.locator('body[data-edits="50"][data-writes="1"]').wait_for(state="attached")
+        page.evaluate("saves[0].write()")
+        page.locator('body[data-writes="2"]').wait_for(state="attached")
+        assert page.get_by_role("status").text_content() == "Saving…"
+        assert page.evaluate("saves[1].data") == {"total": 50}
+        page.evaluate("saves[1].write()")
+        page.get_by_text("Saved on this computer").wait_for()
+        page.reload()
+        assert frame.locator("output").text_content() == "50"
 
 
 def test_local_chat_uses_founder_model_when_no_tool_is_connected(venture, monkeypatch):
@@ -148,8 +198,8 @@ def test_chat_preserves_the_amount_seen_in_a_private_build_check(venture, monkey
 
 
 def test_local_chat_can_choose_the_model_and_revise_without_using_another_tool(venture, monkeypatch):
-    from app.credits import metered
     from app.core import local_capabilities
+    from app.credits import metered
 
     client, vid, _ = venture
     calls = []
@@ -176,14 +226,15 @@ def test_local_chat_can_choose_the_model_and_revise_without_using_another_tool(v
 
 
 def test_local_founder_without_coding_tools_uses_the_model_even_if_a_cli_is_ready(venture, monkeypatch):
-    import pytest
-    from fastapi import HTTPException
-
     from app import coding_agents_consent
     from app.chat import execute
-    from app.chat.product_build_request import local_product_provider, model_build_request
+    from app.chat.product_build_request import (
+        local_product_provider,
+        model_build_request,
+    )
     from app.credits import metered
     from desktop_runtime import agent_status
+    from fastapi import HTTPException
 
     client, vid, _ = venture
     requests = []
@@ -203,8 +254,10 @@ def test_local_founder_without_coding_tools_uses_the_model_even_if_a_cli_is_read
         "Build a private app to flag overdue invoices without Codex.",
         "Use my model to build an app to check invoices. I don't have Claude Code or Codex.",
         "I don’t have a coding subscription. Build an app to flag duplicate invoices.",
-        "Build a private app to check invoices without Codex, Claude Code, or Cursor. "
-        "Show unpaid bills past the due date and keep my last good check when I reopen it. No email or publishing.",
+        (
+            "Build a private app to check invoices without Codex, Claude Code, or Cursor. "
+            "Show unpaid bills past the due date and keep my last good check when I reopen it. No email or publishing."
+        ),
         "Use my model to build a stock app that shows the margin when I enter a price.",
     ):
         assert local_product_provider(text, "owner") is None
@@ -253,6 +306,7 @@ def test_local_chat_never_uses_an_old_idea_app_after_a_pivot(venture, monkeypatc
     from app.db.models import Venture
     from app.state import db
     from app.ventures.current_idea import current_revision
+
     from tests.company_os_harness import append_idea_revision
     from tests.unit.test_autonomous_experiments import confirm_saved_idea
 
@@ -309,7 +363,10 @@ def test_status_choices_are_not_instructions_to_defer_building(monkeypatch):
     from tests.company_os_harness import load_company_os_app
     load_company_os_app()
     monkeypatch.setenv("SUPYMEM_MODE", "local")
-    from app.chat.product_build_request import is_product_build_request, model_build_request
+    from app.chat.product_build_request import (
+        is_product_build_request,
+        model_build_request,
+    )
     from app.idea.agent import private_app_allowed
 
     trial = "Proposed private test: Check three mock deadlines. Stop if the labels differ."
@@ -329,8 +386,8 @@ def test_status_choices_are_not_instructions_to_defer_building(monkeypatch):
 
 def test_local_project_request_never_buys_a_replacement_demo(venture, monkeypatch):
     from app.chat import execute
-    from app.credits import metered
     from app.core import local_capabilities
+    from app.credits import metered
 
     client, vid, _ = venture
     base = f"/ventures/{vid}"
@@ -375,8 +432,9 @@ def test_local_project_request_never_buys_a_replacement_demo(venture, monkeypatc
 
 def test_local_chat_follows_its_project_across_new_builds_and_background_revisions(venture, monkeypatch):
     from app.api import model_apps
-    from app.ventures import desktop
     from app.tenancy import bind
+    from app.ventures import desktop
+
     from tests.company_os_harness import founder_chat
 
     client, vid, wid = venture
@@ -413,6 +471,7 @@ def test_local_founder_test_blocks_pilot_despite_passing_generated_example(ventu
     from app.api import app_walkthrough
     from app.chat import build_moves
     from app.ventures import desktop
+
     from tests.company_os_harness import founder_chat
     from tests.unit.test_autonomous_experiments import confirm_saved_idea
 
@@ -444,10 +503,8 @@ def test_local_founder_test_blocks_pilot_despite_passing_generated_example(ventu
 
 
 def test_local_build_checks_the_claim_in_a_clean_browser_without_another_model_call(venture, monkeypatch):
-    from pathlib import Path
-    import pytest
-    from desktop_runtime.cu_browser.chrome import CHROME_BIN
     from app.credits import metered
+    from desktop_runtime.cu_browser.chrome import CHROME_BIN
 
     if not Path(CHROME_BIN).is_file():
         pytest.skip("Needs Google Chrome")
@@ -488,11 +545,11 @@ def test_local_build_checks_the_claim_in_a_clean_browser_without_another_model_c
 
 def test_local_recheck_updates_only_the_result_and_preserves_evidence_and_version(venture, monkeypatch):
     from app.api import app_walkthrough, model_apps
+    from app.credits import metered
     from app.db.models import Workspace
     from app.state import db
     from app.tenancy import bind
     from app.ventures import desktop
-    from app.credits import metered
 
     client, vid, wid = venture
 
@@ -528,12 +585,10 @@ def test_local_recheck_updates_only_the_result_and_preserves_evidence_and_versio
 
 
 def test_local_export_runs_offline_in_chrome(tmp_path):
-    from pathlib import Path
-    import pytest
     from tests.company_os_harness import load_company_os_app
     load_company_os_app()
-    from desktop_runtime.cu_browser.chrome import CHROME_BIN
     from app.api.model_apps import Source, _document
+    from desktop_runtime.cu_browser.chrome import CHROME_BIN
     if not Path(CHROME_BIN).exists():
         pytest.skip("Requires Google Chrome for Mac")
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
@@ -591,6 +646,7 @@ def test_confirmed_service_offers_an_example_in_chat_without_a_coding_tool(ventu
     from app.state import db
     from app.ventures.current_idea import current_revision
     from core.clock import utcnow
+
     from tests.company_os_harness import append_idea_revision
     from tests.unit.test_autonomous_experiments import confirm_saved_idea
 
@@ -626,6 +682,7 @@ def test_local_confirmed_private_workflow_survives_a_missing_test_proposal(ventu
     from app.db.models import ChatMessage, Venture
     from app.state import db
     from app.ventures.current_idea import current_revision
+
     from tests.company_os_harness import append_idea_revision
     from tests.unit.test_autonomous_experiments import confirm_saved_idea
 
@@ -680,6 +737,7 @@ def test_local_original_request_must_match_the_confirmed_product_and_workflow(ve
     from app.db.models import Venture
     from app.state import db
     from app.ventures.current_idea import current_revision
+
     from tests.company_os_harness import append_idea_revision
     from tests.unit.test_autonomous_experiments import confirm_saved_idea
 
@@ -726,6 +784,7 @@ def test_local_approved_first_example_survives_skip_and_never_builds_twice(ventu
     from app.db.models import Venture
     from app.state import db
     from app.ventures.current_idea import current_revision, revision_fields
+
     from tests.company_os_harness import append_idea_revision
     from tests.unit.test_autonomous_experiments import confirm_saved_idea
 

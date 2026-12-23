@@ -24,7 +24,7 @@ const note = document.getElementById("note"), copy = document.getElementById("co
 const file = document.getElementById("file"), restore = document.getElementById("restore");
 const storageKey = "__KEY__";
 const place = snapshot ? "on this computer" : "in this browser";
-let latest = null, version = 0, blocked = false, writes = Promise.resolve();
+let latest = null, version = 0, blocked = false;
 function problem(text) {
   note.textContent = text;
   note.dataset.error = "";
@@ -49,10 +49,7 @@ try {
 }
 copy.disabled = latest === null;
 mount(latest);
-async function persist(json, importing) {
-  latest = JSON.parse(json);
-  copy.disabled = false;
-  if (blocked) return;
+async function persist(json) {
   if (new Blob([json]).size > 1000000) return problem("Over 1 MB. Back up your data and reduce its size.");
   try {
     let conflict;
@@ -70,15 +67,33 @@ async function persist(json, importing) {
       return problem("Another window saved first. Back up your changes, then reload.");
     }
     version++;
-    display("Saved " + place);
-    if (importing) mount(latest);
+    return true;
   } catch {
     problem("Couldn’t save. Back up your data, then reopen the app.");
   }
 }
-function save(json, importing = false) {
-  if (!blocked) display("Saving…");
-  writes = writes.then(() => persist(json, importing)).catch(() => problem("Couldn’t save this data."));
+// Each edit supplies the entire project. Keep only the newest while a write is in flight.
+let pending = null;
+async function save(json, importing = false) {
+  try { latest = JSON.parse(json); }
+  catch { return problem("Couldn’t save this data."); }
+  copy.disabled = false;
+  if (blocked) return;
+  const idle = !pending;
+  pending = {json, importing};
+  if (!idle) return;
+  display("Saving…");
+  try {
+    let sent;
+    do {
+      sent = pending;
+      if (!await persist(sent.json)) return;
+    } while (sent !== pending);
+    if (sent.importing) mount(latest);
+    display("Saved " + place);
+  } finally {
+    pending = null;
+  }
 }
 addEventListener("message", event => {
   if (event.source === frame.contentWindow && typeof event.data?.save === "string") save(event.data.save);

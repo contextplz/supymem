@@ -214,7 +214,8 @@ async def _exercise(page, goal, result, workspace_id, venture_id, issues, script
         name = matching_output(outputs) if repeated else None
         if result.steps and (name in original_names if repeated else result.expected in screen):
             result.restored = False
-            if await page.evaluate("() => writes.then(() => version > 0)"):
+            # This fresh origin has one app. Check its actual browser storage before reloading.
+            if await page.evaluate("() => localStorage.length > 0"):
                 check_active()
                 await page.reload()
                 reopened, _, restored = await observe()

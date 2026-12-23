@@ -48,7 +48,9 @@ Review the proposed test and its stop rule. After it runs, ask **“What’s our
 
 Codex, Claude Code, Cursor and OpenCode support builds. Sign in and approve the tool in **Settings > Keys and connections > Coding tools**. Cursor requires a CLI that supports its sandbox. [Check tool requirements and permissions](docs/self-hosting/SECURITY_MODEL.md#connected-coding-tools).
 
-Open **Builds** and choose a tool, such as **Build with Codex**. If you ask for a tool that’s unavailable, Charlie pauses. To use your model even when a tool is connected, try **“Build a private app to flag overdue invoices without Codex.”** Your model can build a separate prototype. It won’t edit an existing project.
+Open **Builds** and choose a tool, such as **Build with Codex**. If your chosen tool is unavailable, Charlie pauses. Supymem does not fall back to its own builder without your direction.
+
+To use your model even when a tool is connected, try **“Build a private app to flag overdue invoices without Codex.”** Your model can build a separate prototype. It won’t edit an existing project.
 
 Already have code? Ask **“Open my project folder”** in private chat and [edit a copy with your tool](docs/self-hosting/QUICKSTART.md#change-existing-code). Check the build report to see which tests ran. On Windows, connected tools support static pages. Runnable web-app checks are unavailable there.
 
