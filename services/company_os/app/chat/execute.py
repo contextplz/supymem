@@ -615,13 +615,14 @@ async def _execute_action(
                 from app.chat.build_moves import first_example
 
                 example = await asyncio.to_thread(first_example, venture_id)
-                if not scope or not example or payload != {"first_test_revision": example[0]}:
+                if not scope or not example or payload != {"first_test_revision": example.revision}:
                     return {"kind": "text", "body_md": "This first test is no longer pending. No new build started.",
                             "actions": [{"label": "Open builds", "href": f"/v/{venture_id}/builds"}], "citations": []}
-                text = "Build a private app for this agreed test. Use invented inputs for the example.\n" + example[1]
+                text = ("Build a private app for this agreed test. Use invented inputs for the example.\n"
+                        + example.test + "\nOriginal requirements (the confirmed idea wins on conflict):\n" + example.brief)
                 if existing := await asyncio.to_thread(_active_product_build_reply, venture_id, workspace_id, text, actor_subject):
                     return existing
-                return await _build_private_app(venture_id, text, request_id="first-test:" + example[0])
+                return await _build_private_app(venture_id, text, request_id="first-test:" + example.revision)
             if existing := await asyncio.to_thread(_active_product_build_reply, venture_id, workspace_id, payload.get("text", ""), actor_subject):
                 return existing
             text = payload.get("text")

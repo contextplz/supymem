@@ -34,8 +34,10 @@ def respond(request, state):
     audience = audience_for(scenario)
     if "idea clarifier" in system:
         question = "What do you use today to keep track of updates?"
-        proposing = audience in user and "answered_questions" in user
+        proposing = bool(prompt_json(messages, "founder_idea", "answered_questions").get("answered_questions"))
+        schema = (request.get("response_format") or {}).get("json_schema", {}).get("schema", {})
         return {"case": "know", "action": "proposal" if proposing else "question",
+            **({"first_test_method": "other"} if "first_test_method" in schema.get("required", ()) else {}),
             "confidence": 0.9 if proposing else 0.5,
             "message": "Review your idea and confirm it." if proposing else question,
             "understanding": {"offer": scenario["idea"], "summary": scenario["idea"], "customer": audience,

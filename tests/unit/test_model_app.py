@@ -257,6 +257,28 @@ def test_local_model_requests_require_a_clear_target_and_permission(monkeypatch)
         assert model_build_request(text) is None
 
 
+def test_status_choices_are_not_instructions_to_defer_building(monkeypatch):
+    from tests.company_os_harness import load_company_os_app
+    load_company_os_app()
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    from app.chat.product_build_request import is_product_build_request, model_build_request
+    from app.idea.agent import private_app_allowed
+
+    trial = "Proposed private test: Check three mock deadlines. Stop if the labels differ."
+    for labels in ("Mark it Missed, Due within 14 days (including today), or Later.",
+                   "Classify tasks as Today, Tomorrow or Later."):
+        brief = "Build a private app with my model. " + labels + " Store the last result."
+        assert private_app_allowed(trial, [brief])
+        assert model_build_request(brief) == "new" and is_product_build_request(brief)
+        for limit in ("Build it later.", "Do not start yet.", "Wait until tomorrow."):
+            assert not private_app_allowed(trial, [brief + " " + limit])
+            assert model_build_request(brief + " " + limit) is None
+    for request in ("Build an app with my model now or later.", "Build my app with my model tomorrow or later.",
+                    "Build an app with my model. Label the entries A, B or C, but run it later."):
+        assert not is_product_build_request(request)
+        assert model_build_request(request) is None
+
+
 def test_local_project_request_never_buys_a_replacement_demo(venture, monkeypatch):
     from app.chat import execute
     from app.credits import metered
@@ -571,16 +593,24 @@ def test_local_confirmed_private_workflow_survives_a_missing_test_proposal(ventu
         revision = append_idea_revision(session, revision, structured=json.dumps({
             **fields, "project_intent": "startup", "customer": "support teams", "workflow": "", "offer": request})).id
         session.commit()
-    assert build_moves.first_example(vid)[0] == revision
+    assert build_moves.first_example(vid).revision == revision
     longer = request + " Keep the original CSV and display how many tickets were unclassified." * 6
     with db()() as session:
         revision = append_idea_revision(session, revision, structured=json.dumps({
             **fields, "project_intent": "startup", "workflow": longer})).id
         session.commit()
-    assert longer in build_moves.first_example(vid)[1]
+    assert longer in build_moves.first_example(vid).test
     next_move = client.post(f"/ventures/{vid}/chat/confirm", json={"action": "whats_next", "payload": {}}).json()
     assert len(next_move["body_md"]) < 360 and "may charge" in next_move["body_md"]
     assert next_move["actions"][0]["payload"] == {"first_test_revision": revision}
+    # Recover a saved proposal where the original app request lost its method.
+    proposed = "Proposed private test: Group four mock bug reports. Stop if a duplicate is counted twice."
+    with db()() as session:
+        revision = append_idea_revision(session, revision, structured=json.dumps({
+            **fields, "project_intent": "startup", "customer": "support teams",
+            "offer": "A private browser app to group bug reports", "_selected_test": proposed})).id
+        session.commit()
+    assert build_moves.first_example(vid).test == proposed
     for change in ({"_pivot": True}, {"_selected_test": "Review a website"}, {"offer": "A consulting service"}):
         with db()() as session:
             revision = append_idea_revision(session, revision, structured=json.dumps(fields | change)).id
@@ -601,6 +631,7 @@ def test_local_approved_first_example_survives_skip_and_never_builds_twice(ventu
     base = f"/ventures/{vid}"
     calls = []
     check = "Proposed private test: Check four valid delivery records and two repeats. Stop if a repeat is missed."
+    original = "Build a private app. Paste delivery,carrier,ref and match only carrier plus ref, even across dates."
 
     async def model(messages, **opts):
         assert opts["purpose"] == "build.model"
@@ -612,7 +643,9 @@ def test_local_approved_first_example_survives_skip_and_never_builds_twice(ventu
 
     def advance():
         with db()() as session:
-            current = current_revision(session.get(Venture, vid), session)
+            owner = session.get(Venture, vid)
+            owner.raw_idea = original
+            current = current_revision(owner, session)
             fields = {**revision_fields(current), "_questions_skipped": True, "_selected_test": check,
                       "_first_test_method": "private_app"}
             new = append_idea_revision(session, current.id, structured=json.dumps(fields))
@@ -639,6 +672,7 @@ def test_local_approved_first_example_survives_skip_and_never_builds_twice(ventu
     assert "built a private" in reply["body_md"], reply
     click(step["action"], **step["payload"])
     assert len(calls) == 1 and check in calls[0][0]["request"] and revision in calls[0][1]
+    assert original in calls[0][0]["request"]
     assert len(client.get(base + "/model-apps").json()) == 1
     stored = client.get(base + "/chat").json()["items"]
     assert not any((action.get("payload") or {}).get("first_test_revision") for row in stored for action in row["actions"])

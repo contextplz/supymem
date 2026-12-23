@@ -13,7 +13,12 @@ _DECLINE = re.compile(r"\b(?:do not|don['’]t|never|not yet)\s+(?:build|impleme
 _AUTOMATIC = re.compile(r"\b(?:autopilot|automatically|scheduled?|every\s+(?:day|hour|week|month)|without\s+(?:my\s+)?approval)\b", re.I)
 _EXISTING_REPAIR = re.compile(r"\b(?:repair|fix|edit)\b.{0,100}\b(?:existing|start script|script only|task)\b|\b(?:existing|current|approved)\s+(?:task|start script|script)\b|\bonly\b.{0,80}\b(?:repair|fix|edit)\b", re.I)
 _LOCAL_SCOPE = re.compile(r"\b(?:app|application|product|backend|code|full[ -]stack|prototype|mvp|(?:(?:first|working)\s+)+version)\b", re.I)
-_LOCAL_DEFER = re.compile(r"\b(?:do not|don['’]t|never|not yet)\s+(?:execute|begin|do|launch)\b|\b(?:if|when|once|until)\s+(?:i|you|we|my|your)\b|\b(?:wait|pause)\s+(?:for|until)\b|\b(?:later|tomorrow|next\s+(?:week|month))\b|\b(?:or|but)\s+should\s+i\b|\bwithout asking\b|\b(?:only|just)\s+(?:explain|describe|tell|show|plan)\b|\b(?:is what|said|quoted|read[ -]only|without\s+(?:starting|running|building))\b", re.I)
+_LOCAL_DEFER = re.compile(r"\b(?:do not|don['’]t|never|not yet)\s+(?:execute|begin|do|launch)\b|\b(?:if|when|once|until)\s+(?:i|you|we|my|your)\b|\b(?:wait|pause)\s+(?:for|until)\b|\b(?:or|but)\s+should\s+i\b|\bwithout asking\b|\b(?:only|just)\s+(?:explain|describe|tell|show|plan)\b|\b(?:is what|said|quoted|read[ -]only|without\s+(?:starting|running|building))\b", re.I)
+_BUILD_TIME = re.compile(r"\b(?:later|tomorrow|next\s+(?:week|month))\b", re.I)
+# A classification list describes the product. Only ignore time words in its options.
+_LABEL_CHOICES = re.compile(
+    r"\b(?:mark|label|classify|categori[sz]e|tag|group)\s+(?:\w+\s+){1,5}"
+    r"[^,;.!?\n]{1,70},\s*[^,;.!?\n]{1,80}?,?\s+or\s+\w+\b", re.I)
 _TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "opencode": "OpenCode"}
 _TOOL = r"(?:claude(?:\s+code)?|codex|cursor|opencode|(?:my|our|the)\s+(?:connected\s+)?coding\s+tool)"
 _LOCAL_VERB = r"build|rebuild|implement|develop|create|make|write|change|fix|edit|update|repair|add|refactor|patch|modify|new\s+version"
@@ -68,6 +73,8 @@ def existing_edit_target(text: str) -> str | None:
 
 def local_build_deferred(source: str) -> bool:
     # shortcut: only a separate, explicit limit on running the result is not a build veto; use scoped parsing for mixed clauses.
+    if _BUILD_TIME.search(source) and _BUILD_TIME.search(_LABEL_CHOICES.sub("", source)):
+        return True
     return bool(_LOCAL_DEFER.search(source) or _LOCAL_DECLINE.search(_RESULT_RUN_LIMIT.sub("", source)) or _AUTOMATIC.search(source)
                 or re.search(r"\b(?:answer|explain)\s+only\b", source, re.I))
 

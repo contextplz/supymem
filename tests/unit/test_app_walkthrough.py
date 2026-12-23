@@ -288,6 +288,7 @@ def test_existing_label_and_private_form_never_count_as_verified(runner):
 def test_open_private_reply_in_numbers_via_chat_is_scoped_and_repeat_safe(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     from app.api import desktop_documents
+    from app.chat import assistant
     from app.chat.store import append_message
 
     venture = client.post("/ventures", json={"raw_idea": "Convert SaaS trials", "start": False}).json()
@@ -338,15 +339,32 @@ def test_open_private_reply_in_numbers_via_chat_is_scoped_and_repeat_safe(tmp_pa
     csv = 'item,amount\n"parts, new",346\n"last, return",-16\n'
     answer(private, "Audit\n```csv\n" + csv + "```")
     answer(other, "Unrelated\n```csv\nNever,Copy\nA,99\n```")
-    for _ in range(2):
-        assert "Opened and checked" in send("sheet", "Open the latest worksheet in Numbers.")
-    assert saved[1:] == [("Numbers", csv)]
+
+    async def explain(*args, **kwargs):
+        return "I can explain how to save the worksheet."
+
+    monkeypatch.setattr(assistant, "_complete", explain)
+    before = set((tmp_path / "Desktop drafts").iterdir())
+    for index, text in enumerate(("Don't send the worksheet to Numbers.", "Save this table to Numbers but don't send it.",
+                                  "Export to Numbers.", "Save this exact worksheet.", "Save this table to Numbers or Pages.",
+                                  "How do I export the latest CSV to Numbers?", "Can you explain how to save this worksheet in Numbers?")):
+        assert "Opened and checked" not in send(f"hold-{index}", text)
+    assert len(saved) == 1 and set((tmp_path / "Desktop drafts").iterdir()) == before
+
+    requests = ("Open the latest worksheet in Numbers.", "Please export the latest CSV to Numbers.",
+                "Save this exact worksheet in Apple Numbers.")
+    for index, text in enumerate(requests):
+        for _ in range(2):
+            assert "Opened and checked" in send(f"sheet-{index}", text)
+    assert saved[1:] == [("Numbers", csv)] * len(requests)
     assert len(calls) == 2  # Only the earlier tracker and rejected Pages conversion needed a model.
+    answer(private, "Table\n| Item | Amount |\n|---|---|\n| A | 346 |")
+    assert "CSV" in send("no-csv", "Save this exact worksheet to Numbers.")
     answer(private, "Unclear\n```csv\nA,B\n1,2\n```\n```csv\nC,D\n3,4\n```")
     assert "one" in send("ambiguous", "Open the latest CSV in Numbers.").lower()
     answer(private, "Invalid\n```csv\nA,B\n1,=4\n```")
     assert "plain values" in send("invalid", "Put this table in Apple Numbers.")
-    assert len(calls) == 2 and len(saved) == 2
+    assert len(calls) == 2 and len(saved) == 1 + len(requests)
 
 
 def test_new_storage_is_isolated_and_a_delayed_result_is_checked(runner):

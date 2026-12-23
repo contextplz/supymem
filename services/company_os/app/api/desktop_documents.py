@@ -82,6 +82,8 @@ async def _draft(venture_id: str, workspace: str, answer: str, body: Request, ta
         if len(tables) != 1:
             raise HTTPException(422, "This reply has several sheets. Ask for one CSV to open in Numbers.")
         return Draft(app="Numbers", content=tables[0])
+    if command and command["exact"]:
+        raise HTTPException(422, "For an exact copy, choose a reply with one CSV and ask “Open this CSV in Numbers.”")
     request = json.dumps({"answer": answer, **body.model_dump(exclude={"message_id"}, exclude_none=True)})
     response = await metered.llm([{"role": "system", "content": SYSTEM}, {"role": "user", "content": request}],
         purpose="desktop.document", workspace_id=workspace, venture_id=venture_id,
@@ -115,7 +117,7 @@ async def prepare(venture_id: str, body: Request):
         # Revise the displayed snapshot. Never read an edited file or accept a local path.
         tables = [] if previous else _CSV.findall(answer)
         draft = await _draft(venture_id, workspace, answer, body, tables)
-        named = re.search(r"\b(?:in|with|using|into) (?:apple )?(numbers|pages|textedit)\b", body.instruction, re.I)
+        named = re.search(r"\b(?:in|with|using|into|to) (?:apple )?(numbers|pages|textedit)\b", body.instruction, re.I)
         if named and draft.app.casefold() != named[1].casefold():
             raise HTTPException(422, "Your model chose a different app. Try naming just one document and app.")
         if previous and draft.app != previous.app:

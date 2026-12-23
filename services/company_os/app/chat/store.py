@@ -563,7 +563,7 @@ def _message_views(session, rows, venture_id, scope):
 
         pending = first_example(venture_id)
         for message, action in offers:
-            if not pending or action["payload"]["first_test_revision"] != pending[0]:
+            if not pending or action["payload"]["first_test_revision"] != pending.revision:
                 message["actions"].remove(action)
     runs = [(message, action) for message in messages if message["role"] == "assistant"
             for action in message["actions"] if (action.get("action") or action.get("name")) == "task.run"

@@ -25,8 +25,8 @@ _PRIVATE_ONLY = re.compile(
 _DOCUMENT = re.compile(
     r"(?:(?:can|could|would) you )?(?:please )?(?:put|turn|save|open|copy|format|convert|export) "
     r"(?:(?:(?:this|that|your|the|my) )?(?:(?:latest|last|previous|updated) )?"
-    r"(?:(?P<table>worksheet|spreadsheet|csv|sheet|table)|reply|answer|response)|this|that|it) "
-    r"(?P<transform>(?:into|as) (?:a |an )?[\w -]{1,60} )?(?:in|into|with|using) (?:apple )?"
+    r"(?:(?P<exact>exact )?(?P<table>worksheet|spreadsheet|csv|sheet|table)|reply|answer|response)|this|that|it) "
+    r"(?P<transform>(?:into|as) (?:a |an )?[\w -]{1,60} )?(?:in|into|to|with|using) (?:apple )?"
     r"(?P<app>numbers|pages|textedit)[.!?]*", re.I)
 _active: set[str] = set()
 

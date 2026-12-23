@@ -649,7 +649,7 @@ def _compose(venture_id: str, *, requested: bool = False) -> dict:
     from app.chat.build_moves import first_example, recommendation as build_recommendation
     if (is_local() and not state["paused"] and not state.get("product") and not state.get("experiments")
             and (example := first_example(venture_id))):
-        revision, test = example
+        revision, test = example.revision, example.test
         # The saved idea remains the complete build brief. Avoid quoting it back
         # in full, especially where that buries the cost and publication limits.
         intro = test + "\n\n" if len(test) <= 170 else ""

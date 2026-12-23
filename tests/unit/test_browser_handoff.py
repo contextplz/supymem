@@ -39,6 +39,41 @@ def test_site_work_requires_an_explicit_https_origin(forms):
     assert forms.Request(url=URL, facts=FACTS).on_site is False
 
 
+@pytest.mark.parametrize("stop", [True, False], ids=["stop", "timeout"])
+def test_stalled_chrome_tab_releases_the_venture(forms, monkeypatch, stop):
+    from unittest.mock import AsyncMock
+
+    pw = pytest.importorskip("playwright.async_api")
+    driver = AsyncMock()
+    browser = driver.__aenter__.return_value.chromium.launch.return_value
+    monkeypatch.setattr(pw, "async_playwright", lambda: driver)
+    opening = asyncio.Event()
+
+    async def stalled(**kwargs):
+        opening.set()
+        await asyncio.Event().wait()
+
+    browser.new_page.side_effect = stalled
+    if not stop:
+        timeout = asyncio.timeout
+        monkeypatch.setattr(asyncio, "timeout", lambda _: timeout(0))
+
+    async def check():
+        status = await forms.start("venture", forms.Request(on_site=True, url=URL, facts=FACTS))
+        run = forms._runs["venture"]
+        await asyncio.wait_for(opening.wait(), 1)
+        if stop:
+            closed = await asyncio.wait_for(forms.stop("venture", status.id), 1)
+            assert closed.state == "closed"
+        else:
+            await asyncio.wait_for(run.task, 1)
+            assert run.status.state == "failed" and "Chrome" in run.status.message
+        assert run.task.done() and run.form is None
+        browser.close.assert_awaited_once()
+
+    asyncio.run(check())
+
+
 def test_save_uses_checked_values_once_and_respects_the_owner_and_stop(forms, monkeypatch, tmp_path):
     from app.api import desktop_documents as documents
     from app.ventures import lifecycle

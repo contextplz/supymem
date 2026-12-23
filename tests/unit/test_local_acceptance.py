@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_local_mode import local_owner_app
+from tests.unit import test_local_mode
+
+local_owner_app = test_local_mode.local_owner_app
 
 
 @pytest.mark.parametrize("scenario,packaged", [("enterprise_health", False), ("consumer_fintech", True)])
@@ -35,9 +37,19 @@ def test_offline_model_serves_provider_probe_before_scenario(local_owner_app, mo
             probe = client.post("/local/providers/test", json=provider)
         assert probe.status_code == 200 and probe.json()["ok"] is True, probe.text
         model.scenario = {"idea": f"A tracker for {audience}", "answer": audience}
-        entry = respond({"messages": [{"role": "system", "content": "You are an idea clarifier."},
-                                      {"role": "user", "content": model.scenario["idea"]}]}, model)
-        assert entry["understanding"]["customer"] == audience
+        from app.idea.agent import messages_for, response_schema
+        from jsonschema import Draft202012Validator
+
+        for count in (0, 1):
+            snapshot = {"project_intent": "startup", "founder_idea": model.scenario["idea"],
+                        "questions_asked": count, "answered_questions": [{"answer": audience}] if count else []}
+            schema = response_schema(snapshot)
+            request = {"messages": messages_for(snapshot),
+                       "response_format": {"type": "json_schema", "json_schema": {"schema": schema}}}
+            entry = respond(request, model)
+            Draft202012Validator(schema).validate(entry)
+            assert entry["action"] == ("proposal" if count else "question")
+            assert entry["understanding"]["customer"] == audience
 
 
 @pytest.mark.asyncio
@@ -788,7 +800,6 @@ def test_gate_reports_only_redacted_first_line_of_preflight_error(value_journey,
 @pytest.mark.parametrize("failure", ["", "traceback", "lock", "check", "empty", "stack_fail"])
 def test_gate_isolates_logs_and_stops_started_children(value_journey, api, tmp_path, monkeypatch, capsys, scenario, failure):
     import os
-    import sys
     import time
     from core.local_security import _proxy_secret
 

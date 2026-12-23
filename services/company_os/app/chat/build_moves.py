@@ -1,6 +1,7 @@
 """Recommend requested coding work from saved evidence; never start it here."""
 import json
 import re
+from dataclasses import dataclass
 
 from sqlalchemy import select
 
@@ -26,10 +27,18 @@ def is_repair_request(text: str) -> bool:
                 and re.fullmatch(r"Implement this requested fix with (?:claude|codex|cursor|opencode)\.\n\n\S[\s\S]*", text))
 
 
-def first_example(venture_id: str) -> tuple[str, str] | None:
+@dataclass(frozen=True)
+class FirstExample:
+    revision: str
+    test: str
+    brief: str
+
+
+def first_example(venture_id: str) -> FirstExample | None:
     """A proposed example is a reason to offer one build, never to spend on its own."""
     from app.db.supymem_models import ClarifierTurn, IdeaSession
-    from app.idea.agent import private_app_allowed
+    from app.idea.agent import first_private_test, private_app_allowed
+    from app.chat.product_build_request import needs_project_files
     from app.secrets.detect import looks_like_secret
     from app.ventures.current_idea import current_revision, revision_fields
 
@@ -46,26 +55,33 @@ def first_example(venture_id: str) -> tuple[str, str] | None:
             return None
         answers = list(session.scalars(select(ClarifierTurn.text).where(ClarifierTurn.session_id == idea.id,
             ClarifierTurn.role == "founder")))
+        brief = (venture.raw_idea or "").strip()
+        sources = [brief, *answers]
         test = fields.get("_selected_test")
         if fields.get("_first_test_method") != "private_app":
             # Existing drafts may predate the suggested test. Only offer the
             # workflow the founder requested and kept in the confirmed offer.
             private_app = r"\b(?:private|local|offline)(?:,? (?:private|local|browser|web))* app(?:lication)?\b"
             offer = fields.get("offer")
-            if (test or not isinstance(offer, str) or not re.search(private_app, offer, re.I)
-                    or not any(re.search(private_app, source, re.I) for source in [venture.raw_idea or "", *answers])):
+            if (not isinstance(offer, str) or not re.search(private_app, offer, re.I)
+                    or not any(re.search(private_app, source, re.I) for source in sources)):
                 return None
-            workflow = fields.get("workflow") or offer
-            if not isinstance(workflow, str) or not workflow.strip():
-                return None
-            test = "Check this workflow with sample data. " + workflow
+            if test:
+                if not isinstance(test, str) or not first_private_test(test, fields):
+                    return None
+            else:
+                workflow = fields.get("workflow") or offer
+                if not isinstance(workflow, str) or not workflow.strip():
+                    return None
+                test = "Check this workflow with sample data. " + workflow
         if not isinstance(test, str) or not test.strip() or len(test) > 3000 or looks_like_secret(test):
             return None
-        if not private_app_allowed(test, [venture.raw_idea or "", *answers]):
+        if (not private_app_allowed(test, sources) or any(needs_project_files(s) for s in sources)
+                or looks_like_secret(brief) or len(test) + len(brief) > 11700):
             return None
         if current_app(session, venture):
             return None
-        return revision.id, test
+        return FirstExample(revision.id, test, brief)
 
 
 def recommendation(venture_id: str, state: dict) -> dict | None:

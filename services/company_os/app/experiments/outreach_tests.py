@@ -292,6 +292,11 @@ def booking_headers(session, workspace_id):
     return {item.get("reply_id"): item for item in map(_json, rows)}
 
 
+# A demo can be a meeting, but a demo room or video is not a booking.
+_MEETING = (r"(?:call|meeting|interview|appointment|slot|demo(?=$|[,.!;:]|"
+            r"\s+(?:for|with|on|at|this|next|today|tomorrow|yesterday|is|was|has)\b))")
+
+
 def booking_change(touch: GtmTouch, saved: dict | None = None) -> Literal["booked", "cancelled", "missed call", "not booked"] | None:
     """A neutral reply keeps the earlier decision. A cancellation or missed call retires it."""
     from app.experiments.autonomous import _uncertain_claim
@@ -308,7 +313,7 @@ def booking_change(touch: GtmTouch, saved: dict | None = None) -> Literal["booke
             return "booked"
     if touch.classification == "automated":
         return None
-    meeting = r"(?:call|meeting|interview|booking|appointment|slot)"
+    meeting = rf"(?:{_MEETING}|booking)"
     for statement in re.split(r"(?<=[.!?])\s+|\n", body):
         if re.search(r"\b(?:I|we)(?: have)? (?:not|never) booked\b", statement, re.I):
             return "not booked"
@@ -316,7 +321,7 @@ def booking_change(touch: GtmTouch, saved: dict | None = None) -> Literal["booke
             continue
         if re.search(rf"\b(?:I|we) missed (?:my|the|our|this) {meeting}\b", statement, re.I):
             return "missed call"
-        if re.search(rf"\b(?:(?:I|we)(?:['’]ve| have)? (?:just )?(?:cancell?ed|declined|need to cancel)|please cancel) (?:my|the|our|this) {meeting}\b"
+        if re.search(rf"\b(?:(?:I|we)(?:['’]ve| have)? (?:just )?(?:cancell?ed|declined|(?:need|had) to cancel)|please cancel) (?:my|the|our|this) {meeting}\b"
                      rf"|\b{meeting} (?:is|was|has been) cancell?ed\b", statement, re.I):
             return "cancelled"
     if not _uncertain_claim(body) and booked_reply(body, headers=headers, subject=subject):
@@ -337,7 +342,14 @@ def booked_reply(text, *, headers=None, subject=""):
     if _classify_reply(text, headers=headers) == "automated":
         return False
     # ponytail: explicit English confirmations only, add verified locale phrases when needed.
-    return bool(re.search(r"\b(?:i(?:'ve|’ve| have)?|we(?:'ve|’ve| have)?)\s+(?:just\s+|already\s+)?(?:booked|scheduled|reserved)\s+(?:(?:a|an|the|my|our)\s+)?(?:call|meeting|interview|appointment|slot|time)\b|\b(?:booking|call|meeting|interview)\s+(?:is\s+)?confirmed\b|^\s*(?:(?:i(?:'ve|’ve| have)?|we(?:'ve|’ve| have)?)\s+)?(?:just\s+)?booked(?:\s+it)?[.!]?\s*$", text, re.I))
+    who = r"(?:i|we)(?:['’]ve| have)?"
+    calendar_slot = (r"(?:(?:next|this) )?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|today|tomorrow)"
+                     r"(?: at (?:[01]?\d|2[0-3])(?::[0-5]\d)?(?: ?[ap]m)?)? on your calendar")
+    return bool(re.search(
+        rf"\b{who}\s+(?:(?:just|already)\s+)?(?:booked|scheduled|reserved)\s+"
+        rf"(?:(?:(?:a|an|the|my|our)\s+)?(?:{_MEETING}|time)|{calendar_slot})\b"
+        r"|\b(?:booking|call|meeting|interview|demo)\s+(?:is\s+)?confirmed\b"
+        rf"|^\s*(?:{who}\s+)?(?:just\s+)?booked(?:\s+it)?[.!]?\s*$", text, re.I))
 
 
 def capture_booking_headers(venture_id, message_id, headers):

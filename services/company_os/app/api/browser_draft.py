@@ -348,14 +348,15 @@ async def _run(run: Run, body: Request, workspace: str, venture: str) -> None:
                 browser = await pw.chromium.launch(channel="chrome", headless=False, chromium_sandbox=True, timeout=15000, env=browser_env())
             except Exception:
                 raise DraftError("Couldn't open Chrome. Install Google Chrome on this computer and try again.") from None
+            def closed(_):
+                run.stop.set()
+
             page = None
             try:
-                page = await browser.new_page(offline=not body.on_site, java_script_enabled=body.on_site, service_workers="block",
-                                              accept_downloads=False, no_viewport=True)
-                def closed(_):
-                    run.stop.set()
-                page.on("close", closed)
-                async with asyncio.timeout(120):
+                async with asyncio.timeout(30 if body.on_site else 120):
+                    page = await browser.new_page(offline=not body.on_site, java_script_enabled=body.on_site,
+                                                  service_workers="block", accept_downloads=False, no_viewport=True)
+                    page.on("close", closed)
                     if body.on_site:
                         run.form = BrowserForm(page, status.site, body.facts)
                         await run.form.welcome(body.url)
@@ -374,7 +375,9 @@ async def _run(run: Run, body: Request, workspace: str, venture: str) -> None:
     except DraftError as exc:
         status.state, status.message = "failed", str(exc)
     except (TimeoutError, asyncio.CancelledError):
-        if not body.on_site and status.state != "ready" and not run.stop.is_set():
+        if status.state == "opening" and not run.stop.is_set():
+            status.state, status.message = "failed", "Chrome took too long to open. Try opening the form again."
+        elif not body.on_site and status.state != "ready" and not run.stop.is_set():
             status.state, status.message = "failed", "The form took too long. Try a shorter form."
     except Exception as exc:
         if body.on_site:
@@ -619,7 +622,7 @@ async def stop(venture_id: str, draft_id: str) -> Status:
         raise HTTPException(404, "That browser draft is no longer open.")
     if run.task and not run.task.done():
         run.stop.set()
-        if run.status.state != "ready" and not run.status.site:
+        if not run.prepared.is_set():
             run.task.cancel()
         await asyncio.gather(run.task, return_exceptions=True)
     if run.status.site:

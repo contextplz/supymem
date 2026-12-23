@@ -270,6 +270,31 @@ def test_booking_link_drafts_deterministic_confirmation_counts_and_corrections(o
     assert result["measured"]["events"] == 29 and result["outcome"] == "inconclusive"
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ("We scheduled a demo for Thursday at 2 pm.", "booked"),
+    ("I've booked Tuesday at 3 pm on your calendar.", "booked"),
+    ("We reserved next Friday at 10:15 on your calendar.", "booked"),
+    ("We had to cancel our demo today.", "cancelled"),
+    ("Sorry, I missed the demo.", "missed call"),
+    ("Could we schedule a demo next week?", None),
+    ("We scheduled a demo video upload for Thursday.", None),
+    ("I booked a demo room.", None),
+    ("If I booked a demo, would you attend?", None),
+    ("We scheduled Thursday at 2 pm on our calendar.", None),
+    ("I booked Tuesday at 3 pm on your calendar?", None),
+    ("I haven't booked Thursday on your calendar.", None),
+    ("Thanks.\n> We scheduled a demo.", None),
+])
+def test_explicit_demo_and_calendar_replies(text, expected):
+    from tests.company_os_harness import load_company_os_app
+
+    load_company_os_app()
+    from app.experiments.outreach_tests import booking_change
+
+    touch = SimpleNamespace(body_text=text, subject="", honesty_json="{}", classification="human_neutral")
+    assert booking_change(touch) == expected
+
+
 def test_later_cancellation_retires_confirmation_until_rebooked(outreach_case, monkeypatch):
     from app.db.models import GtmTouch
     from app.experiments import outreach_tests
