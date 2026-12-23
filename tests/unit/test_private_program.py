@@ -96,7 +96,11 @@ def install(monkeypatch, code):
 
 
 @mac
-def test_founder_gets_checked_code_real_result_and_reusable_export(venture, monkeypatch):
+def test_founder_gets_checked_code_real_result_and_reusable_export(venture, monkeypatch, tmp_path):
+    import os
+    import subprocess
+
+    from desktop_runtime import loop_checks, private_program
     client, vid, _ = venture
     base = f"/ventures/{vid}"
     calls = install(monkeypatch, ["return '0'", GOOD])
@@ -117,6 +121,19 @@ def test_founder_gets_checked_code_real_result_and_reusable_export(venture, monk
         assert GOOD.encode() in archive.read("index.html")
         assert json.loads(archive.read("examples.json")) == SAMPLES
         assert all(b"3451" not in archive.read(path) for path in archive.namelist())
+        assert archive.read("run.mjs").decode() == private_program.RUNNER
+        assert b"node run.mjs" in archive.read("README.txt")
+        for name in ("program.mjs", "run.mjs", "examples.json"):
+            (tmp_path / name).write_bytes(archive.read(name))
+    # Run the trusted fixture's exact downloaded files in a clean folder, without Supymem.
+    for args, expected in (([], ["80", "0"]), (["one.csv"], "914")):
+        (tmp_path / "one.csv").write_text("1005,91")
+        result = subprocess.run(
+            [loop_checks.node_binary(), "--permission", "--allow-fs-read=.", "--no-addons", "run.mjs", *args],
+            cwd=tmp_path, env={"HOME": str(tmp_path), "PATH": os.defpath}, capture_output=True,
+            check=True, timeout=8, text=True,
+        )
+        assert (result.stdout.strip() if args else json.loads(result.stdout)) == expected
     assert "153" in ask("Run my script again.\nInput:\n199,46", "same-code-new-input")
     mismatch = ask("Run my script again.\nInput:\n100,3\nExpected: 10", "bad-expected")
     assert "97" in mismatch and "10" in mismatch and "mismatch" in mismatch.lower()
@@ -175,10 +192,13 @@ def test_cost_question_needs_one_draft_without_provider_tool_support(venture, mo
     base = f"/ventures/{vid}"
     calls = []
     runs = []
-    formula = "const [price,cost,fixed]=JSON.parse(input);return Math.ceil(fixed / (price-cost)) + ' accounts'"
+    formula = (
+        "const [price,cost,fixed]=JSON.parse(input);"
+        "return Math.ceil(fixed / (price-cost)) + ' accounts at $' + (price-cost) + ' per account'"
+    )
     replies = iter([
         {"javascript": formula, "input": "[29,4,2201]", "answer": ""},
-        {"javascript": "", "input": "", "answer": "What is your fixed cost per month?"},
+        {"javascript": "", "input": "", "answer": "What is your fixed cost per month? You earned $999."},
         {"javascript": formula, "input": "[29,4,2201]", "answer": "Try 88 accounts."},
         {"javascript": "return (", "input": "", "answer": ""},
     ])
@@ -197,7 +217,7 @@ def test_cost_question_needs_one_draft_without_provider_tool_support(venture, mo
         if sys.platform == "darwin":
             return original(code, values, **kwargs)
         if code == formula:
-            return ["89 accounts"]
+            return ["89 accounts at $25 per account"]
         raise runtime.ProgramError("Invalid result")
 
     monkeypatch.setattr(runtime, "available", lambda: True)
@@ -212,9 +232,13 @@ def test_cost_question_needs_one_draft_without_provider_tool_support(venture, mo
     for _ in range(2):
         body = ask(QUESTION, "cost-check")
         assert "89 accounts" in body and "Calculated on this Mac" in body, body
+        assert "$25 per account" in body and "amount unavailable" not in body, body
+    for _ in range(2):
+        latest = client.get(base + "/chat").json()["items"][-1]
+        assert latest["kind"] == "desktop_result" and latest["body_md"] == body
     assert runs == [(formula, ["[29,4,2201]"])] and len(calls) == 1
     clarify = ask("If price is $29 and hosting costs $4 how many accounts cover all costs?", "clarify")
-    assert "fixed cost" in clarify and "Calculated on this Mac" not in clarify
+    assert "fixed cost" in clarify and "Calculated on this Mac" not in clarify and "$999" not in clarify
     for key in ("ambiguous", "invalid"):
         failed = ask(QUESTION, key)
         assert "couldn't" in failed and "88 accounts" not in failed and "Calculated on this Mac" not in failed
@@ -239,9 +263,11 @@ def test_script_example_never_overwrites_personal_data(tmp_path):
     path = tmp_path / "index.html"
     path.write_text(_document(Program(title="Net", javascript=GOOD, examples=SAMPLES).application()))
     with pw.sync_playwright() as api:
-        browser = api.chromium.launch(channel="chrome", chromium_sandbox=True)
+        context = api.chromium.launch_persistent_context(
+            "", channel="chrome", chromium_sandbox=True, offline=True, timeout=15000
+        )
         try:
-            page = browser.new_page(offline=True)
+            page = context.pages[0]
             page.goto(path.as_uri())
             app = page.frame_locator("iframe")
             data, result = app.locator("textarea"), app.locator("output")
@@ -260,4 +286,4 @@ def test_script_example_never_overwrites_personal_data(tmp_path):
                 pw.expect(result).to_have_text("47")
                 pw.expect(data).to_be_editable()
         finally:
-            browser.close()
+            context.close()

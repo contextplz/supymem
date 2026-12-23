@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.api.model_apps import Example, Move, Plan, Source
+from app.chat.link_context import SourceReply
 from app.credits import metered
 from app.credits.errors import CreditsUnavailable
 from app.secrets.detect import looks_like_secret
@@ -290,7 +291,7 @@ If no calculation is appropriate or figures are missing, leave javascript and in
 Put your answer or a short clarification question in answer. Never invent missing inputs."""
 
 
-async def calculate(venture: str, workspace: str, messages: list[dict], request_id: str | None) -> str:
+async def calculate(venture: str, workspace: str, messages: list[dict], request_id: str | None) -> SourceReply | str:
     """Ask once for either code or prose. Only the Mac can supply the computed result."""
     from app.chat.assistant import _complete
     from app.chat.local_desktop import Blocked, check_active
@@ -324,7 +325,14 @@ async def calculate(venture: str, workspace: str, messages: list[dict], request_
         return "I stopped the calculation."
     if len(value) > 1400 or looks_like_secret(value):
         return failed
-    return "Calculated on this Mac" + _block(value)
+    # Preserve computed amounts only inside the literal output. A model's prose still
+    # goes through normal checks for unsubstantiated claims about money.
+    return SourceReply({
+        "kind": "desktop_result",
+        "body_md": "Calculated on this Mac" + _block(value),
+        "actions": [],
+        "citations": [],
+    })
 
 
 def can_calculate(venture: str, workspace: str | None, question: str) -> bool:

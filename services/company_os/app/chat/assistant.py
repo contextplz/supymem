@@ -1087,7 +1087,8 @@ def _last_result(venture_id: str) -> str:
                  and str(message.get("body_md") or "").strip()), "")
 
 
-async def context_answer(venture_id: str, question: str, *, workspace_id: str | None = None) -> dict | None:
+async def context_answer(venture_id: str, question: str, *, workspace_id: str | None = None,
+                         request_id: str | None = None) -> dict | None:
     from app.core.local_mode import is_local
     from app.chat.link_context import SourceReply, read_prohibited, source_reply
 
@@ -1174,7 +1175,7 @@ async def context_answer(venture_id: str, question: str, *, workspace_id: str | 
             log_founder_exception(error, venture_id, "context.read")
             return {"kind": "text", "body_md": f"Your selected {context_docs.NAMES[platform]} documents could not be read. On Connections, reconnect that account and reselect your documents for this venture, then retry your request.",
                     "actions": [{"label": "Open Connections", "href": f"/v/{venture_id}/connections", "kind": "recovery_link"}], "citations": []}
-    if reply := await source_reply(question):
+    if reply := await source_reply(question, workspace_id=workspace_id, request_id=request_id):
         return reply
     from app.core.local_mode import is_offline, is_test_mode
     if (is_offline() or is_test_mode()) and re.search(r"\b(?:yc|y combinator|pmf|product.market fit|coaching)\b", question, re.I) and (references := _coaching_references(
@@ -1197,7 +1198,8 @@ async def answer_question(
 ) -> dict[str, Any]:
     """LLM answer grounded in the venture state brief + recent history."""
     started = time.monotonic()
-    if not supplied_evidence_only and not post_draft and (context_reply := await context_answer(venture_id, question, workspace_id=workspace_id)):
+    if not supplied_evidence_only and not post_draft and (context_reply := await context_answer(
+            venture_id, question, workspace_id=workspace_id, request_id=request_id)):
         return context_reply
     from app.chat.idea_bridge import written_request
     from app.chat.intent import _split_clauses
@@ -1426,6 +1428,8 @@ async def answer_question(
                 result = await private_script.calculate(
                     venture_id, wid, messages, f"{request_id}:calculate" if request_id else None,
                 )
+                if not isinstance(result, str):
+                    return result
                 turn = {"body": result}
     body = await _answer_body(messages, final_messages, workspace_id=wid, turn=turn,
         request_id=f"{request_id}:{'tools' if turn else 'answer'}" if request_id else None)

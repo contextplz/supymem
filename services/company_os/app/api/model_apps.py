@@ -297,10 +297,21 @@ def download(venture_id: str, key: str):
     with ZipFile(data, "w", ZIP_DEFLATED) as archive:
         archive.writestr("index.html", _document(source, key))
         archive.writestr("server.py", Path(preview_server.__file__).read_bytes())
-        archive.writestr("README.txt", GUIDE)
+        guide = GUIDE
         if source.examples:
-            from desktop_runtime.private_program import module
+            from desktop_runtime.private_program import RUNNER, module
+            archive.writestr("run.mjs", RUNNER)
             archive.writestr("program.mjs", module(source.javascript))
             archive.writestr("examples.json", json.dumps([item.model_dump() for item in source.examples], indent=2))
+            guide = """Run the calculation
+Open index.html to try the script. Choose “Use example” to preview it without changing saved data.
+To run the code independently, review program.mjs first. Your terminal runs outside Supymem's
+sandbox. With Node 22 or newer, run either command in the extracted folder.
+
+  node run.mjs            Print both results in the order shown in examples.json
+  node run.mjs input.csv  Read your own text file as one input and print the result
+
+""" + GUIDE
+        archive.writestr("README.txt", guide)
     return Response(data.getvalue(), media_type="application/zip", headers={
         "Content-Disposition": 'attachment; filename="app.zip"', "Cache-Control": "no-store"})

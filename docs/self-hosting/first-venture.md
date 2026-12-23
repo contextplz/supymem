@@ -79,7 +79,9 @@ Input:
 199,46
 ```
 
-For private figures, use **Builds > Open app**. Your chat may be included in later model requests. **Download app and source** includes the function in `program.mjs` and its examples. A local script stays separate from the product you’re testing with customers.
+For private figures, use **Builds > Open app**. Your chat may be included in later model requests. **Use example** lets you try the sample without changing your saved data. A local script stays separate from the product you’re testing with customers.
+
+**Download app and source** includes the same function and runner Charlie used. Review the code before running it outside Supymem’s sandbox. With Node 22 or newer, `node run.mjs` prints the results for both examples. To process one file from your own project, run `node run.mjs input.csv` from the extracted folder.
 
 ## Watch a private pilot
 

@@ -17,11 +17,15 @@ import psutil
 from desktop_runtime import loop_checks
 
 _LIMIT = 64 * 1024
-_RUNNER = """import {readFileSync} from "node:fs";
+RUNNER = """import {readFileSync} from "node:fs";
 import calculate from "./program.mjs";
-const rows = JSON.parse(readFileSync("./input.json", "utf8"));
-const results = rows.map(input => calculate(input));
-process.stdout.write(JSON.stringify(results));
+const file = process.argv[2];
+if (file) {
+  process.stdout.write(calculate(readFileSync(file, "utf8")));
+} else {
+  const cases = JSON.parse(readFileSync("./examples.json", "utf8"));
+  process.stdout.write(JSON.stringify(cases.map(({input}) => calculate(input))));
+}
 """
 
 
@@ -45,14 +49,14 @@ def run(
     node = loop_checks.node_binary()
     if not node or not available():
         raise ProgramError("Use the Mac desktop app to run a local script.")
-    data = json.dumps(inputs, ensure_ascii=False)
+    data = json.dumps([{"input": item} for item in inputs], ensure_ascii=False)
     if not inputs or len(data.encode()) > _LIMIT or len(code.encode()) > _LIMIT:
         raise ProgramError("This run exceeds the input limit. Try a smaller sample.")
     with tempfile.TemporaryDirectory(prefix="supymem-program-") as tmp:
         folder = Path(tmp).resolve()
         (folder / "program.mjs").write_text(module(code), encoding="utf-8")
-        (folder / "input.json").write_text(data, encoding="utf-8")
-        (folder / "run.mjs").write_text(_RUNNER, encoding="utf-8")
+        (folder / "examples.json").write_text(data, encoding="utf-8")
+        (folder / "run.mjs").write_text(RUNNER, encoding="utf-8")
         env = {"HOME": str(folder), "TMPDIR": str(folder), "OPENSSL_CONF": "/dev/null"}
         args = ["--permission", "--allow-fs-read=.", "--no-addons", "--max-old-space-size=64", "run.mjs"]
         child = loop_checks._launch(folder, folder, node, args, env, subprocess.PIPE, readonly=True)

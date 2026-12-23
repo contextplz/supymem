@@ -496,18 +496,26 @@ def test_local_export_runs_offline_in_chrome(tmp_path):
     path = tmp_path / "index.html"
     path.write_text(_document(app))
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", chromium_sandbox=True)
-        page = browser.new_page(offline=True)
+        # A temporary profile opens the first blank page within Chrome's launch timeout.
+        context = pw.chromium.launch_persistent_context(
+            "", channel="chrome", chromium_sandbox=True, offline=True, timeout=15000)
+        page = context.pages[0]
         page.goto(path.as_uri())
         frame = page.frame_locator("iframe")
         frame.locator("input").fill("4")
-        frame.get_by_role("button").click(timeout=3000)
+        button = frame.get_by_role("button")
+        # Before the app has painted, Chrome can send the click to the outer iframe.
+        button.evaluate("""() => new Promise((done, fail) => {
+            new PerformanceObserver(() => done()).observe({type: 'paint', buffered: true});
+            setTimeout(() => fail(Error('App did not paint')), 3000);
+        })""")
+        button.click(timeout=3000)
         assert frame.locator("output").text_content() == "100"
         with page.expect_download(timeout=3000) as event:
             frame.get_by_text("Export").click()
         assert event.value.suggested_filename == "result.csv"
         assert event.value.path().read_text() == "total\n100"
-        browser.close()
+        context.close()
 
 
 def test_unconfigured_model_in_chat_shows_setup_without_starting_build(venture, monkeypatch):
