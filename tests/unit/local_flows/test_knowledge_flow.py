@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from tests.unit.test_local_mode import _owner_client, local_owner_app
+from tests.unit.test_local_mode import _owner_client, local_owner_app as local_owner_app
 
 
 @pytest.fixture(params=[
@@ -174,13 +174,9 @@ def sample_mode():
 
 @pytest.fixture
 def flow(local_owner_app, transports, venture_case, monkeypatch, sample_mode):
-    """shortcut: schema setup bypasses migrations, remove when KNOW-001 passes."""
-    from sqlalchemy import create_engine
-    from app import state
     from app.config import data_root
     from app.core import local_env_import
     from app.core.providers_local import PROVIDER_ENV, ROLES
-    from app.db.session import _register_sqlite_pragmas, _sqlite_connect_kwargs
 
     for name, (_section, _field, secret) in local_env_import._FIELDS.items():
         if secret:
@@ -194,15 +190,6 @@ def flow(local_owner_app, transports, venture_case, monkeypatch, sample_mode):
     monkeypatch.setattr(local_env_import, "repo_root", data_root)
     monkeypatch.setenv("COMPANY_OS_SECRETS_ENV", str(data_root() / ".env"))
 
-    def sqlite_engine(url):
-        engine = create_engine(url, **_sqlite_connect_kwargs(url))
-        _register_sqlite_pragmas(engine)
-        return engine
-
-    monkeypatch.setattr(state, "make_engine", sqlite_engine)
-    from tests.company_os_harness import _install_sqlite_template
-
-    _install_sqlite_template(state)
     monkeypatch.setenv("SUPYMEM_SINGLE_PROCESS", "0")
     monkeypatch.setenv("LLM_OFFLINE", "1")
     monkeypatch.setenv("LLM_CASSETTE_MODE", "replay")
@@ -331,6 +318,12 @@ def test_uploaded_document_can_be_searched_and_cited_in_chat(flow):
 
 
 def test_requested_public_page_is_read_and_quoted_without_a_model_or_outbound_work(flow, monkeypatch):
+    from app.chat import assistant
+
+    async def no_model(*args, **kwargs):
+        pytest.fail("Sample page reads should use the requested source directly")
+
+    monkeypatch.setattr(assistant, "_complete", no_model)
     passage = flow.case["finding"] + " A participant said: I published the workflow. The annual plan costs $137."
     flow.transports.page_url = "https://" + flow.case["audience"].split()[0].lower() + ".example/evidence"
     flow.transports.page_text = passage

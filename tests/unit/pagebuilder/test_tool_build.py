@@ -596,6 +596,7 @@ def test_source_review_saves_voice_suggestions_without_failing_honesty(page, mod
 def test_three_tool_rounds_use_real_review_budget_and_local_spend(page, modules, monkeypatch, tmp_path, request, limit, root_kind):
     import sqlite3
     import tempfile
+    from app.core import local_secrets
     from app.core.local_secrets import update_settings
     from app.core.providers_local import load_local_config, save_settings
     from app.credits.estimate import estimate_llm_micro
@@ -617,6 +618,8 @@ def test_three_tool_rounds_use_real_review_budget_and_local_spend(page, modules,
             data = alias
         tmp_path = alias
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(data))
+    # A temporary HOME can still reach the user's system keychain on Mac.
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
     save_settings(provider="azure_openai", base_url="https://provider.example.invalid/v1",
         api_key="synthetic-review-key", models={"chat": "DeepSeek-V4-Pro"})
     inputs, original, _ = page
@@ -1405,7 +1408,7 @@ def test_retry_stopped_coding_page_starts_a_new_job(setup, monkeypatch, domain, 
 def test_stopped_page_uses_the_shared_watch_screen_and_offers_retry(setup, monkeypatch, domain, state):
     from app.build.device_orders import KIND
     from app.db.models import VentureDocument, Venture
-    from app.pagebuilder import api, runtime, tool
+    from app.pagebuilder import api, runtime
     from core.clock import utcnow
     data = setup
     job_id = api.build(data["vid"], data["actor"])["job_id"]

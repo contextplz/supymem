@@ -175,6 +175,48 @@ def test_local_chat_can_choose_the_model_and_revise_without_using_another_tool(v
     assert len(client.get(f"/ventures/{vid}/model-apps").json()) == 2
 
 
+def test_local_founder_without_coding_tools_uses_the_model_even_if_a_cli_is_ready(venture, monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    from app import coding_agents_consent
+    from app.chat import execute
+    from app.chat.product_build_request import local_product_provider, model_build_request
+    from app.credits import metered
+    from desktop_runtime import agent_status
+
+    client, vid, _ = venture
+    requests = []
+
+    async def model(messages, **options):
+        requests.append(options["purpose"])
+        app = {"title": "Overdue", "html": "<button>Check</button>", "css": "", "javascript": "void 0;"}
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(app)))])
+
+    monkeypatch.setattr(metered, "llm", model)
+    monkeypatch.setattr(coding_agents_consent, "consents", lambda actor: {"codex": True, "cursor": True})
+    monkeypatch.setattr(agent_status, "statuses", lambda: [
+        {"name": name, "installed": True, "signed_in": True, "available": True, "subscription_login": True}
+        for name in ("codex", "cursor")])
+    monkeypatch.setattr(execute, "_start_tool_build", lambda *_: requests.append("unexpected CLI"))
+    for text in (
+        "Build a private app to flag overdue invoices without Codex.",
+        "Use my model to build an app to check invoices. I don't have Claude Code or Codex.",
+        "I don’t have a coding subscription. Build an app to flag duplicate invoices.",
+        "Build an app to check invoices without Codex, Claude Code, or Cursor.",
+    ):
+        assert local_product_provider(text, "owner") is None
+        result = client.post(f"/ventures/{vid}/chat", json={"message": text})
+        assert result.status_code == 200 and "Open my latest app" in result.text, result.text[:450]
+    assert requests == ["build.model"] * 4
+    assert local_product_provider("Build an app with Cursor instead of Codex.", "owner") == "cursor"
+    assert model_build_request("Without Codex, build an app tomorrow.") is None
+    for text in ("Use Codex to build the app without Codex.", "Build a landing page without Cursor."):
+        with pytest.raises(HTTPException) as exc:
+            local_product_provider(text, "owner")
+        assert exc.value.detail["code"] == "build_tool_choice_required"
+
+
 def test_local_app_edits_keep_the_current_source_even_without_a_coding_subscription(venture, monkeypatch):
     from app.credits import metered
 

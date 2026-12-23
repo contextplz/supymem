@@ -8,17 +8,17 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 from tests.company_os_harness import COMPANY_OS, append_idea_revision, company_os_test_client, load_company_os_app
-
-load_company_os_app()
-
 from tests.security import test_connector_oauth_boundary as connector_oauth
 from tests.security.test_durable_journey_boundary import IDEA, request, run_queued, venture
 from tests.idea_fixtures import completion, install_provider
 from tests.planning_fixtures import install_planner
 from tests.research_fixtures import install_research
-from tests.unit.gtm.test_known import known_case, journey_db
+from tests.unit.gtm import test_known
 
+load_company_os_app()
 hosted_client = connector_oauth.client
+known_case = test_known.known_case
+journey_db = test_known.journey_db
 
 
 @pytest.fixture()
@@ -152,7 +152,7 @@ def test_typed_current_pricing_skip_advances_before_journey_routing(request, mon
     from app.chat import router
     from app.chat.store import append_message
     from app.db.models import Job
-    from app.db.supymem_models import ClarifierTurn, IdeaRevision, IdeaSession
+    from app.db.supymem_models import ClarifierTurn, IdeaSession
     from app.gstack import office_hours
     from app.idea.runner import _question_reply
     from app.idea.service import _next_turn_number, get_session
@@ -210,7 +210,6 @@ def test_typed_current_pricing_skip_advances_before_journey_routing(request, mon
 
 def test_office_hours_reuses_known_topics_and_keeps_source_choices(known_case, monkeypatch):
     from app.connections import context_docs
-    from app.db.models import Venture
     from app.db.supymem_models import IdeaSession, IdeaRevision
     from app.gstack import office_hours as oh
     from app.ventures import founder_facts, startup_review
@@ -1043,7 +1042,6 @@ def test_looks_right_once_queues_one_gstack_run_and_replays_are_no_ops(client, s
 ])
 def test_summary_and_looks_right_show_only_relevant_offline_references(client, seen, monkeypatch,
                                                                     summary, customer, relevant):
-    from app.chat.store import list_messages
     from app.knowledge import pmf, yc_video_advice
 
     monkeypatch.setattr("app.idea.service._chat_entry_deferred", lambda *args, **kwargs: True)
@@ -1055,7 +1053,7 @@ def test_summary_and_looks_right_show_only_relevant_offline_references(client, s
     assert request(client, "PATCH", base + "/revision", json={"patch": idea}).status_code == 200
     assert request(client, "POST", base + "/propose").status_code == 200
     run_queued("idea.clarify_turn")
-    messages = list_messages(vid)
+    messages = request(client, "GET", f"/ventures/{vid}/chat").json()["items"]
     proposal = next(message for message in reversed(messages) if message["kind"] == "idea_clarification_ready")
     assert [action["label"] for action in proposal["actions"]] == ["Looks right", "Edit"]
     assert _gstack_jobs(vid) == []
@@ -1065,7 +1063,8 @@ def test_summary_and_looks_right_show_only_relevant_offline_references(client, s
     # The public desktop download does not include the optional founder coaching packs.
     cases = relevant and not pmf.corpus().get("missing_pack")
     advice_available = relevant and not yc_video_advice.corpus().get("missing_pack")
-    for message in (proposal, approved, list_messages(vid)[-1]):
+    saved = request(client, "GET", f"/ventures/{vid}/chat").json()["items"][-1]
+    for message in (proposal, approved, saved):
         assert bool(message.get("founder_references")) is (cases or advice_available)
         assert message["citations"] == []
         if not cases and not advice_available:
@@ -1790,7 +1789,6 @@ def test_recommendation_lives_on_option_not_in_question_body():
 
 
 def test_venture_specific_candidates_use_metered_picker_and_contextual_fallback(client, monkeypatch):
-    from sqlalchemy import select
     from app.research import metered
     from app.config import settings
     from app.db.supymem_models import ClarifierTurn, IdeaSession
@@ -1878,7 +1876,6 @@ def test_venture_specific_candidates_use_metered_picker_and_contextual_fallback(
 
 
 def test_detail_tag_accepts_selections_without_extra_text_and_keeps_them_assumptions(client, monkeypatch):
-    from sqlalchemy import select
     from app.api.clarify import AnswerItem, _normalized_answer
     from app.db.supymem_models import ClarifierTurn, IdeaSession
     from app.gstack.office_hours import answers_for, question_turn_options

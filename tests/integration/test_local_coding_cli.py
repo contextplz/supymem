@@ -178,8 +178,13 @@ def local_stack(tmp_path, monkeypatch):
         if not loop_checks.preflight():
             pytest.skip("Local product checks require Node and platform sandbox support")
         main = load_company_os_app()
+        from app.core import local_env_import, local_secrets
         from app.core.local_owner import ensure_owner
 
+        # Keep the encrypted export checks inside this test's workspace, including
+        # on a Mac with a locked keychain or a developer checkout with its own .env.
+        monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
+        monkeypatch.setattr(local_env_import, "repo_root", lambda: tmp_path)
         with serve(main.create_app(), core_listener) as core, serve(bridge.create_bridge_app(), bridge_listener) as native:
             core.headers.update({**local_owner_headers(), "X-Subject": ensure_owner().id})
             native.headers["X-Native-Token"] = native_token

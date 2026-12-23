@@ -20,7 +20,12 @@ _LABEL_CHOICES = re.compile(
     r"\b(?:mark|label|classify|categori[sz]e|tag|group)\s+(?:\w+\s+){1,5}"
     r"[^,;.!?\n]{1,70},\s*[^,;.!?\n]{1,80}?,?\s+or\s+\w+\b", re.I)
 _TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "opencode": "OpenCode"}
-_TOOL = r"(?:claude(?:\s+code)?|codex|cursor|opencode|(?:my|our|the)\s+(?:connected\s+)?coding\s+tool)"
+_CODER = r"(?:claude(?:\s+code)?|codex|cursor|opencode)"
+_TOOL = rf"(?:{_CODER}|(?:my|our|the)\s+(?:connected\s+)?coding\s+tool)"
+_NO_CODER = re.compile(
+    r"\b(?:without(?: using)?|instead of|not|(?:i|we) (?:(?:do not|don['’]t) have|have no))\s+"
+    rf"(?:(?:a|an|any|my|our|the)\s+)?(?:{_CODER}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+){_CODER})*"
+    r"|coding (?:tool|subscription)s?)(?: subscriptions?)?\b", re.I)
 _LOCAL_VERB = r"build|rebuild|implement|develop|create|make|write|change|fix|edit|update|repair|add|refactor|patch|modify|new\s+version"
 _LOCAL_PREFIX = (r"^\s*(?:(?:can|could|would|will)\s+you\s+|i\s+(?:want|would like)\s+(?:you\s+)?to\s+|"
     r"i['’]d\s+like\s+(?:you\s+)?to\s+|help\s+me\s+|let['’]?s\s+)?(?:please\s+)?")
@@ -80,16 +85,21 @@ def local_build_deferred(source: str) -> bool:
 
 
 def model_build_request(text: str) -> Literal["revise", "new", "project"] | None:
-    """An edit needs the existing app. A named coding tool always takes precedence."""
+    """An edit needs the existing app. A requested coding tool takes precedence."""
     from app.chat.llm_router import _command_evidence
 
     if not is_local() or not isinstance(text, str) or len(text) > 12000:
         return None
     source = _command_evidence(text)
-    if local_build_deferred(source) or named_coding_tools(text):
+    if local_build_deferred(source):
         return None
+    source, without_tool = _NO_CODER.subn(" ", source)
+    if _coder_names(source):
+        return None
+    if without_tool:
+        source = source.lstrip(" \t\r\n.,:!;-")
     model = r"(?:my|our|the) (?:saved |connected |built-in )?model"
-    explicit_model = re.search(rf"\b(?:use|with|using|via) {model}\b", source, re.I)
+    explicit_model = without_tool or re.search(rf"\b(?:use|with|using|via) {model}\b", source, re.I)
     if needs_project_files(source):
         if explicit_model and re.match(rf"{_LOCAL_PREFIX}(?:use {model} to )?(?:{_LOCAL_VERB})\b", source, re.I):
             return "project"
@@ -202,11 +212,15 @@ def is_product_build_request(text: str) -> bool:
                 and not _AUTOMATIC.search(text) and not _EXISTING_REPAIR.search(text))
 
 
+def _coder_names(source: str) -> set[str]:
+    return {"claude" if name.lower().startswith("claude") else name.lower()
+            for name in re.findall(rf"\b{_CODER}\b", source, re.I)}
+
+
 def named_coding_tools(text: str) -> set[str]:
     from app.chat.llm_router import _command_evidence
 
-    return {"claude" if name.lower().startswith("claude") else name.lower()
-            for name in re.findall(r"\b(codex|claude(?: code)?|cursor|opencode)\b", _command_evidence(text), re.I)}
+    return _coder_names(_NO_CODER.sub(" ", _command_evidence(text)))
 
 
 def local_product_provider(text: str, actor_subject: str | None) -> str | None:
@@ -220,7 +234,13 @@ def local_product_provider(text: str, actor_subject: str | None) -> str | None:
     if not actor_subject:
         return None
     source = _command_evidence(text)
-    named = named_coding_tools(text)
+    named = _coder_names(_NO_CODER.sub(" ", source))
+    excluded = _NO_CODER.findall(source)
+    if excluded and (not named or named & _coder_names(" ".join(excluded))):
+        if not named and model_build_request(text):
+            return None
+        raise HTTPException(409, detail={"code": "build_tool_choice_required", "message":
+            "I left your coding tools closed. Which tool should I use? For a private app, you can say “use my model”."})
     if len(named) > 1:
         return None
     allowed = consents(actor_subject)

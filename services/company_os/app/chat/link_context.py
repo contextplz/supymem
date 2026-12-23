@@ -202,7 +202,7 @@ async def _passage(question: str, page: str, workspace_id: str, request_id: str 
 
 
 async def source_reply(text: str, *, workspace_id: str | None = None, request_id: str | None = None) -> dict | None:
-    from app.core.local_mode import is_local
+    from app.core.local_mode import is_local, is_sample_workspace
     from app.chat.execute import local_capability_reply
 
     if not is_local():
@@ -219,8 +219,10 @@ async def source_reply(text: str, *, workspace_id: str | None = None, request_id
         return blocked
     from app.chat.llm_router import _command_evidence
     words = URL_RE.sub(" ", _command_evidence(text))
+    # A sample workspace has no model to select a passage. Show the bounded source directly.
     focused = bool(url and workspace_id and re.search(
-        r"\b(?:find|quote|extract|identify|what|which|when|where|how|whether|does|verify)\b", words, re.I))
+        r"\b(?:find|quote|extract|identify|what|which|when|where|how|whether|does|verify)\b", words, re.I)
+        and not is_sample_workspace(workspace_id))
     pages = await asyncio.to_thread(read_links, f"{text}\n{url}" if url else text,
                                     max_chars=16000 if focused else 3000)
     readable = [(source, body) for source, body in pages if not body.startswith("Read failed:")]
