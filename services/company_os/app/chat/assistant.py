@@ -469,14 +469,16 @@ def _asks_about_channel_readiness(question: str) -> bool:
 
 
 def _asks_about_outreach_progress(question: str) -> bool:
-    q = _question_without_negative_constraints(question)
-    return bool(
+    # Keep the topic and progress cue together. A due date in one sentence
+    # and a limit on email in the next do not ask for sent counts.
+    return any(
         re.search(r"\b(?:outreach|e-?mails?|emailed|follow[ -]?ups?)\b", q)
         and re.search(r"\b(?:progress|going|status|sent|emailed|replies|replied|responses|responded|due|scheduled|delivered)\b", q)
         or re.search(r"\boutreach\b", q) and re.search(r"\bverified\b", q)
         or re.search(r"\bwho\s+(?:did|have)\s+(?:we|you)\s+(?:email|emailed)\b", q)
         or re.search(r"\b(?:any|new|how many)\s+(?:human\s+)?(?:replies|responses)\b|"
                      r"\b(?:did|has|have)\s+(?:anyone|anybody|any one|anybody else|they)\s+(?:reply|replied|respond|responded)\b", q)
+        for q in re.split(r"(?<=[.!?;])\s+", _question_without_negative_constraints(question))
     )
 
 
@@ -920,7 +922,7 @@ def _latest_mac_task_answer(brief: dict[str, Any], question: str) -> dict[str, A
 
 def _question_without_negative_constraints(question: str) -> str:
     return " ".join(part for part in re.split(r"(?<=[.!?])\s+", question.lower())
-                    if not re.match(r"\s*(?:do not|don't|never)\b", part))
+                    if not re.match(r"\s*(?:do not|don['’]t|never)\b", part))
 
 
 def _asks_product_readiness(question: str) -> bool:

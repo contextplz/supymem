@@ -203,14 +203,20 @@ def test_local_founder_without_coding_tools_uses_the_model_even_if_a_cli_is_read
         "Build a private app to flag overdue invoices without Codex.",
         "Use my model to build an app to check invoices. I don't have Claude Code or Codex.",
         "I don’t have a coding subscription. Build an app to flag duplicate invoices.",
-        "Build an app to check invoices without Codex, Claude Code, or Cursor.",
+        "Build a private app to check invoices without Codex, Claude Code, or Cursor. "
+        "Show unpaid bills past the due date and keep my last good check when I reopen it. No email or publishing.",
+        "Use my model to build a stock app that shows the margin when I enter a price.",
     ):
         assert local_product_provider(text, "owner") is None
         result = client.post(f"/ventures/{vid}/chat", json={"message": text})
         assert result.status_code == 200 and "Open my latest app" in result.text, result.text[:450]
-    assert requests == ["build.model"] * 4
+    assert requests == ["build.model"] * 5
     assert local_product_provider("Build an app with Cursor instead of Codex.", "owner") == "cursor"
-    assert model_build_request("Without Codex, build an app tomorrow.") is None
+    for later in ("Without Codex, build an app tomorrow.", "Build an app with my model when I approve.",
+                  "Build an app with my model when I reopen it.",
+                  "Build an app with my model to save records only when I type yes.",
+                  "Build an app with my model that saves notes when I type. Wait until I approve."):
+        assert model_build_request(later) is None
     for text in ("Use Codex to build the app without Codex.", "Build a landing page without Cursor."):
         with pytest.raises(HTTPException) as exc:
             local_product_provider(text, "owner")
@@ -434,6 +440,7 @@ def test_local_founder_test_blocks_pilot_despite_passing_generated_example(ventu
             move = build_moves.recommendation(vid, {"idea": {"confirmed": True}})
         assert (move["title"] == "Review pilot") is passed, move
         assert ("#pilot" in move["href"]) is passed
+        assert "Seating" in move["why"]
 
 
 def test_local_build_checks_the_claim_in_a_clean_browser_without_another_model_call(venture, monkeypatch):

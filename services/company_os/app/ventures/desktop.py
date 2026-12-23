@@ -84,7 +84,7 @@ def _apps(venture: str, *kinds: str):
 def current_app(session, venture):
     """Read the current idea's latest prototype without loading its source or saved records."""
     query = _apps(venture.id).with_only_columns(
-        VentureDocument.id, VentureDocument.created_at, VentureDocument.provenance_json)
+        VentureDocument.id, VentureDocument.title, VentureDocument.created_at, VentureDocument.provenance_json)
     revision = current_revision(venture, session)
     if revision:
         query = query.where(VentureDocument.created_at >= revision.created_at)

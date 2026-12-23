@@ -160,15 +160,16 @@ def recommendation(venture_id: str, state: dict) -> dict | None:
         label, why, signal = "Fix this", "You reported a problem. Your coding tool can fix that exact problem.", bug["id"]
     elif app and not page_test and not state.get("product") and not state.get("page") and not state.get("experiments"):
         metadata = json.loads(app.provenance_json or "{}")
+        name = app.title if re.fullmatch(r"[\w][\w &'-]{0,59}", app.title or "") and not looks_like_secret(app.title) else "Your private app"
         if (metadata.get("founder_check") or {}).get("verified") is False:
             return {"id": "app-check:" + app.id, "title": "Review app",
-                    "why": "I couldn’t verify your test. Check the result in private chat before starting a pilot.",
+                    "why": f"{name} has an unverified test. Check the result in private chat before starting a pilot.",
                     "action": "", "payload": {}, "href": f"/v/{venture_id}/builds"}
         check = metadata.get("check") or {}
         passed = check.get("verified") is True
         return {"id": f"app:{app.id}:{passed}", "title": "Review pilot" if passed else "Review app",
-                "why": ("Your private app passed its example. A pilot can show whether people can use it without help."
-                        if passed else "Your app is saved. Check the example before asking anyone to try it."),
+                "why": (f"{name} passed its example. A pilot can show whether people can use it without help."
+                        if passed else f"{name} is saved. Check the example before asking anyone to try it."),
                 "action": "", "payload": {}, "href": f"/v/{venture_id}/builds" + ("#pilot" if passed else "")}
     elif not state.get("product") and not app and (demand or demo):
         label, why, signal = "Build a first version", ("Your saved test supports real demand." if demand else

@@ -15,6 +15,11 @@ _EXISTING_REPAIR = re.compile(r"\b(?:repair|fix|edit)\b.{0,100}\b(?:existing|sta
 _LOCAL_SCOPE = re.compile(r"\b(?:app|application|product|backend|code|full[ -]stack|prototype|mvp|(?:(?:first|working)\s+)+version)\b", re.I)
 _LOCAL_DEFER = re.compile(r"\b(?:do not|don['’]t|never|not yet)\s+(?:execute|begin|do|launch)\b|\b(?:if|when|once|until)\s+(?:i|you|we|my|your)\b|\b(?:wait|pause)\s+(?:for|until)\b|\b(?:or|but)\s+should\s+i\b|\bwithout asking\b|\b(?:only|just)\s+(?:explain|describe|tell|show|plan)\b|\b(?:is what|said|quoted|read[ -]only|without\s+(?:starting|running|building))\b", re.I)
 _BUILD_TIME = re.compile(r"\b(?:later|tomorrow|next\s+(?:week|month))\b", re.I)
+# “Keep my work when I reopen it” describes app behavior. A condition on
+# starting the build (“build when I approve”) still blocks execution.
+_APP_EVENT = re.compile(
+    r"\b((?:keep|save|remember|restore|preserve|retain|show|display|recalculate|validate|flag)s?\b"
+    r"[^,.!?;\n]{0,100}?)(?<!only )\b(?:when|if)\s+(?:i|we)\s+(?=(?:reopen|reload|refresh|enter|paste|type|select)\b)", re.I)
 # A classification list describes the product. Only ignore time words in its options.
 _LABEL_CHOICES = re.compile(
     r"\b(?:mark|label|classify|categori[sz]e|tag|group)\s+(?:\w+\s+){1,5}"
@@ -80,7 +85,8 @@ def local_build_deferred(source: str) -> bool:
     # shortcut: only a separate, explicit limit on running the result is not a build veto; use scoped parsing for mixed clauses.
     if _BUILD_TIME.search(source) and _BUILD_TIME.search(_LABEL_CHOICES.sub("", source)):
         return True
-    return bool(_LOCAL_DEFER.search(source) or _LOCAL_DECLINE.search(_RESULT_RUN_LIMIT.sub("", source)) or _AUTOMATIC.search(source)
+    return bool(_LOCAL_DEFER.search(_APP_EVENT.sub(r"\1", source))
+                or _LOCAL_DECLINE.search(_RESULT_RUN_LIMIT.sub("", source)) or _AUTOMATIC.search(source)
                 or re.search(r"\b(?:answer|explain)\s+only\b", source, re.I))
 
 
@@ -235,10 +241,10 @@ def local_product_provider(text: str, actor_subject: str | None) -> str | None:
         return None
     source = _command_evidence(text)
     named = _coder_names(_NO_CODER.sub(" ", source))
+    if source and not named and model_build_request(text):
+        return None
     excluded = _NO_CODER.findall(source)
     if excluded and (not named or named & _coder_names(" ".join(excluded))):
-        if not named and model_build_request(text):
-            return None
         raise HTTPException(409, detail={"code": "build_tool_choice_required", "message":
             "I left your coding tools closed. Which tool should I use? For a private app, you can say “use my model”."})
     if len(named) > 1:

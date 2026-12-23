@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from tests.company_os_harness import company_os_test_client as TestClient
 
 from tests.company_os_harness import load_company_os_app
 from tests.company_os_harness import configure_local_test_model
@@ -171,6 +170,16 @@ def test_non_authorizing_mac_api_has_no_review_offer_or_queued_work(env, monkeyp
     with device_orders.db()() as session:
         assert list(session.scalars(select(PlannedTask.id))) == before
         assert not session.scalar(select(VentureDocument.id).where(VentureDocument.kind == device_orders.KIND))
+
+
+def test_due_dates_and_no_outreach_are_not_a_request_to_check_email():
+    load_company_os_app()
+    from app.chat.assistant import _asks_about_outreach_progress
+
+    assert not _asks_about_outreach_progress("Show invoices due before the cutoff. No email or publishing.")
+    assert not _asks_about_outreach_progress("List the project status. Don’t email anyone.")
+    assert _asks_about_outreach_progress("Are any follow-ups due? Don’t send email.")
+    assert _asks_about_outreach_progress("How many emails have we sent?")
 
 
 def test_assistant_intent_for_steering_questions():
