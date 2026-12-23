@@ -56,6 +56,31 @@ Start a venture with a task a customer could test. Try “Let me paste invoice n
 
 For a landing page or a larger project, [build with a connected coding tool](QUICKSTART.md#choose-a-build-method). Nothing publishes automatically.
 
+## Run a calculation on Mac
+
+Ask in private chat, “We make $29 per account and spend $4 serving it. Fixed costs are $2,201 a month. How many accounts cover our costs?” Charlie can choose to run code. A **Calculated on this Mac** result shows the actual output. Here 88 accounts leave you $1 short, so you need 89.
+
+To keep a reusable calculation, try this with invented figures.
+
+```text
+Calculate net revenue in cents from a single row of sales cents,refund cents. Return only the integer.
+Input:
+3451,823
+Expected: 2628
+```
+
+Charlie writes a JavaScript function and runs two examples with Node on your Mac. If a check fails, Charlie can try one correction using the original examples. The optional **Expected** line checks your own result separately. A mismatch leaves the previous script in place.
+
+In the same chat, send the following to reuse the code without another model call. The answer should be 153.
+
+```text
+Run my script again.
+Input:
+199,46
+```
+
+For private figures, use **Builds > Open app**. Your chat may be included in later model requests. **Download app and source** includes the function in `program.mjs` and its examples. A local script stays separate from the product you’re testing with customers.
+
 ## Watch a private pilot
 
 Ask in private chat “Watch my pilot for a week. At least four of five people must complete setup unaided. Nobody may use the wrong endpoint.” Review the criteria and choose **Start watching**. Keep **Background work** enabled, Supymem open and your computer awake.

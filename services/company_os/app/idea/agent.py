@@ -84,7 +84,7 @@ def founder_description(text: str) -> str:
     pieces = re.split(r"(?:\n[ \t]*|^[ \t]*(?!Audience))(Audience|Clarification|Context):[ \t]*", text, flags=re.I)
     if len(pieces) == 1:
         return text
-    labelled = zip(["", *pieces[1::2]], pieces[::2])
+    labelled = zip(["", *pieces[1::2]], pieces[::2], strict=True)
     answers = [answer for label, piece in labelled if label.casefold() != "audience"
                and (answer := answer_metadata(piece)["founder_text"].strip())]
     status = {answer: core_answer_status(answer, 0, field="offer") for answer in answers}
@@ -329,7 +329,7 @@ def safe_recommendation(text: str, options: list[str], recommended: str = "", re
         for pattern in (r"no (?:direct |customer )?(?:evidence|contact)\b",
                         r"(?:haven't|have not|never|not yet|none yet|no (?:commitments?|payments?|customers?)|no one)\b",
                         r"(?:not sure|unsure|don't know|do not know|unknown|no idea|idk)\b"):
-            for option, key in zip(options, normalized):
+            for option, key in zip(options, normalized, strict=True):
                 mixed_evidence = re.search(r"\b(but|although|however|though)\b|\b(?:i|we)(?:'ve| have)?\s+"
                                            r"(?:talked|spoken|spoke|interviewed|heard|seen|observed|had|paid)\b", key)
                 if re.search(prefix + pattern, key.strip()) and not mixed_evidence:
@@ -562,17 +562,22 @@ only, a request not to build, a specified coding tool, or no clear private test.
 """
 
 
+def _test_terms(text: str) -> set[str]:
+    from app.intake.naming import _GENERIC, _NOISE, _STOP
+    return set(re.findall(r"\w+", text.casefold())) - _GENERIC - _NOISE - _STOP
+
+
 def first_private_test(message: str, known: dict) -> str:
     """Keep only a grounded proposal. It never supplies answers or starts work."""
     from app.chat.claims import claims_action
     from app.chat.reply_safety import contains_internal_prompt
-    from app.intake.naming import _GENERIC, _NOISE, _STOP
     from app.secrets.detect import looks_like_secret
 
     text = " ".join(message.split())
     if not known.get("offer") or not known.get("customer") or len(text) > 500:
         return ""
-    match = re.fullmatch(r"Proposed private test: ([^.!?]+)\. Stop if ([^.!?]+)\.?", text, re.I)
+    sentence = r"(?:[^.!?]|(?<=\d)\.(?=\d))+"
+    match = re.fullmatch(rf"Proposed private test: ({sentence})\. Stop if ({sentence})\.?", text, re.I)
     if not match or claims_action(text) or looks_like_secret(text) or contains_internal_prompt(text):
         return ""
     if not re.search(r"\b(?:mock|synthetic|fictional|simulated|anonymi[sz]ed|redacted|dummy|made.up)\b", match[1], re.I):
@@ -580,8 +585,46 @@ def first_private_test(message: str, known: dict) -> str:
     if re.search(r"[<>{}@#\[\]`]|https?:|\b(?:I|we|already|found|proved|verified|confirmed|paid|sold|sent|bought|"
                  r"launched|reported|validated|signed up|send|publish|deploy|contact|upload|purchase|charge)\b", text, re.I):
         return ""
-    terms = set(re.findall(r"\w+", known["offer"].casefold())) - _GENERIC - _NOISE - _STOP
-    return text if terms.intersection(re.findall(r"\w+", match[1].casefold())) else ""
+    return text if _test_terms(known["offer"]) & _test_terms(match[1]) else ""
+
+
+PRIVATE_APP = r"\b(?:private|local|offline)(?:,? (?:private|local|browser|web))* app(?:lication)?\b"
+_APP_REQUEST = re.compile(rf"(?:please )?(?:build|make|create|develop|start with) (?:an? |the |my )?{PRIVATE_APP}", re.I)
+
+
+def private_app_request(fields: dict, brief: str) -> str:
+    """Recover a founder's instruction when the confirmed offer only names the product."""
+    from app.chat.llm_router import _command_evidence
+    from app.chat.product_build_request import needs_project_files
+    from app.intake.smart import _founder_data
+
+    if (fields.get("project_intent") != "startup" or fields.get("_pivot") or fields.get("_test_requested")
+            or fields.get("_corrects_revision_id") or fields.get("_website_answers") or not fields.get("customer")):
+        return ""
+    offer, workflow = fields.get("offer"), fields.get("workflow")
+    if not all(isinstance(value, str) and value.strip() for value in (offer, workflow)):
+        return ""
+    source = _command_evidence(_founder_data(brief))
+    request = next((part for part in re.split(r"(?<=[.!?])\s+|\n+", source) if _APP_REQUEST.match(part)), "")
+    if not request or request not in brief or len(request) > 2000:
+        return ""
+    # An edit made after intake takes precedence over the original request.
+    answers = fields.get("_answered_fields") or {}
+    if any(value.casefold() not in source.casefold() for value in
+            (offer, answers.get("customer"), answers.get("workflow"), answers.get("desired_outcome")) if isinstance(value, str)):
+        return ""
+    if needs_project_files(brief) or not private_app_allowed(workflow, [brief, *fields.get("constraints", [])]):
+        return ""
+    if workflow.casefold() not in source.casefold():
+        # A paraphrase needs a founder quote or the exact requested outcome
+        # plus terms shared with the task.
+        fact = (fields.get("_prefill_facts") or {}).get("workflow") or {}
+        quote = fact.get("quote") if fact.get("value") == workflow and fact.get("source") == "founder message" else None
+        goal = fields.get("desired_outcome")
+        if not (quote and quote in source or goal and goal in source
+                and len(_test_terms(workflow) & _test_terms(source.replace(goal, ""))) >= 2):
+            return ""
+    return request
 
 
 def private_example_requested(fields: dict) -> bool:
@@ -590,7 +633,12 @@ def private_example_requested(fields: dict) -> bool:
         return False
     if test := fields.get("_selected_test"):
         return isinstance(test, str) and test.startswith("Proposed private test:")
-    return bool(fields.get("customer") and fields.get("offer") and re.search(
+    if not fields.get("customer") or not fields.get("offer"):
+        return False
+    if any(_APP_REQUEST.match(text) for text in [fields.get("workflow"), *(fields.get("requirements") or [])]
+           if isinstance(text, str)):
+        return True
+    return bool(re.search(
         r"\b(?:private|synthetic|mock|fictional|simulated) (?:(?:browser|web|local) )?(?:example|worksheet|trial|test|app|prototype)\b",
         f"{fields['offer']} {fields.get('desired_outcome', '')}", re.I))
 

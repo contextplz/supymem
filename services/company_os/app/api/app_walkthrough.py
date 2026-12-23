@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 import unicodedata
+from contextlib import asynccontextmanager
 
 from pydantic import BaseModel, Field
 
@@ -47,13 +49,20 @@ _CONTROLS = r"""nodes => nodes.map((el, index) => {
 }})"""
 
 # Read a visible output independently of both the planner and the app's internal state.
-_OUTPUTS = r"""root => [...root.querySelectorAll('*')].filter(el =>
-  !el.closest('input,textarea,select,label,button,[contenteditable],[aria-hidden="true"]') &&
-  el.checkVisibility({opacityProperty:true, visibilityProperty:true}) &&
-  el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0 &&
-  [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())
-).sort((a,b) => Number(b.matches('output')) - Number(a.matches('output')))
- .map(el => el.innerText?.trim().replace(/\s+/g, ' ')).filter(t => t && t.length <= 160).slice(0,300)"""
+_OUTPUTS = r"""root => {
+  // Hidden duplicates also make an output's identity ambiguous.
+  const unique = new Map();
+  for (const {id} of root.ownerDocument.querySelectorAll('[id]')) unique.set(id, !unique.has(id));
+  return [...root.querySelectorAll('*')].filter(el =>
+    !el.closest('input,textarea,select,label,button,[contenteditable],[aria-hidden="true"]') &&
+    el.checkVisibility({opacityProperty:true, visibilityProperty:true}) &&
+    el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0 &&
+    [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())
+  ).sort((a,b) => Number(b.matches('output')) - Number(a.matches('output')))
+   .map(el => [el.innerText?.trim().replace(/\s+/g, ' '),
+               el.matches('output') ? (unique.get(el.id) && !/\s/.test(el.id) ? el.id : '') : null])
+   .filter(([text]) => text && text.length <= 160).slice(0,300)
+}"""
 
 
 async def _plan(goal, screen, controls, result, workspace_id, venture_id) -> Plan:
@@ -78,12 +87,12 @@ async def _act(locator, control, move) -> str:
     name, kind = control["label"] or control["type"], control["type"]
     if not control["disabled"]:
         if move.action == "click" and kind in ("button", "submit", "radio", "checkbox"):
-            # Chrome can deliver a pointer event to the frame around a scrolled
-            # button. Activate that button with its native key, once.
-            if kind in ("button", "submit") and await locator.evaluate("el => !!(scrollX || scrollY)"):
+            # Near the frame edge Chrome can hit the outer iframe even when the
+            # button is fully visible. Check the hover before acting, never retry.
+            if kind in ("button", "submit") and not await locator.evaluate("el => el.matches(':hover')"):
                 await locator.press("Enter")
-            else:
-                await locator.click()
+                return f"Activated {name} with Enter"
+            await locator.click()
             return f"Clicked {name}"
         if move.action == "fill" and kind in ("text", "number", "textarea", "search", "date", "email", "time"):
             await locator.fill(move.value)
@@ -100,6 +109,11 @@ def _check_screen(fields: list[dict]) -> None:
         raise Blocked("I stopped at a sensitive field. Use a test flow without sign-in or private data.")
 
 
+def _same_control(original: dict, current: dict) -> bool:
+    # Filling an input may enable a button. _act checks its current availability.
+    return original == {**current, "disabled": original["disabled"]}
+
+
 async def _exercise(page, goal, result, workspace_id, venture_id, issues, script=None):
     from playwright.async_api import TimeoutError as BrowserTimeout
 
@@ -109,7 +123,8 @@ async def _exercise(page, goal, result, workspace_id, venture_id, issues, script
 
     async def observe():
         check_active()
-        screen = await body.evaluate(_OUTPUTS)
+        rows = await body.evaluate(_OUTPUTS)
+        screen = [text for text, _ in rows]
         fields = await controls.evaluate_all(_CONTROLS)
         _check_screen(fields)
         if await page.locator("#note[data-error]").count():
@@ -120,9 +135,25 @@ async def _exercise(page, goal, result, workspace_id, venture_id, issues, script
             raise Blocked(issues[0])
         if looks_like_secret("\n".join(screen)):
             raise Blocked("I stopped because this screen may contain credentials.")
-        return screen, fields[:60]
+        return screen, fields[:60], [(text, name) for text, name in rows if name is not None]
 
-    before, fields = await observe()
+    def matching_output(outputs: list[tuple[str, str]]) -> str | None:
+        names = [name for text, name in outputs if text == result.expected]
+        return names[0] if len(names) == 1 else None
+
+    before, fields, initial = await observe()
+    original_names = {name for _, name in initial if name}
+    # A saved example may finish by revealing one existing trailing button.
+    # Bind the whole sequence up front, including the initially hidden node.
+    order = None
+    if (script and script.steps[-1].action == "click" and script.steps[-1].index == len(fields) < 60
+            and all(step.index < len(fields) for step in script.steps[:-1])):
+        controls_in_dom = frame.locator("input,textarea,select,button")
+        known = await controls_in_dom.evaluate_all(_CONTROLS)
+        if not known or known[:-1] != fields or known[-1]["type"] != "button" or not known[-1]["label"]:
+            raise Blocked("I couldn’t identify the final button before starting.")
+        order = await controls_in_dom.element_handles()
+        fields = known
     screen = before
     for _ in range(1 if script else 3):
         check_active()
@@ -131,7 +162,11 @@ async def _exercise(page, goal, result, workspace_id, venture_id, issues, script
         plan = script or await _plan(goal, screen, fields, result, workspace_id, venture_id)
         check_active()
         result.expected = result.expected or " ".join(plan.expected.split())
-        if not result.expected or result.expected in before:
+        # An unrelated row can already show the expected total. In that case
+        # track the same unique, visible <output> before, after and on reopen.
+        repeated = result.expected in before
+        already_output = any(text == result.expected for text, _ in initial)
+        if not result.expected or (repeated and (not original_names or already_output)):
             raise Blocked("That result wouldn’t prove a change. Give me a new output to check.")
         for move in plan.steps:
             check_active()
@@ -148,12 +183,18 @@ async def _exercise(page, goal, result, workspace_id, venture_id, issues, script
                   if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth)
                     el.scrollIntoView({block:'center', inline:'center', behavior:'instant'});
                 }""")
+                await target.hover()
             current = await controls.evaluate_all(_CONTROLS)
             _check_screen(current)
-            # Typing can remove a validation button elsewhere. Only the intended
-            # control must keep its position and identity. _act checks availability.
-            original = fields[move.index]
-            if move.index >= len(current) or original != {**current[move.index], "disabled": original["disabled"]}:
+            if order:
+                same_nodes = await controls.evaluate_all(
+                    "(nodes, order) => nodes.every((el, i) => el === order[i])", order)
+                if (not same_nodes or move.index >= len(current) or len(current) < len(fields) - 1
+                        or not all(map(_same_control, fields, current))):
+                    raise Blocked("The controls changed. I stopped before using a different action.")
+                target = order[move.index]
+            # Other plans need only the intended target. A validation button elsewhere may disappear.
+            elif move.index >= len(current) or not _same_control(fields[move.index], current[move.index]):
                 break  # A new screen needs a fresh decision about what to do.
             check_active()
             step = await _act(target, current[move.index], move)
@@ -162,18 +203,24 @@ async def _exercise(page, goal, result, workspace_id, venture_id, issues, script
         # Wait for a live update, then independently check it outside input fields.
         if plan.steps:
             try:
-                await frame.get_by_text(result.expected, exact=True).first.wait_for(timeout=1600)
+                target = frame.get_by_text(result.expected, exact=True)
+                if repeated:
+                    target = target.and_(frame.locator("output:visible"))
+                await target.first.wait_for(timeout=1600)
             except BrowserTimeout:
                 pass  # A changed page may need another decision.
             await asyncio.sleep(0.1)
-        screen, changed = await observe()
-        if result.steps and result.expected in screen:
+        screen, changed, outputs = await observe()
+        name = matching_output(outputs) if repeated else None
+        if result.steps and (name in original_names if repeated else result.expected in screen):
             result.restored = False
             if await page.evaluate("() => writes.then(() => version > 0)"):
                 check_active()
                 await page.reload()
-                reopened, _ = await observe()
-                result.restored = result.expected in reopened
+                reopened, _, restored = await observe()
+                result.restored = matching_output(restored) == name if repeated else result.expected in reopened
+            if repeated and not result.restored:
+                raise Blocked("I couldn’t verify the same output after reopening.")
             result.message = f"Verified the new result “{result.expected}” in a fresh offline copy."
             result.message += (" The result was still there after reopening." if result.restored
                                else " I couldn’t verify the result after reopening.")
@@ -195,6 +242,53 @@ async def _exercise(page, goal, result, workspace_id, venture_id, issues, script
         result.message += f" The app showed {', '.join(values)}."
 
 
+@asynccontextmanager
+async def _blank_page(chromium, *, visible: bool):
+    """Recover a stalled first renderer only before loading any app or requesting a plan."""
+    from playwright.async_api import Error
+
+    async def open_page(browser):
+        # Respect the Mac display scale. A forced 1× viewport doubles iframe widths on Retina.
+        context = await browser.new_context(offline=True, accept_downloads=False, no_viewport=visible)
+        context.set_default_timeout(3500)
+        return context, await context.new_page()
+
+    for attempt in range(2):
+        check_active()
+        with tempfile.TemporaryDirectory(prefix="supymem-check-", ignore_cleanup_errors=True) as home:
+            try:
+                browser = await chromium.launch(channel="chrome", chromium_sandbox=True,
+                    headless=not visible, timeout=15000, env={**browser_env(), "HOME": home})
+            except (Error, OSError, TimeoutError):
+                raise Blocked("I couldn’t open a temporary Chrome window. Check that Chrome is installed.") from None
+            # Closing Chrome resolves an outstanding page request. Cancelling it first
+            # leaves Playwright reporting a late, unhandled TargetClosedError.
+            opening = asyncio.create_task(open_page(browser))
+            try:
+                try:
+                    done, _ = await asyncio.wait({opening}, timeout=12)
+                    if not done:
+                        raise TimeoutError
+                    context, page = opening.result()
+                except (Error, TimeoutError):
+                    if visible or attempt:
+                        raise Blocked("Chrome couldn’t open a clean test page. I stopped before loading your app.") from None
+                    continue
+                check_active()
+                yield context, page
+                return
+            finally:
+                try:
+                    async with asyncio.timeout(4):
+                        await browser.close()
+                except (Error, TimeoutError):
+                    # The Playwright owner also closes this process when the check ends.
+                    pass
+                if not opening.done():
+                    opening.cancel()
+                await asyncio.gather(opening, return_exceptions=True)
+
+
 async def walkthrough(source: Source, goal: str, *, workspace_id: str, venture_id: str,
                       visible: bool = False, expected: str = "", script: Plan | None = None) -> Walkthrough:
     """No external URLs, real user profile, downloads, saved storage or active desktop required."""
@@ -211,17 +305,8 @@ async def walkthrough(source: Source, goal: str, *, workspace_id: str, venture_i
         from playwright.async_api import async_playwright
 
         async with asyncio.timeout(100), async_playwright() as pw:
-            try:
-                browser = await pw.chromium.launch(channel="chrome", chromium_sandbox=True,
-                    headless=not visible, timeout=15000, env=browser_env())
-            except Exception:
-                raise Blocked("I couldn’t open a temporary Chrome window. Check that Chrome is installed.") from None
-            try:
-                # Respect the Mac display scale. A forced 1× viewport doubles iframe widths on Retina.
-                context = await browser.new_context(offline=True, accept_downloads=False, no_viewport=visible)
-                context.set_default_timeout(3500)
+            async with _blank_page(pw.chromium, visible=visible) as (context, page):
                 issues: list[str] = []
-                page = await context.new_page()
                 page.on("pageerror", lambda _: issues.append("The app reported a script error during the test."))
                 page.on("download", lambda _: issues.append("I stopped at a download. No file was kept."))
                 url = "https://supymem-check.invalid/"
@@ -243,8 +328,6 @@ async def walkthrough(source: Source, goal: str, *, workspace_id: str, venture_i
                     document.querySelector('header').style.display = 'none';
                 }""")
                 await _exercise(page, goal, result, workspace_id, venture_id, issues, script)
-            finally:
-                await browser.close()
     except Blocked as exc:
         result.message = str(exc)
     except TimeoutError:

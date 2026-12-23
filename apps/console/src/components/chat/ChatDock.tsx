@@ -410,7 +410,11 @@ export function ChatDock({
   const [visibleCount, setVisibleCount] = useState(24);
   const inboxBriefing = useInboxBriefing(ventureId);
   const agents = useAgentJobs(ventureId || "", watchWork, onReloadHistory);
-  const allMessages = collapseAgentStatuses(collapseSearchProgress(messages.filter(message => message.kind !== "entry_pending")), inboxBriefing.enabled, agents.jobs, ventureId);
+  // A temporary request status is already pinned above the composer.
+  const pinned = !hideComposer && !disabled && composer.refusal?.id.startsWith("local-uncertain-")
+    ? composer.refusal.id : null;
+  const allMessages = collapseAgentStatuses(collapseSearchProgress(messages.filter(message =>
+    message.kind !== "entry_pending" && message.id !== pinned)), inboxBriefing.enabled, agents.jobs, ventureId);
   const latestPage = latestPageMessage(messages);
   const onBuilds = local && !!ventureId && pathname?.replace(/\/$/, "") === `/v/${encodeURIComponent(ventureId)}/builds`;
   const latestPilot = local && !onBuilds ? allMessages.findLast(message => message.kind === "pilot_control" && message.role === "assistant")?.id : undefined;

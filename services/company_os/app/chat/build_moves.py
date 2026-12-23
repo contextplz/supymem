@@ -37,7 +37,7 @@ class FirstExample:
 def first_example(venture_id: str) -> FirstExample | None:
     """A proposed example is a reason to offer one build, never to spend on its own."""
     from app.db.supymem_models import ClarifierTurn, IdeaSession
-    from app.idea.agent import first_private_test, private_app_allowed
+    from app.idea.agent import PRIVATE_APP, first_private_test, private_app_allowed, private_app_request
     from app.chat.product_build_request import needs_project_files
     from app.secrets.detect import looks_like_secret
     from app.ventures.current_idea import current_revision, revision_fields
@@ -48,7 +48,7 @@ def first_example(venture_id: str) -> FirstExample | None:
             return None
         revision = current_revision(venture, session)
         fields = revision_fields(revision)
-        if not revision or fields.get("_test_requested") or fields.get("_pivot"):
+        if not revision or fields.get("_test_requested") or fields.get("_pivot") or fields.get("_website_answers"):
             return None
         idea = session.get(IdeaSession, revision.session_id)
         if not idea or idea.state != "confirmed" or idea.confirmed_revision_id != revision.id:
@@ -59,12 +59,10 @@ def first_example(venture_id: str) -> FirstExample | None:
         sources = [brief, *answers]
         test = fields.get("_selected_test")
         if fields.get("_first_test_method") != "private_app":
-            # Existing drafts may predate the suggested test. Only offer the
-            # workflow the founder requested and kept in the confirmed offer.
-            private_app = r"\b(?:private|local|offline)(?:,? (?:private|local|browser|web))* app(?:lication)?\b"
             offer = fields.get("offer")
-            if (not isinstance(offer, str) or not re.search(private_app, offer, re.I)
-                    or not any(re.search(private_app, source, re.I) for source in sources)):
+            explicit = (isinstance(offer, str) and re.search(PRIVATE_APP, offer, re.I)
+                        and any(re.search(PRIVATE_APP, source, re.I) for source in sources))
+            if not explicit and not private_app_request(fields, brief):
                 return None
             if test:
                 if not isinstance(test, str) or not first_private_test(test, fields):

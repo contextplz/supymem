@@ -36,6 +36,12 @@ Optional Firecrawl and search services own their outbound connections and redire
 
 Imported pages, documents, and generated code are untrusted. They cannot authorize unrelated work or ask for your keys. Native coding tools can access files permitted to your OS account; use an isolated workspace or VM for untrusted code. Outreach keeps disclosure, opt-out, sender identity and postal address, suppression, permission checks, and caps. Guessed emails stay off.
 
+## Calculations on Mac
+
+For an ordinary question, your model receives the question and can check the math using a local calculation. The result goes back to your model to explain. For a reusable script, the script writer omits rows below the `Input:` line and the optional expected answer. These stay in chat, which may inform later model requests. Use invented examples in chat and enter sensitive data directly in your private preview.
+
+Supymem chooses a fixed Node command, runs it in a disposable read-only folder under the macOS sandbox and blocks network access. It passes no provider keys or login environment. Each run is limited to six seconds and 64 KiB of output. A model can propose a function, never a shell command. The separate browser preview runs the function in a restricted frame. Review generated code before using it elsewhere.
+
 ## Connected coding tools
 
 Your approval is required for the detected executable. Supymem checks it again when you start a build, uses the build folder as its working directory, and checks the result before showing it. You can stop the run from **Build activity**.

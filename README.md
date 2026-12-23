@@ -39,6 +39,7 @@ Review the proposed test and its stop rule. After it runs, ask **“What’s our
 | Task | What you get |
 | --- | --- |
 | **Builds > Build with my model** | A private, single-user app. Try “Flag duplicate invoice numbers in a pasted list.” **Open app** keeps records on this computer. **Test my app** in private chat tries an example in a fresh copy. |
+| **[Run a calculation on Mac](docs/self-hosting/first-venture.md#run-a-calculation-on-mac)** | A result, two sample checks and a reusable script in Builds. Run it with a new sample in the same chat without another model call. |
 | **Watch my pilot** | Give Charlie a target and deadline. [Enter observations or drop a file](docs/self-hosting/first-venture.md#watch-a-private-pilot) to see which checks passed and what still blocks release. |
 | **Fill a form** | Practice in an offline copy, or [review answers on the original site](docs/self-hosting/first-venture.md#practice-filling-a-form). You control sign-in, what the model sees and which answers Charlie types. Websites can autosave. You submit. |
 | **Use on Mac** | A saved reply in a new Numbers, Pages or TextEdit file. **Revise a copy** starts from Charlie’s last draft and preserves your original file. |

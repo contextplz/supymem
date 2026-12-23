@@ -709,7 +709,7 @@ def _apply(run_id: str, payload: dict):
             test_proposal = False
             if (is_local() and not personal and parsed.case == "know" and not row.questions_asked
                     and not payload.get("force_propose") and payload.get("first_question_fallback")):
-                from app.idea.agent import existing_business, first_private_test, private_app_allowed
+                from app.idea.agent import existing_business, first_private_test, private_app_allowed, private_app_request
                 from app.ventures.stage import get_stage
 
                 test = snapshot.get("selected_test") or first_private_test(parsed.message, known)
@@ -722,6 +722,14 @@ def _apply(run_id: str, payload: dict):
                 # An unusable test still leaves a reviewable idea. Never spend a
                 # second call just because the safety check removed the test.
                 test_proposal = bool(test) or parsed.message.strip().lower().startswith("proposed private test")
+                if (not test and parsed.action == "proposal" and not snapshot.get("website_answers")
+                        and not existing_business(snapshot)
+                        and (request := private_app_request(structured, snapshot.get("founder_idea") or ""))):
+                    # Carry the actual instruction through review without inventing a test.
+                    if len(structured["requirements"]) < 30 and not any(request in item for item in
+                            [structured["offer"], structured["workflow"], *structured["requirements"]]):
+                        structured["requirements"].append(request)
+                    test_proposal = True
                 if test_proposal and not snapshot.get("selected_test"):
                     parsed.message = test or CONFIRM
             rev = _append_revision(session, row, structured, source="agent", summary=structured["summary"])

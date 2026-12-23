@@ -618,6 +618,52 @@ def test_local_confirmed_private_workflow_survives_a_missing_test_proposal(ventu
         assert build_moves.first_example(vid) is None
 
 
+def test_local_original_request_must_match_the_confirmed_product_and_workflow(venture):
+    from app.chat.build_moves import first_example
+    from app.db.models import Venture
+    from app.state import db
+    from app.ventures.current_idea import current_revision
+    from tests.company_os_harness import append_idea_revision
+    from tests.unit.test_autonomous_experiments import confirm_saved_idea
+
+    _, vid, _ = venture
+    confirm_saved_idea(vid)
+    offer = "BillMatch flags disputed invoices for accounting firms."
+    workflow = "Compare invoice totals against purchase orders."
+    brief = f"{offer} Build a private browser app. {workflow} Save the last report."
+    fields = {"offer": offer, "workflow": workflow, "customer": "accounting firms",
+              "project_intent": "startup", "_questions_skipped": True}
+
+    def saved(source=brief, **changes):
+        with db()() as session:
+            owner = session.get(Venture, vid)
+            owner.raw_idea = source
+            append_idea_revision(session, current_revision(owner, session).id, structured=json.dumps(fields | changes))
+            session.commit()
+        return first_example(vid)
+
+    assert saved().brief == brief
+    summary = {"workflow": "Match invoice totals with the purchase orders.", "desired_outcome": "Save the last report."}
+    assert saved(**summary).brief == brief
+    assert saved(**summary, _answered_fields={"workflow": summary["workflow"]}) is None
+    assert saved(workflow="Calculate mileage.", desired_outcome="Save the last report.") is None
+    for edit in ({"customer": "Landlords"}, {"desired_outcome": "Publish a comparison page."}):
+        assert saved(**edit, _answered_fields=edit) is None
+    assert saved(offer="A bookkeeping service for accounting firms.") is None
+    assert saved(workflow="Show a chart of overdue supplier documents.") is None
+    assert saved(workflow="") is None
+    assert saved(_pivot=True) is None
+    assert saved(_test_requested=True) is None
+    assert saved(_website_answers={"offer": offer}) is None
+    assert saved(offer=brief, _website_answers={"offer": brief}) is None
+    assert saved(_corrects_revision_id="previous") is None
+    assert saved(constraints=["Do not build anything."]) is None
+    for change in ("Don't build yet.", "Use my Codex.", "Use my project folder.", "Research only."):
+        assert saved(brief + " " + change) is None
+    for change in ("No private app.", "Build a website.", "I use a private app.", '"Build a private app."', ""):
+        assert saved(f"{offer} {change} {workflow}") is None
+
+
 def test_local_approved_first_example_survives_skip_and_never_builds_twice(venture, monkeypatch):
     from app.credits import metered
     from app.db.models import Venture

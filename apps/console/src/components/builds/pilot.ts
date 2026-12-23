@@ -1,6 +1,6 @@
 export type Rule = { field: string; op: ">=" | "<="; value: number };
 export type Criteria = { goal: string; sample_size: number; days: number; rules: Rule[] };
-export type AppChoice = { id: string; title: string; version?: number; archived_idea?: boolean };
+export type AppChoice = { id: string; title: string; version?: number; archived_idea?: boolean; script?: boolean };
 type Decision = "pass" | "hold" | "incomplete";
 type Trial = {
   id: string; checked_at: string; file: string; decision: Decision; counts: Record<string, number>;

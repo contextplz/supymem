@@ -143,7 +143,7 @@ test('every local example fills a chat draft without replacing its screen link o
       assert.equal(card.find(node => node.props['data-usage-control'] === 'guide_open').props.href,
         guide.guideDestinationHref(destination, domain.ventureId));
     }
-    assert.deepEqual(prefills, prompts.map(card => ["pilot", "watch-pilot", "model-build", "routines", "application", "competitors"].includes(card.id) ? {privatePrompt: card.prompt} : card.prompt));
+    assert.deepEqual(prefills, prompts.map(card => card.privateChat ? {privatePrompt: card.prompt} : card.prompt));
   }
 });
 
@@ -308,7 +308,7 @@ test('desktop guide teaches a decision with offline artwork and only fills a dra
   assert.deepEqual(drafts, []);
   tree.find(n => n.props['data-usage-control'] === 'guide_example').props.onClick();
   assert.deepEqual(drafts, ['Design an experiment to test whether my audience has this problem.']);
-  for (const id of ['model-build','application','documents','pilot','routines']) localCard(tree,id);
+  for (const id of ['model-build','application','documents','pilot','routines','calculation']) localCard(tree,id);
 });
 
 test('all six illustrated examples switch drafts and respect feature setup', () => {

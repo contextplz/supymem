@@ -1051,6 +1051,66 @@ def test_private_build_brief_keeps_starting_point_distinct_from_goal(client, mon
     assert edited["desired_outcome"] == edited["_answered_fields"]["desired_outcome"] == correction
 
 
+@pytest.mark.parametrize("proposed", [False, True], ids=["founder-brief", "decimal-check"])
+def test_confirmed_startup_keeps_the_private_build_request_outside_the_offer(client, monkeypatch, proposed):
+    from app.api import model_apps
+    from app.chat.build_moves import first_example
+    from app.idea.agent import Clarification, Understanding
+    from app.intake.smart import classify_fallback
+    from tests.idea_fixtures import completion, install_provider
+    from tests.security.test_durable_journey_boundary import run_queued
+    from tests.unit.chat.test_founder_intake_progress import _click
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    offer = "IncidentMeter is an uptime reporting tool for SaaS teams."
+    goal = "Show merged intervals, uptime percent to two decimals and whether downtime exceeds a daily budget in minutes that I enter."
+    brief = (f"{offer} Build a private app where I paste rows of outage name,start minute,end minute within one 1440-minute day. "
+             f"Compute unique downtime in minutes by merging overlapping intervals; an end minute is excluded. {goal} "
+             "Flag malformed or reversed intervals, leaving them out. Include an example. Save the last report so it "
+             "still works after reopening. No external services.")
+    workflow = ("Paste outage names, start minutes and exclusive end minutes for one 1440-minute day. Merge overlapping "
+                "intervals, exclude malformed or reversed intervals and compare unique downtime against an entered budget.")
+    trial = "Proposed private test: Merge two mock outages and calculate daily uptime. Stop if 50 minutes down does not give 96.53%."
+    intake = classify_fallback(brief).to_dict()
+    intake["prefill_answers"].update(offer=offer, customer="SaaS teams", workflow=workflow, desired_outcome=goal)
+    intake["prefill_facts"]["workflow"] = {"value": workflow, "source": "founder message",
+                                            "quote": brief[len(offer) + 1:], "confidence": 0.95}
+    stub(monkeypatch, intake)
+    model = Clarification(case="know", action="proposal", message=trial if proposed else "Review your uptime reporting tool.",
+        first_test_method="private_app" if proposed else "other", confidence=0.95,
+        understanding=Understanding(customer="SaaS teams", offer=offer, workflow=workflow, desired_outcome=goal))
+    response = completion()
+    response.choices[0].message.content = model.model_dump_json()
+    calls = install_provider(monkeypatch, lambda *_: response)
+    builds = []
+
+    async def build(venture, request, *, request_id):
+        builds.append((venture, request.prompt, request_id))
+        return {}
+
+    monkeypatch.setattr(model_apps, "_build", build)
+    vid = confirm(client, preview(client, brief)["proposal"])["venture_id"]
+    run_queued("idea.clarify_turn")
+    chat = f"/ventures/{vid}/chat"
+    card = client.get(chat).json()["items"][-1]
+    assert card["body_md"].count("Build a private app") == 1, card["body_md"]
+    assert card["actions"][0]["label"] == "Save and skip questions", card
+    assert first_example(vid) is None
+    saved = _click(client, vid, card, "idea.proposal.approve")
+    example = first_example(vid)
+    assert example and example.brief == brief, saved
+    assert (trial if proposed else workflow) in example.test
+    step = saved["actions"][0]
+    assert step["label"] == "Build and test with my model" and not step.get("disabled_reason")
+    assert step["payload"] == {"first_test_revision": example.revision}
+    assert "may charge" in saved["body_md"] and not builds and len(calls) == 1
+    reopened = next(item for item in client.get(chat).json()["items"] if item["id"] == saved["id"])
+    assert reopened["actions"] == saved["actions"]
+    _click(client, vid, reopened, "build.tool.start")
+    [(venture, prompt, key)] = builds
+    assert venture == vid and brief in prompt and key == "first-test:" + example.revision
+
+
 @pytest.mark.parametrize("path", ["confirm", "edit", "decline", "decline_in_review", "bad_test"])
 def test_private_app_test_is_a_suggestion_bound_to_the_confirmed_idea(client, monkeypatch, path):
     from app.chat import idea_proposal
@@ -1210,10 +1270,13 @@ def test_first_private_test_rejects_unfounded_results_and_missing_context(client
 
     safe = draft("Compare reminder dates against three mock lease clauses")
     assert first_private_test(safe, known) == safe
+    decimal = draft("Compare mock lease costs of $123.45 and $345.67")
+    assert first_private_test(decimal, known) == decimal
     assert not first_private_test(safe, {"offer": known["offer"]})
     assert not first_private_test(safe.split(" Stop if")[0], known)
     for action in ("I sent three mock lease reminders", "Compare mock leases because 15 customers already paid",
                    "Compare mock lease dates because 15 property managers bought the service",
                    "The lease trial succeeded", "Use the lease data from 18 new customers",
-                   "Publish your mock lease reminder for feedback", "Compare three mock cycling routes", "Open https://example.test/lease"):
+                   "Publish your mock lease reminder for feedback", "Compare three mock cycling routes", "Open https://example.test/lease",
+                   "Check mock leases at example.com", "Compare mock leases. Do something else"):
         assert not first_private_test(draft(action), known)

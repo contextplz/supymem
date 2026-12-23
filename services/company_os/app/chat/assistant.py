@@ -293,6 +293,9 @@ def build_messages(
             system += ("\nDo not offer or start features outside your current version. If asked for one, reply with its single next-step sentence and no action buttons:\n"
                        + "\n".join(hidden))
         system += "\nFor app builds, offer Builds. A connected coding tool can work on a project. Without one, the configured model can create a downloadable single-page browser prototype. Nothing is deployed automatically."
+        system += ("\nFor repeatable calculations on Mac, offer a private chat example starting with 'Calculate' and a new line "
+                   "beginning 'Input:' with invented rows. Charlie can write and run JavaScript locally and save a reusable "
+                   "tool in Builds. Never claim a run without its result or offer arbitrary shell access.")
     if reasoning_on:
         system = system.replace("You are the manager of this founder's venture inside Supymem (the name in the chat header, default Charlie), an AI assistant and not a human.",
             "You are the venture's selected manager, an AI cofounder inside Supymem, not a human. Speak in the first person.")
@@ -1409,12 +1412,18 @@ async def answer_question(
     final_messages = diagram_messages(messages, question=question,
         preferences=(brief.get("memory") or {}).get("preferences"), actions=actions)
     turn = None
+    calculator = None
     if not (supplied_evidence_only or summary_turns or progress_question or portfolio_comparison or result_question or discovery_copy):
         from app.chat import agent
 
-        if agent.wants_tools(question):  # open-ended/web ask: bounded tool loop (chat/agent.py)
+        research = agent.wants_tools(question)
+        if not research and is_local():
+            from app.ventures import private_script
+            calculator = private_script.calculator(venture_id, wid, question)
+        if research or calculator:
             turn = await agent.answer(messages, venture_id=venture_id, workspace_id=wid,
                                       request_id=f"{request_id}:tools" if request_id else None,
+                                      **({"calculator": calculator} if calculator else {}),
                                       **({"final_messages": final_messages} if final_messages is not messages else {}))
     body = await _answer_body(messages, final_messages, workspace_id=wid, turn=turn,
         request_id=f"{request_id}:{'tools' if turn else 'answer'}" if request_id else None)
@@ -1477,6 +1486,10 @@ async def answer_question(
 
     from app.chat.diagram_check import checked_parts
     parts = checked_parts(parts, question=question, body=body, actions=[] if answer_only else out_actions)
+    if calculator and (receipt := calculator.receipt()):
+        body += "\n\n" + receipt
+        if parts:
+            parts.append({"type": "text", "text": receipt})
     log_reply(parts, tokens=output_tokens, started=started)
     return {
         "kind": "text",
@@ -1815,7 +1828,7 @@ async def _complete(messages: list[dict[str, Any]], *, workspace_id: str | None,
 
         from app.credits.accounts import account_for_workspace
         from app.credits.estimate import count_prompt_tokens, estimate_llm_micro
-        from app.credits.gate import charge_sync, record_model_receipt
+        from app.credits.gate import record_model_receipt
         from app.credits import metered
         from app.llm import founder_provider
         from app.llm.provider_errors import definitive_provider_rejection, safe_rate_limit_retry, hosted_chat_timeout
@@ -2118,10 +2131,8 @@ def _fallback_answer(question: str, brief: dict[str, Any]) -> str:
     idea = brief.get("idea") or {}
     display_idea = idea.get("idea_summary") or idea.get("audience")
     name = idea.get("name") or "this venture"
-    att = brief.get("attention") or {}
     builds = (brief.get("builds") or {}).get("last")
     website = brief.get("website") or {}
-    gmail = (brief.get("connections") or {}).get("gmail") or {}
     research = brief.get("research") or {}
     device = brief.get("device_work") or {}
 

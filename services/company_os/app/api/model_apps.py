@@ -50,7 +50,7 @@ class Plan(BaseModel):
     expected: str = Field(max_length=160)
 
 
-class Source(BaseModel):
+class AppFiles(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     title: str = Field(min_length=1, max_length=100)
     html: str = Field(min_length=1, max_length=50000)
@@ -59,8 +59,18 @@ class Source(BaseModel):
     test: Plan | None = None  # Earlier exports have no example.
 
 
-class Generation(Source):
+class Generation(AppFiles):
     test: Plan
+
+
+class Example(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    input: str = Field(min_length=1, max_length=160)
+    expected: str = Field(min_length=1, max_length=160)
+
+
+class Source(AppFiles):
+    examples: list[Example] | None = Field(default=None, min_length=2, max_length=2)
 
 
 SYSTEM = """Build one working, self-contained browser app from the founder's request and idea.
@@ -68,13 +78,15 @@ Return a short title, body HTML fragment, CSS and JavaScript as separate strings
 Use semantic controls and plain JavaScript. Keep the main action in view on a 1280 × 720 laptop.
 Fit narrower windows without horizontal page scroll. Implement the central task end to end with
 editable inputs, validation and a useful result. Avoid placeholder controls.
+When no input is valid, explain what to fix and withhold the result. Keep an invalid draft separate
+from the last good report so users can restore it after reopening.
 For money, calculate with exact decimal values or integer units and round consistently at display time.
 No remote resources, links, network calls, logins, payments, credentials or external actions.
 Include one test using invented data. Before a person uses it, the browser will replay your test
 in an empty copy. Index only visible input, textarea, select and button elements in initial document
 order, starting at 0. Fill text, choose by option label, click with an empty value. Use at most
 eight steps on this first screen. Predict one exact, new, visible text result in a single output
-element. It must demonstrate the main function and be absent at startup. Never code to the example.
+element with a stable id. It must demonstrate the main function and be absent at startup. Never code to the example.
 This is a private single-user project. The host provides window.project.state (saved JSON, initially
 null) and window.project.save(data). Restore records at startup and save the complete JSON on every
 change, up to 1 MB. Do not use storage APIs or wait for a promise. Never store credentials. Keep
@@ -117,7 +129,11 @@ https://coder.com/docs/workspaces/workspace-access/filebrowser
 
 def _document(source: Source, key: str = "") -> str:
     project = hashlib.sha256((key or source.model_dump_json()).encode()).hexdigest()
-    return browser_page.render(source.title, source.html, source.css, source.javascript, project)
+    javascript = source.javascript
+    if source.examples:
+        from app.ventures.private_script import browser_script
+        javascript = browser_script(source)
+    return browser_page.render(source.title, source.html, source.css, javascript, project)
 
 
 @router.post("/{key}/open")
@@ -203,7 +219,10 @@ async def _build(venture_id: str, body: Brief, *, request_id: str | None = None,
         previous = desktop.browser_source(venture_id, body.revise_id, revise=True)
         if looks_like_secret(previous):
             raise HTTPException(422, "Choose a version without credentials.")
-        request["previous"] = Source.model_validate_json(previous).model_dump(exclude_none=True)
+        saved = Source.model_validate_json(previous)
+        if saved.examples:
+            raise HTTPException(409, "Ask Charlie to write and run a new local script in private chat.")
+        request["previous"] = saved.model_dump(exclude_none=True)
     _building.add(venture_id)
     try:
         if active:
@@ -213,7 +232,8 @@ async def _build(venture_id: str, body: Brief, *, request_id: str | None = None,
             workspace_id=wid, venture_id=venture_id, response_schema=Generation.model_json_schema(),
             max_tokens=10000, request_id=request_id)
         try:
-            source = Source.model_validate_json(result.choices[0].message.content)
+            files = AppFiles.model_validate_json(result.choices[0].message.content)
+            source = Source(**files.model_dump())
         except (ValidationError, AttributeError, IndexError, TypeError):
             raise HTTPException(422, "The model returned incomplete code. Ask for one smaller workflow.") from None
         if looks_like_secret(source.model_dump_json()):
@@ -278,5 +298,9 @@ def download(venture_id: str, key: str):
         archive.writestr("index.html", _document(source, key))
         archive.writestr("server.py", Path(preview_server.__file__).read_bytes())
         archive.writestr("README.txt", GUIDE)
+        if source.examples:
+            from desktop_runtime.private_program import module
+            archive.writestr("program.mjs", module(source.javascript))
+            archive.writestr("examples.json", json.dumps([item.model_dump() for item in source.examples], indent=2))
     return Response(data.getvalue(), media_type="application/zip", headers={
         "Content-Disposition": 'attachment; filename="app.zip"', "Cache-Control": "no-store"})

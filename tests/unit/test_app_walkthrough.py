@@ -32,6 +32,52 @@ def response(steps, expected="$100"):
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=data))])
 
 
+def test_only_an_empty_background_browser_can_restart_before_the_first_action():
+    load_company_os_app()
+    pytest.importorskip("playwright.async_api")
+    from app.api.app_walkthrough import _blank_page
+    from app.chat.local_desktop import Blocked
+
+    class Chrome:
+        def __init__(self):
+            self.calls = []
+
+        async def launch(self, **opts):
+            self.calls.append("start")
+            assert opts["chromium_sandbox"]
+            return self
+
+        async def new_context(self, **opts):
+            assert opts["offline"] and not opts["accept_downloads"]
+            return self
+
+        async def new_page(self):
+            if self.calls.count("start") == 1:
+                raise TimeoutError
+            return self
+
+        def set_default_timeout(self, _timeout):
+            pass
+
+        async def close(self):
+            self.calls.append("close")
+
+    async def exercise():
+        chrome = Chrome()
+        with pytest.raises(TimeoutError):
+            async with _blank_page(chrome, visible=False):
+                chrome.calls.append("act")
+                raise TimeoutError
+        assert chrome.calls == ["start", "close", "start", "act", "close"]
+        chrome.calls.clear()
+        with pytest.raises(Blocked):
+            async with _blank_page(chrome, visible=True):
+                pytest.fail("A visible window must stay closed")
+        assert chrome.calls == ["start", "close"]
+
+    asyncio.run(exercise())
+
+
 def test_private_chat_walks_latest_saved_app_once_and_checks_textedit(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     from app.api import desktop_documents, app_walkthrough
@@ -257,6 +303,60 @@ def test_saved_example_clicks_a_partially_visible_action_in_the_frame(runner):
     assert result.verified and result.steps[-1] == "Clicked Count" and not prompts
 
 
+def test_saved_example_activates_a_low_but_fully_visible_button_once(runner):
+    from app.api.model_apps import Plan, Source
+
+    _, prompts, run = runner
+    plan = Plan.model_validate({"steps": [move("click", 0)], "expected": "Report 1"})
+    page = Source(title="Ledger", html="<button>Generate</button><output></output>",
+        css="button{position:absolute;left:100px;bottom:38px;height:43px}", javascript="""
+        let calls = 0;
+        document.querySelector('button').onclick = () => {
+            document.querySelector('output').value = 'Report ' + (++calls);
+        };""")
+    result = run(page, script=plan)
+    assert result.verified and len(result.steps) == 1 and "Generate" in result.steps[0] and not prompts, result
+
+
+@pytest.mark.parametrize("mutation", [
+    "",
+    "first.before(second);",
+    "second.textContent = 'Other';",
+    "second.remove();",
+    "restore.before(document.createElement('button'));",
+    "restore.replaceWith(restore.cloneNode(true));",
+    "restore.textContent = 'Different action';",
+    "restore.hidden = true;",
+])
+def test_saved_example_can_reveal_only_the_same_trailing_button(runner, mutation):
+    from app.api.model_apps import Plan, Source
+
+    _, prompts, run = runner
+    plan = Plan.model_validate({"steps": [move("click", 0), move("click", 2)], "expected": "90.28%"})
+    source = Source(title="Uptime", css="", html="""
+      <button id="first">Edit report</button><button id="second">Help</button>
+      <button id="restore" hidden>Restore</button><output></output>""", javascript=f"""
+      const [first, second, restore] = document.querySelectorAll('button');
+      const value = document.querySelector('output');
+      value.value = window.project.state?.uptime || 'Draft';
+      first.onclick = () => {{
+          restore.hidden = false;
+          {mutation}
+      }};
+      document.addEventListener('click', e => {{
+          if (e.target !== first) {{
+              value.value = '90.28%';
+              window.project.save({{uptime: value.value}});
+          }}
+      }});""")
+    result = run(source, script=plan)
+    assert not prompts
+    if mutation:
+        assert not result.verified and len(result.steps) == 1, result
+    else:
+        assert result.verified and result.restored and len(result.steps) == 2, result
+
+
 def test_plan_is_bound_to_first_observed_state_and_precommitted_result(runner):
     from app.api.model_apps import Source
     plans, prompts, run = runner
@@ -400,6 +500,57 @@ def test_only_a_visible_result_after_reopening_proves_recovery(runner):
         result = run(source, script=plan)
         assert result.verified and result.restored is restored and "reopen" in result.message.lower(), result
     assert not prompts
+
+
+def _check_net(runner, *, initial="", changed="", restored=""):
+    from app.api.model_apps import Plan, Source
+
+    _, prompts, run = runner
+    plan = Plan.model_validate({"steps": [move("click", 0)], "expected": "+$600"})
+    source = Source(title="Revenue", css="", html="""
+        <button>Calculate</button><output id="net">+$1,000</output>
+        <table><tr><td>One account</td><td>+$600</td></tr></table>""", javascript=f"""
+        const net = document.getElementById('net');
+        {initial}
+        if (window.project.state) {{
+            net.value = window.project.state.total;
+            {restored}
+        }}
+        document.querySelector('button').onclick = () => setTimeout(() => {{
+            net.value = '+$600';
+            {changed}
+            window.project.save({{total: net.value}});
+        }}, 250);
+    """)
+    result = run(source, goal="Calculate net revenue", script=plan)
+    assert not prompts
+    return result
+
+
+def test_existing_table_amount_can_be_a_new_persistent_net_result(runner):
+    result = _check_net(runner)
+    assert result.verified and result.restored and result.steps == ["Clicked Calculate"], result
+
+
+@pytest.mark.parametrize("changes", [
+    {"initial": "net.value = '+$600';"},
+    {"initial": "net.removeAttribute('id');"},
+    {"initial": "net.hidden = true;", "changed": "net.hidden = false;"},
+    {"initial": "net.insertAdjacentHTML('afterend', '<span hidden id=net></span>');"},
+    {"changed": "net.hidden = true;"},
+    {"changed": "net.id = 'other';"},
+    {"changed": "net.value = '+$6000';"},
+    {"changed": "net.insertAdjacentHTML('afterend', '<output id=net>+$600</output>');"},
+    {"changed": "net.insertAdjacentHTML('afterend', '<output id=gross>+$600</output>');"},
+    {"changed": "return;"},
+    {"restored": "net.value = '+$1,000';"},
+    {"restored": "net.hidden = true;"},
+    {"restored": "net.id = 'other';"},
+    {"restored": "net.insertAdjacentHTML('afterend', '<span hidden id=net></span>');"},
+])
+def test_existing_amount_needs_the_same_unique_visible_output_after_reopening(runner, changes):
+    result = _check_net(runner, **changes)
+    assert not result.verified and not result.restored, result
 
 
 def test_example_activates_a_new_button_low_in_the_scrolled_frame(runner):

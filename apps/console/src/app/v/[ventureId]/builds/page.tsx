@@ -40,7 +40,7 @@ function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
   const owner = useRef(ventureId), dispatch = useRef(false);
   const attempt = useRef<{ id: string; epoch: number; subject: string; provider: string } | null>(null);
   const modelPath = `/api/ventures/${encodeURIComponent(ventureId)}/model-apps`;
-  const [apps, setApps] = useState<{id: string; title: string; previous?: string; version: number; archived_idea?: boolean;
+  const [apps, setApps] = useState<{id: string; title: string; previous?: string; version: number; archived_idea?: boolean; script?: boolean;
     founder_check?: {verified: boolean; message: string}; check?: {
     verified: boolean; expected: string; steps: string[]; message: string;
   }}[]>([]);
@@ -318,12 +318,12 @@ function LocalBuildWorkspace({ ventureId }: { ventureId: string }) {
       const parent = app.previous && versions.get(app.previous);
       const hold = app.founder_check && !app.founder_check.verified;
       return <li key={app.id}>
-          <strong>{app.title} <small>#{app.version}{parent && " from #" + parent}</small></strong>
+          <strong>{app.title} <small>#{app.version}{parent && " from #" + parent}{app.script && " · Local script"}</small></strong>
           <div>
             <button type="button" className={hold ? undefined : "primary"} disabled={!!savingId || !!opening} onClick={() => void openApp(app)}>
               {opening === app.id ? "Opening…" : "Open app"}
             </button>
-            {!app.archived_idea && <button type="button" className={hold ? "primary" : undefined} disabled={busy || held || revision?.id === app.id} onClick={() => {
+            {!app.archived_idea && !app.script && <button type="button" className={hold ? "primary" : undefined} disabled={busy || held || revision?.id === app.id} onClick={() => {
               setRevision({id: app.id, title: app.title, version: app.version}); document.getElementById("app-brief")?.focus();
             }}>Revise</button>}
             <button type="button" disabled={!!savingId || !!opening} onClick={() => void saveApp(app)}>

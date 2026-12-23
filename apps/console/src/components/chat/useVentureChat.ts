@@ -280,6 +280,8 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       return;
     }
     setMessages(prev => [...prev.filter(message => message.id !== id), {id, role: "system", kind: window.__SUPYMEM__?.mode === "local" ? "needs_you" : "confirmation",
+      ...(checkpoint.state === "pending" && checkpoint.saved.sent_at && checkpoint.saved.sent_at <= Date.now()
+        ? {ts: new Date(checkpoint.saved.sent_at).toISOString()} : {}),
       body_md: checkpoint.state === "pending"
         ? "Your earlier request is still running. Tap Show status for progress."
         : window.__SUPYMEM__?.mode === "local"
@@ -408,11 +410,12 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
   // Charlie posts milestones (e.g. "Your plan is ready") server-side; pick them up while the panel is open and visible.
   const busyRef = useRef(false);
   busyRef.current = thinking;
-  // Only recent, bounded site checks need quick reads. Other experiments may wait days for replies.
+  // Stay responsive after a slow chat response or a short site check, then return to idle.
   const siteGoalUntil = messages.reduce((end, item) => {
-    if (item.role !== "assistant" || item.kind !== "experiment_running" || !item.site_goal_id) return end;
+    const waiting = item.role === "system" && item.id.startsWith("local-uncertain-");
+    if (!waiting && (item.role !== "assistant" || item.kind !== "experiment_running" || !item.site_goal_id)) return end;
     const started = Date.parse(item.created_at || item.ts || "");
-    return started <= Date.now() ? Math.max(end, started + 120_000) : end;
+    return started <= Date.now() ? Math.max(end, started + (waiting ? 180_000 : 120_000)) : end;
   }, 0);
   useEffect(() => {
     if (!ventureId || !current() || !historyReady) return;

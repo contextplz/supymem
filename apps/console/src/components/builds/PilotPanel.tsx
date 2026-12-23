@@ -263,10 +263,10 @@ function SetupForm({ draft, apps, busy, submit }: FormProps & {draft?: Criteria;
   ]).map((rule, key) => ({...rule, key})));
   const next = useRef(rules.length);
   const [selected, setRevise] = useState("");
-  const options = apps.flatMap((app, i) => app.archived_idea ? [] : [
+  const options = apps.flatMap((app, i) => app.archived_idea || app.script ? [] : [
     <option key={app.id} value={app.id}>Revise a private copy of {app.title} #{app.version ?? apps.length-i}</option>,
   ]);
-  const revise = apps.some(app => app.id === selected && !app.archived_idea) ? selected : "";
+  const revise = apps.some(app => app.id === selected && !app.archived_idea && !app.script) ? selected : "";
   return <form onSubmit={submit}>
     <fieldset disabled={!!busy}>
       <label>What should this pilot check?

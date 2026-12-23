@@ -65,7 +65,7 @@ test('the saved-idea pending row stays out of your conversation across domains',
   visit(tree); assert.ok(expression);
   for (const domain of ['Freight scheduling', 'Family garden planning']) {
     const pending = {id: domain, role: 'assistant', kind: 'entry_pending', body_md: 'Your idea is saved.'};
-    const context = {ventureId: domain, messages: [pending], inboxBriefing: {enabled: false}, agents: {jobs: []},
+    const context = {ventureId: domain, messages: [pending], pinned: null, inboxBriefing: {enabled: false}, agents: {jobs: []},
       collapseAgentStatuses: messages => messages, collapseSearchProgress: messages => messages};
     assert.equal(vm.runInNewContext(expression, context).length, 0);
     context.messages = [{...pending, kind: 'idea_clarification_ready', body_md: 'Who needs this first?'}];

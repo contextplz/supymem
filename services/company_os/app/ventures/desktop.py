@@ -20,6 +20,7 @@ from core.clock import as_utc, utcnow
 from core.ids import new_id
 
 _KIND = "browser_app"
+_SCRIPT = "local_script"
 
 
 def open_folder(path: Path) -> None:
@@ -75,8 +76,9 @@ def build_context(venture: str) -> tuple[str, str]:
         return workspace.id, (current_idea(session.get(Venture, venture), session=session) or "")[:4000]
 
 
-def _apps(venture: str):
-    return select(VentureDocument).where(VentureDocument.venture_id == venture, VentureDocument.kind == _KIND)
+def _apps(venture: str, *kinds: str):
+    return select(VentureDocument).where(
+        VentureDocument.venture_id == venture, VentureDocument.kind.in_(kinds or (_KIND,)))
 
 
 def current_app(session, venture):
@@ -95,22 +97,37 @@ def _receipt(key: str, title: str, provenance: str | None) -> dict:
             **{k: metadata[k] for k in ("check", "founder_check", "previous") if metadata.get(k)}}
 
 
-def _history(venture: str):
+def _history(venture: str, *kinds: str):
     with db()() as session:
         handoff_owner(session, venture)
         revision = current_revision(session.get(Venture, venture), session)
-        rows = session.execute(_apps(venture).with_only_columns(
-            VentureDocument.id, VentureDocument.title, VentureDocument.provenance_json, VentureDocument.created_at
+        rows = session.execute(_apps(venture, *kinds).with_only_columns(
+            VentureDocument.id, VentureDocument.title, VentureDocument.provenance_json,
+            VentureDocument.created_at, VentureDocument.kind
         ).order_by(VentureDocument.created_at.desc(), VentureDocument.id.desc()))
-        for key, title, provenance, created in rows:
+        for key, title, provenance, created, kind in rows:
             item = _receipt(key, title, provenance)
+            if kind == _SCRIPT:
+                item["script"] = True
             if revision and as_utc(created) < as_utc(revision.created_at):
                 item["archived_idea"] = True
             yield item, json.loads(provenance or "{}").get("conversation_id")
 
 
 def browser_apps(venture: str) -> list[dict]:
-    return [app for app, _ in _history(venture)]
+    return [app for app, _ in _history(venture, _KIND, _SCRIPT)]
+
+
+def chat_script(venture: str) -> str | None:
+    """A calculation belongs to its chat. It never displaces a product or becomes pilot evidence."""
+    chat = current_conversation()
+    if chat and chat.visibility == "private" and chat.venture_id == venture:
+        for app, origin in _history(venture, _SCRIPT):
+            if app.get("archived_idea"):
+                break
+            if origin == chat.id:
+                return browser_source(venture, app["id"], revise=True)
+    return None
 
 
 def chat_app(venture: str, *, latest: bool = False) -> dict | None:
@@ -139,14 +156,15 @@ def chat_app(venture: str, *, latest: bool = False) -> dict | None:
     return apps[tips[0]]
 
 
-def save_browser_app(venture: str, title: str, source: str, *, check=None, previous=None, request_id=None) -> dict:
+def save_browser_app(venture: str, title: str, source: str, *, check=None, previous=None, request_id=None,
+                     script: bool = False) -> dict:
     key, now = new_id("doc"), utcnow()
     chat = current_conversation()
     origin = chat.id if chat and chat.visibility == "private" and chat.venture_id == venture else None
     provenance = json.dumps({"check": check, "previous": previous, "request_id": request_id, "conversation_id": origin})
     with db()() as session:
         handoff_owner(session, venture)
-        session.add(VentureDocument(id=key, venture_id=venture, kind=_KIND, title=title,
+        session.add(VentureDocument(id=key, venture_id=venture, kind=_SCRIPT if script else _KIND, title=title,
             body_md=source, provenance_json=provenance, created_at=now, updated_at=now))
         session.commit()
     return _receipt(key, title, provenance)
@@ -164,7 +182,7 @@ def saved_build(venture: str, request_id: str) -> dict | None:
 
 def _owned_app(session, venture: str, key: str) -> VentureDocument:
     handoff_owner(session, venture)
-    row = session.scalar(_apps(venture).where(VentureDocument.id == key))
+    row = session.scalar(_apps(venture, _KIND, _SCRIPT).where(VentureDocument.id == key))
     if row is None:
         raise HTTPException(404, "Choose an app saved in this venture.")
     return row

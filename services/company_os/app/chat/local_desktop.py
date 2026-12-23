@@ -55,11 +55,14 @@ def check_active() -> None:
 
 
 async def maybe_local_desktop(request, venture_id: str, text: str):
+    from app.ventures import private_script
+
+    script = private_script.request(text)
     match = _REQUEST.match(text.strip())
     document = document_request(text)
     preview = _OPEN.fullmatch(text.strip())
     folder = _FOLDER.fullmatch(text.strip())
-    if not match and not document and not preview and not folder:
+    if not match and not document and not preview and not folder and not script:
         return None
 
     from llm_gateway.sole import workspace_llm_context
@@ -75,8 +78,9 @@ async def maybe_local_desktop(request, venture_id: str, text: str):
     _local_api(request)
     chat = resolve(venture_id)
 
-    def reply(body: str):
-        return append_message(venture_id, role="assistant", kind="desktop_result", body_md=body, conversation_id=chat.id)
+    def reply(body: str, actions=None):
+        return append_message(venture_id, role="assistant", kind="desktop_result", body_md=body,
+                              conversation_id=chat.id, actions=actions)
 
     if chat.visibility != "private" or not chat.workspace_id or is_sample_workspace(chat.workspace_id):
         return reply("Use a private chat in your own venture for this.")
@@ -88,7 +92,7 @@ async def maybe_local_desktop(request, venture_id: str, text: str):
     # A restriction on release is compatible with a local check. Keep the
     # founder's original wording in chat, but don't send the limit as a task.
     instruction = _PRIVATE_ONLY.sub("", text.strip()) if match else text.strip()
-    if _SKIP.search(instruction):
+    if _SKIP.search(script.task if script else instruction):
         return reply("I left your apps closed. I can test the latest saved app offline with sample data.")
     if is_paused(venture_id) or desktop.workspace_id(venture_id) != chat.workspace_id:
         return reply("Open an active venture to try this.")
@@ -97,6 +101,11 @@ async def maybe_local_desktop(request, venture_id: str, text: str):
     _active.add(venture_id)
     try:
         check_active()
+        if script:
+            with workspace_llm_context(chat.workspace_id):
+                result = await private_script.execute(venture_id, script)
+            check_active()
+            return reply(result, [{"label": "Open builds", "href": f"/v/{venture_id}/builds"}])
         if folder:
             await asyncio.to_thread(desktop.open_project_folder, venture_id)
             return reply("I asked your computer to open this venture’s project folder. Copy in only the source files you want to share with your coding tool. Leave out credentials and .env files. Then tell me which tool, file and change you want.")

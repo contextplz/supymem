@@ -900,6 +900,19 @@ test('checkpoint on load resolves done without replay; pending and unknown offer
   }
 });
 
+test('a delayed local build offers one status control while the saved request finishes', () => {
+  setup();
+  window.__SUPYMEM__ = {mode: 'local'};
+  const h = harness('components/chat/ChatDock.tsx');
+  const notice = {id:'local-uncertain-delay', role:'system', kind:'needs_you',
+    body_md:'Waiting for the saved request.', actions:[{action:'status', label:'Show status', payload:{nonce:'delay'}}]};
+  for (const hideComposer of [false, true]) {
+    const view = nodes(h.render(h.exports.ChatDock, {messages: [notice], onSend() {}, onAction() {},
+      ventureId:'ven_saas', subject:'usr_one', hideComposer}));
+    assert.equal(view.filter(node => node.type === 'button' && [node.props.children].flat().includes('Show status')).length, 1);
+  }
+});
+
 test('done checkpoint lets a different message through with a new nonce', async () => {
   const chat = checkpointChat('done'); chat.save();
   assert.equal(await chat.render().sendChat('retry research', {idempotencyKey: 'old-nonce'}), true);
