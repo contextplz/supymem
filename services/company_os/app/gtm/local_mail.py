@@ -42,26 +42,8 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
+from app.core.local_capabilities import blocked_message, enabled
 from app.core.local_mode import is_local
-
-try:
-    from app.core.local_capabilities import enabled, blocked_message
-except ImportError:
-    # shortcut: owner switches arrive with the shared capability module, use saved settings until it is merged.
-    def enabled(name: str) -> bool:
-        if name == "connected_apps":
-            from app.core.local_secrets import get_secret, read_settings
-            return bool(get_secret("composio", "api_key") and read_settings("composio")["values"].get("auth_configs"))
-        try:
-            config = settings()
-        except ValueError:
-            return False
-        return bool(config.imap_host) if name == "read_replies" else name == "send_email" and bool(config.sender_name and config.postal_address)
-
-    def blocked_message(name: str) -> str:
-        if name == "read_replies":
-            return "Open Keys and connections > Email, add your IMAP server and port, and turn on Read replies, then ask me to check replies again."
-        return "Open Keys and connections > Email, add your SMTP server and port, mailbox address, app password, sender name and postal address, and turn on Send email, then try again."
 
 
 @dataclass(frozen=True, repr=False)

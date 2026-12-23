@@ -927,16 +927,20 @@ def create_bridge_app(*, transport: httpx.BaseTransport | None = None,
                     scope, venture_id, order_id, order.get("device_id"))
                 if receipt is not None:
                     receipt_scope = (scope[0], scope[1], order["device_id"])
-            if receipt and receipt_scope == scope and product_receipts.cleanup_pending(order, receipt):
+            if receipt and receipt_scope == scope and (product_receipts.cleanup_pending(order, receipt)
+                    or product_receipts.sync_pending(order, receipt)):
                 try:
                     receipt = product_receipts.reconcile(gateway, order, receipt,
                         lambda packet: device_journal.save(scope, venture_id, order_id, packet))
+                    if receipt.get("task_verified") and order.get("state") != "stopped":
+                        order = gateway.read()
                 except (ValueError, RuntimeError, OSError, sqlite3.Error):
                     pass
                 else:
                     if matching:
                         worker.last, worker.closed = dict(receipt), True
-                    return receipt
+                    if not receipt.get("task_verified"):
+                        return receipt
             if receipt is None and matching:
                 receipt = dict(worker.last)
             accepted = False

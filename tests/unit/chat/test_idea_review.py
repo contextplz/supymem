@@ -587,7 +587,8 @@ def test_typed_confirmation_is_done_or_explains_when_to_retry(confirmation_saved
                     assert "Ask me what to do next" not in reply["body_md"]
                     primary = reply["actions"][0]
                     assert primary["style"] == "primary" and primary["label"] in reply["body_md"]
-                    assert primary["href"] == "/settings/local#coding-tools"
+                    assert primary["action"] == "research.prepare" and primary["payload"] == {}
+                    assert not any(action.get("href") == "/settings/local#coding-tools" for action in reply["actions"])
                 else:
                     assert reply["actions"]
 
@@ -646,7 +647,7 @@ def test_saved_journey_is_read_in_chat_without_starting_work(venture, monkeypatc
     turn = {"id": "question_saved", "role": "agent", "kind": kind,
             "text": f"Who in {domain} needs this?" if kind == "question" else text,
             "options": {"options": [domain, "Not sure"], "field": "customer"}}
-    saved = {"id": "idea_saved", "state": state, "idea_summary": text, "turns": [turn],
+    saved = {"id": "idea_saved", "project_intent": "startup", "state": state, "idea_summary": text, "turns": [turn],
              "current_revision": {"id": "revision_saved", "summary": text, "structured": {}},
              "validation_runs": [{"state": "complete", "revision_id": "revision_saved", "report": report}] * 2}
     original = json.dumps(saved, sort_keys=True)
@@ -699,7 +700,7 @@ def test_report_confirmation_uses_the_shown_final_action(venture, monkeypatch, d
     from core.clock import utcnow
 
     client, venture_id, workspace_id = venture
-    saved = {"id": "idea_report", "state": "reviewing", "turns": [{"id": "proposal_report",
+    saved = {"id": "idea_report", "project_intent": "startup", "state": "reviewing", "turns": [{"id": "proposal_report",
         "role": "agent", "kind": "proposal", "text": f"Your idea serves {domain}.", "options": {}}],
         "current_revision": {"id": "revision_report", "structured": {"customer": domain}},
         "validation_runs": [{"state": "complete", "revision_id": "revision_report", "report": {

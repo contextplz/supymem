@@ -704,8 +704,11 @@ def test_local_saved_smtp_settings_keep_current_sender_in_review_and_transport(l
 
 
 def test_local_read_status_without_smtp_keeps_send_validation(local_email, monkeypatch):
+    from app.core.local_capabilities import capability
     from app.db.models import GtmEmailAccount
+    from app.gtm import local_mail
     from app.gtm.supymem import pipeline
+    from app.gtm.supymem.composio_gmail import DefiniteFailure
     from app.ventures.state_brief import _connections_section
 
     factory, mailboxes, workspace_id, _ = local_email
@@ -714,11 +717,15 @@ def test_local_read_status_without_smtp_keeps_send_validation(local_email, monke
     with factory()() as session:
         for multi in (True, False):
             monkeypatch.setattr(mailboxes, "enabled", lambda multi=multi: multi)
-            assert mailboxes.list_read_mailboxes(session, workspace_id) == []
-            assert pipeline._active_mailbox(session, workspace_id) is None
-            assert _connections_section(session, GtmEmailAccount, workspace_id)["gmail"]["connected"] is False
-            with pytest.raises(mailboxes.MailboxUnavailable, match="Keys and connections"):
-                mailboxes.resolve_send_mailbox(session, workspace_id)
+            [inbox] = mailboxes.list_read_mailboxes(session, workspace_id)
+            assert pipeline._active_mailbox(session, workspace_id).id == inbox["mailbox_id"]
+            gmail = _connections_section(session, GtmEmailAccount, workspace_id)["gmail"]
+            assert gmail["connected"] is True and "draft outreach (no send)" in gmail["allowed"]
+            assert capability("read_replies")["state"] == "ready"
+            assert "Outgoing mail host" in capability("send_email")["missing"]
+            monkeypatch.setattr(local_mail, "_smtp", lambda *_: pytest.fail("Do not open an outgoing connection"))
+            with pytest.raises(DefiniteFailure, match="Outgoing mail host"):
+                local_mail.send(to="buyer@example.invalid", subject="Interview", body="Can we talk?")
 
 
 def test_local_missing_smtp_settings_use_capability_next_step(local_email, monkeypatch):
@@ -727,7 +734,7 @@ def test_local_missing_smtp_settings_use_capability_next_step(local_email, monke
     from app.gtm import local_mail
 
     _, _, _, domain = local_email
-    update_settings("smtp", {"host": "", "user": f"you@{domain}"}, {"password": "test-mail-password"})
+    update_settings("smtp", {"host": "", "imap_host": "", "user": f"you@{domain}"}, {"password": "test-mail-password"})
     with pytest.raises(ValueError) as error:
         local_mail.settings()
     assert str(error.value) == blocked_message("send_email")

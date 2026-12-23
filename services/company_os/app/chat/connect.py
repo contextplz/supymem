@@ -58,8 +58,11 @@ def _local_mail_setup() -> dict[str, Any]:
 
     states = {"off": "Off", "needs_setup": "Needs setup", "ready": "Allowed"}
     lines = []
-    for permission in ("read_replies", "send_email"):
-        item = capability(permission)
+    try:
+        permissions = [capability(name) for name in ("read_replies", "send_email")]
+    except Exception as exc:
+        raise ConnectionStatusUnavailable(exc) from exc
+    for item in permissions:
         details = " · Add " + ", ".join(item["missing"]) if item["missing"] else ""
         lines.append(f"**{item['title']}** · {states[item['state']]}{details}")
     lines.append("In Your mail account, choose Gmail, Outlook or Other. "
@@ -72,9 +75,9 @@ def _local_mail_setup() -> dict[str, Any]:
 
 
 def gmail_status_reply(venture_id: str, brief: dict[str, Any]) -> dict[str, Any]:
-    if is_local():
-        return _local_mail_setup()
     try:
+        if is_local():
+            return _local_mail_setup()
         body = gmail_status(brief)
     except ConnectionStatusUnavailable as exc:
         from app.chat.recovery import founder_failure
@@ -379,7 +382,7 @@ def handle(venture_id: str, text: str) -> dict[str, Any]:
     if reason := unavailable_message("connections", "smtp" if is_local() and slug == "gmail" else slug or ""):
         return {"kind": "text", "body_md": reason, "actions": [], "citations": []}
     if is_local() and slug == "gmail":
-        return _local_mail_setup()
+        return gmail_status_reply(venture_id, {})
     open_page = {"label": f"Open {nav.label('connections')}", "href": nav.path("connections", venture_id), "style": "ghost"}
     if slug is None:
         names = ", ".join(n for k, (n, _) in _services().items()

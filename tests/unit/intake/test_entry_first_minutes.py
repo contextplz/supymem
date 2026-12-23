@@ -1528,10 +1528,11 @@ def test_a_stale_question_click_gives_a_next_step(client, case):
 
 @cases
 def test_a_skip_shows_what_the_founder_chose(client, case):
-    from app.chat.store import list_messages
+    from tests.company_os_harness import founder_messages
 
     proposal = preview(client, case["described"] + "\nAudience: Skip this question")["proposal"]
-    messages = [message["body_md"] for message in list_messages(create(client, proposal)) if message["role"] == "user"]
+    history = founder_messages(client, create(client, proposal))
+    messages = [message["body_md"] for message in history if message["role"] == "user"]
     assert "I'm not sure, continue with what I shared" in messages
     assert not any("Skip this question" in message for message in messages)
 

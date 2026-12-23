@@ -568,11 +568,13 @@ def test_host_check_failure_does_not_show_internal_exception_names(chat, monkeyp
 
 def test_gmail_lookup_failure_abstains_from_stale_connection_claim_and_offers_retry(chat, monkeypatch):
     from app.chat import connect
+    from app.core import local_capabilities
     from app.gtm.supymem import pipeline
 
     def unavailable(*args, **kwargs):
         raise RuntimeError(PRIVATE)
 
+    monkeypatch.setattr(local_capabilities, "capability", unavailable)
     monkeypatch.setattr(pipeline, "mail_readiness", unavailable)
     brief = {"workspace_id": "workspace", "connections": {"gmail": {"connected": True}}}
     with pytest.raises(connect.ConnectionStatusUnavailable):
@@ -586,6 +588,7 @@ def test_gmail_lookup_failure_abstains_from_stale_connection_claim_and_offers_re
 
 def test_unknown_connection_lookup_does_not_start_authorization(chat, monkeypatch):
     from app.chat import connect
+    from app.core import local_capabilities
     from app.connections import hub, mailboxes
     from app.gtm.supymem import pipeline
 
@@ -597,6 +600,7 @@ def test_unknown_connection_lookup_does_not_start_authorization(chat, monkeypatc
 
     monkeypatch.setattr(connect, "_scope", lambda _: ("workspace", "founder@example.com"))
     monkeypatch.setattr(mailboxes, "enabled", lambda: False)
+    monkeypatch.setattr(local_capabilities, "capability", unavailable)
     monkeypatch.setattr(pipeline, "mail_readiness", unavailable)
     monkeypatch.setattr(hub, "_smtp_card", unavailable)
     monkeypatch.setattr(hub, "connect_provider", forbidden)

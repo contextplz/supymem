@@ -504,7 +504,10 @@ def test_summary_confirmation_is_not_a_hidden_question_answer(client, idea, audi
 
     card = ConfirmationCard.for_action(get_action("build.start"), interpretation="Review a build request.",
         consequences=["Starts the requested build only after you choose its confirmation."], resulting_state={})
-    append_message(venture_id, role="assistant", kind="confirmation", body_md="Review this separate request.", actions=[card.as_action()])
+    from tests.company_os_harness import founder_chat
+
+    with founder_chat(client.get(f"/ventures/{venture_id}/chat/conversations").json()):
+        append_message(venture_id, role="assistant", kind="confirmation", body_md="Review this separate request.", actions=[card.as_action()])
     reply = _send(client, venture_id, "yes correct")
     assert reply["kind"] == "confirmation" and "Nothing was started" in reply["body_md"]
     assert reply["actions"][0]["confirmation"]["action"] == "build.start"
@@ -661,7 +664,11 @@ def test_founder_conversation_reaches_confirmation(client, monkeypatch, availabl
     assert "Skip this question" not in body
     labels = re.findall(r"\*\*([^:*]+):\*\*", body)
     assert len(labels) == len(set(labels))
-    assert body.count(idea) == 1
+    # A compact review may group the original sentences by field. Retain each fact exactly once.
+    assert saved["current_revision"]["structured"]["offer"] == idea
+    sentences = re.split(r"(?<=\.)\s+", idea)
+    for sentence in sentences:
+        assert body.count(sentence) == 1, body
     if available:
         assert summary in body
         assert any(kwargs.get("purpose") == "idea.clarify_turn" for _, kwargs in calls)
@@ -701,5 +708,7 @@ def test_founder_conversation_reaches_confirmation(client, monkeypatch, availabl
         assert confirmed["actions"]
         assert all(item.get("label") != "Continue clarifying" for item in confirmed["actions"])
     finished = _send(client, venture_id, "Continue clarifying")
-    assert "Your idea is saved" in finished["body_md"] and finished["body_md"].count(idea) == 1
+    assert "Your idea is saved" in finished["body_md"]
+    for sentence in sentences:
+        assert finished["body_md"].count(sentence) == 1, finished["body_md"]
     assert any(item.get("action") == "whats_next" for item in finished["actions"])

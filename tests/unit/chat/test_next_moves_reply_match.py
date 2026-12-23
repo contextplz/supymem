@@ -5,7 +5,9 @@ from copy import deepcopy
 import pytest
 from sqlalchemy import delete, select
 
-from tests.company_os_harness import append_idea_revision, load_company_os_app, local_chat as local_chat
+from tests.company_os_harness import (
+    append_idea_revision, founder_chat, founder_messages, load_company_os_app, local_chat as local_chat,
+)
 from tests.unit.chat.test_next_moves import DOMAINS, _saved_state, env, env_fixture
 from tests.unit.chat.test_founder_intake_progress import DOMAINS as INTAKE_DOMAINS, bridge_client, client as intake_client
 from tests.integration.test_entry_chat_api import client as entry_client, _preview
@@ -111,8 +113,10 @@ def test_continue_follows_the_only_offered_clarification(request, monkeypatch, i
     from tests.unit.chat.test_founder_intake_progress import _pending_questions, _send
 
     venture_id, _session_id, question_id = _pending_questions(client, idea, audience, idea)
-    append_message(venture_id, role="assistant", body_md="Your next step is to clarify your idea. You can continue here.",
-                   actions=[{"label": "Continue clarifying", "action": "idea.review", "style": "primary"}])
+    catalog = client.get(f"/ventures/{venture_id}/chat/conversations").json()
+    with founder_chat(catalog):
+        append_message(venture_id, role="assistant", body_md="Your next step is to clarify your idea. You can continue here.",
+                       actions=[{"label": "Continue clarifying", "action": "idea.review", "style": "primary"}])
     calls = []
 
     async def classify(*args, **kwargs):
@@ -127,10 +131,11 @@ def test_continue_follows_the_only_offered_clarification(request, monkeypatch, i
     assert not any(action.get("confirmation") for action in reply["actions"])
     assert "credit" not in reply["body_md"].lower()
     before = get_session(_session_id)
-    append_message(venture_id, role="assistant", body_md="Do you want to review your progress or people who signed up? Choose a step.",
-                   actions=[{"label": "Review progress", "action": "status", "style": "primary"},
-                            {"label": "Review signups", "action": "leads", "style": "secondary"}],
-                   citations=[{"question": True}])
+    with founder_chat(catalog):
+        append_message(venture_id, role="assistant", body_md="Do you want to review your progress or people who signed up? Choose a step.",
+                       actions=[{"label": "Review progress", "action": "status", "style": "primary"},
+                                {"label": "Review signups", "action": "leads", "style": "secondary"}],
+                       citations=[{"question": True}])
     reply = _send(client, venture_id, "Continue")
     assert not calls, reply
     assert "Choose one" in reply["body_md"], reply
@@ -304,13 +309,16 @@ def test_continue_clarifying_only_offers_unshown_questions_and_stale_click_revie
     assert not any(action.get("action") == "idea.review" for action in shown["actions"])
     greeting = _send(intake_client, venture_id, "hey")
     assert not any(action.get("action") == "idea.review" for action in greeting["actions"])
-    assert not any(action.get("action") == "idea.review" for action in next_moves.compose(venture_id)["actions"])
+    catalog = intake_client.get(f"/ventures/{venture_id}/chat/conversations").json()
+    with founder_chat(catalog):
+        assert not any(action.get("action") == "idea.review" for action in next_moves.compose(venture_id)["actions"])
     resumed = intake_client.post(f"/ventures/{venture_id}/chat/confirm", json={"action": "idea.review"}).json()
     # A stale click shows the open question again; it never skips the founder's remaining questions.
     assert resumed["kind"] == "idea_clarification_ready"
     assert any(action.get("payload", {}).get("question_id") == question_id for action in resumed["actions"])
     assert get_session(session_id)["state"] != "reviewing"
-    assert not any(action.get("action") == "idea.review" for action in next_moves.compose(venture_id)["actions"])
+    with founder_chat(catalog):
+        assert not any(action.get("action") == "idea.review" for action in next_moves.compose(venture_id)["actions"])
 
 
 @pytest.fixture(scope="module")
@@ -567,7 +575,7 @@ def test_model_questionnaire_followup_uses_saved_question_and_accepts_typed_answ
     from app.chat.context import ChatContext
     from app.chat.handlers import general
     from app.chat.router import _continue_clarifying
-    from app.chat.store import append_message, list_messages
+    from app.chat.store import append_message
     from app.db.supymem_models import IdeaRevision
     from app.idea.service import get_session
     from app.state import db
@@ -588,11 +596,14 @@ def test_model_questionnaire_followup_uses_saved_question_and_accepts_typed_answ
 
     monkeypatch.setattr(assistant, "_complete", complete)
 
+    catalog = intake_client.get(f"/ventures/{venture_id}/chat/conversations").json()
+
     def answer(request):
-        append_message(venture_id, role="user", body_md=request)
-        if handler == "general":
-            return asyncio.run(general.handle(ChatContext(venture={"id": venture_id}), request))
-        return asyncio.run(assistant.answer_question(venture_id, request))
+        with founder_chat(catalog):
+            append_message(venture_id, role="user", body_md=request)
+            if handler == "general":
+                return asyncio.run(general.handle(ChatContext(venture={"id": venture_id}), request))
+            return asyncio.run(assistant.answer_question(venture_id, request))
 
     for request, body in (("hey", f"Your idea is {idea}. Shall we {label}?"),
                           ("hey", 'A customer asked, "Tell me about it. What would help you make it useful?" Tell me your reaction.'),
@@ -604,13 +615,14 @@ def test_model_questionnaire_followup_uses_saved_question_and_accepts_typed_answ
         generated = (f"Your idea is {idea}.\n\nOne question for you\n\n- **What would help you make it useful?**\n\n{footer}"
             if footer else f"Your idea is {idea}. What would help you make it useful?")
         reply = answer("hey")
-        saved = _continue_clarifying(venture_id, append_message(venture_id, role="assistant", **reply))
+        with founder_chat(catalog):
+            saved = _continue_clarifying(venture_id, append_message(venture_id, role="assistant", **reply))
         assert saved["kind"] == "idea_clarification_ready"
         assert question in saved["body_md"] and label not in saved["body_md"]
         assert not saved.get("next_moves")
         assert not any(move.get("action") == "idea.review" for move in saved["actions"])
         assert any(move.get("payload", {}).get("question_id") == question_id for move in saved["actions"])
-        persisted = next(message for message in list_messages(venture_id) if message["id"] == saved["id"])
+        persisted = next(message for message in founder_messages(intake_client, venture_id) if message["id"] == saved["id"])
         assert persisted["body_md"] == saved["body_md"] and persisted["actions"] == saved["actions"]
     typed = f"A tool that helps with the manual steps in {idea.lower()}."
     reply = _send(intake_client, venture_id, typed)

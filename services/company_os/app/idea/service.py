@@ -1097,6 +1097,10 @@ def _post_message(
             result = _skip_questions(session, row, now)
             session.commit()
             return {"turn": None, **result, "session": get_session(row.id)}
+        if force:
+            # Keep the proposal command in history as a control. It is neither
+            # an answer to the pending question nor evidence for a founder fact.
+            chip, latest = body, None
         if not initial_idea and latest and latest.role == "agent" and latest.kind == "question" and is_options_request(body):
             from app.gstack.office_hours import saved_snapshot
             options = serialize_turn(latest, saved_snapshot(session, row.venture_id, row.current_revision_id))["options"]
@@ -1130,7 +1134,7 @@ def _post_message(
         uncertain = bool(question_options) and is_unsure_answer(body)
         if uncertain and expected_question_id and question_options.get("phase") != "gstack":
             body = f"Assumed: {question_options.get('field') or 'This point'} is still open; you did not have an answer yet."
-        metadata = answer_metadata(body, question_options.get("detail_source_options") or question_options.get("options") or [])
+        metadata = answer_metadata("" if force else body, question_options.get("detail_source_options") or question_options.get("options") or [])
         original = {}
         if latest and latest.role == "agent" and latest.kind == "question":
             original = _loads(latest.options)
@@ -1243,7 +1247,7 @@ def _post_message(
         if body in CHIPS:
             row.case = "explore" if body == CHIPS[1] else "know"
             structured["_explicit_case"] = row.case
-        if correction_question_id is not None:
+        if correction_question_id is not None and not force:
             _record_answer_correction(structured, correction_question_id, body)
         if metadata["provenance"] == "suggested_choice":
             structured["assumptions"] = list(dict.fromkeys([

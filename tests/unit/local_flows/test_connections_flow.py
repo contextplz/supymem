@@ -398,12 +398,13 @@ def test_requested_mail_connection_uses_smtp_not_composio_oauth(flow, configured
     reply = founder_reply(flow.client.post(flow.chat_path, json={"message": "Connect my Gmail account"}))
     drain()
     assert "Composio" not in reply["body_md"] and "Connected apps" not in reply["body_md"]
-    if configured:
-        assert "owner@mail.example" in reply["body_md"] or "connected" in reply["body_md"].lower()
-    else:
-        assert "Settings > Keys and connections > Your mail account" in reply["body_md"]
-        assert "SMTP host" in reply["body_md"] and "mail app password" in reply["body_md"]
-    assert "SMTP" in reply["body_md"]
+    state = "Allowed" if configured else "Off"
+    assert all(f"**{label}** · {state}" in reply["body_md"] for label in ("Send email", "Read replies"))
+    for field in ("Outgoing mail host", "Incoming mail host", "Mail app password"):
+        assert (field in reply["body_md"]) is not configured
+    assert "Test incoming mail" in reply["body_md"] and "Test outgoing mail" in reply["body_md"]
+    assert "owner@mail.example" not in reply["body_md"] and "already connected" not in reply["body_md"]
+    assert [a.get("href") for a in reply["actions"]] == ["/settings/local#smtp-title", "/settings/local/capabilities"]
     assert not any("confirmation" in action for action in reply["actions"])
     assert not flow.transport.requests and not flow.transport.sent
     assert not flow.transport.smtp_connections and not flow.transport.imap_connections

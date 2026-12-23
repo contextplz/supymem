@@ -174,18 +174,17 @@ def test_connection_status_includes_every_configured_service(domain, monkeypatch
 def test_failed_connection_offers_real_settings_instead_of_missing_auth_button(domain, monkeypatch):
     from app.chat import connect
     from app.connections import hub
-    from app.core.local_mode import is_local
 
+    # Only the managed mail path calls connect_provider. Local permissions are
+    # covered separately by the actual chat and mailbox tests.
+    monkeypatch.setattr(connect, "is_local", lambda: False)
     monkeypatch.setattr(connect, "_scope", lambda *_args: ("workspace", "you@example.org"))
     monkeypatch.setattr(connect, "_is_connected", lambda *_args: False)
     monkeypatch.setattr(hub, "connect_provider", lambda *_args: {"ok": False, "message": "INTERNAL_SETUP_KEY"})
     reply = connect.handle(domain, "Connect Gmail")
     assert "could not be connected" in reply["body_md"] and "INTERNAL_SETUP_KEY" not in reply["body_md"]
     assert len(reply["actions"]) == 1
-    assert reply["actions"][0]["href"] == ("/settings/local" if is_local() else connect.nav.path("connections", domain))
-    if is_local():
-        assert "Settings > Keys and connections > Your mail account" in reply["body_md"]
-        assert "mail app password" in reply["body_md"]
+    assert reply["actions"][0]["href"] == connect.nav.path("connections", domain)
 
 
 def test_retry_copy_keeps_the_original_credit_request(domain):

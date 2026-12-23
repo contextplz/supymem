@@ -162,14 +162,14 @@ def test_read_tools_use_state_brief(tmp_path, monkeypatch):
         assert "SMTP email" in conns["body_md"]
         assert any(action.get("href") == "/settings/local" for action in conns["actions"])
         from fastapi import HTTPException
-        from app.chat import connect
-
         monkeypatch.setattr("app.content.composio_social._request", lambda *args, **kwargs: pytest.fail("Local email must not start app authorization"))
         blocked = asyncio.run(execute_action(vid, "connections.connect", payload={"query": "Connect Gmail"}))
-        # dab557847 keeps local mail setup on the saved SMTP path.
-        assert "Settings > Keys and connections > Your mail account" in blocked["body_md"]
-        assert "SMTP host" in blocked["body_md"] and "mail app password" in blocked["body_md"]
-        assert [action["href"] for action in blocked["actions"]] == ["/settings/local"]
+        body = blocked["body_md"]
+        assert "Your mail account" in body and "Mail app password" in body
+        assert "**Read replies** · Off" in body and "Incoming mail host" in body
+        assert "**Send email** · Off" in body and "Outgoing mail host" in body
+        assert [action["href"] for action in blocked["actions"]] == [
+            "/settings/local#smtp-title", "/settings/local/capabilities"]
         with pytest.raises(HTTPException):
             asyncio.run(execute_action(vid, "connections.status", actor_subject="usr_connection_outsider"))
 

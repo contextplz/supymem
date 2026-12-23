@@ -334,9 +334,11 @@ def test_connection_failure_is_plain_and_does_not_guess_disconnected_accounts(co
 @pytest.mark.parametrize("gmail_card", [None, {"connected": False, "blocker": {"code": "gmail_error", "message": "PRIVATE"}}])
 def test_channel_readiness_keeps_gmail_failure_retry(core, monkeypatch, caplog, gmail_card):
     from app.connections import hub
+    from app.core import local_capabilities
     from app.gtm.supymem import pipeline
 
     error = TypeError("PRIVATE mailbox readiness response")
+    monkeypatch.setattr(local_capabilities, "capability", lambda *_: _fail(error))
     monkeypatch.setattr(hub, "hub_status", lambda *args: {"connections": {
         "linkedin": {"connected": True, "ready": True}, "gmail": gmail_card}})
     monkeypatch.setattr(pipeline, "mail_readiness", lambda *args: _fail(error))

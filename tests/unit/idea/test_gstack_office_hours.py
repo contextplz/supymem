@@ -485,8 +485,14 @@ def test_answered_questions_use_saved_sample_review_without_provider(client, see
         else:
             assert seen and all(not report.get("sample") for report in reports)
     if mode == "local":
-        messages = request(client, "GET", f"/ventures/{vid}/chat").json()["items"]
-        assert any(message["kind"] == "idea_validation_ready" and "sample" in message["body_md"].lower() for message in messages)
+        path = f"/ventures/{vid}/chat"
+        catalog = request(client, "GET", path + "/conversations").json()
+        messages = request(client, "GET", path).json()["items"]
+        review, = [message for message in messages if message["kind"] == "idea_validation_ready"]
+        assert "sample" in review["body_md"].lower()
+        assert review["conversation_id"] == catalog["default_conversation_id"]
+        shared = request(client, "GET", path, params={"conversation_id": catalog["legacy_conversation_id"]}).json()
+        assert not any(message["kind"] == "idea_validation_ready" for message in shared["items"])
     confirmed = request(client, "POST", base + "/confirm", json={
         "revision_id": saved["current_revision"]["id"], "start_research": False})
     assert confirmed.status_code == 200, confirmed.text
@@ -873,10 +879,8 @@ def test_new_flow_chat_answers_current_gstack_id_without_assuming_the_rest(clien
     saved = request(client, "GET", base).json()
     assert saved["validation_runs"] and all(run["state"] == "complete" for run in saved["validation_runs"])
     assert saved["next_href"] == f"/v/{vid}/context"
-    from app.chat.store import list_messages
-    from app.tenancy import bind
-    with bind(workspace_id=wid, venture_id=vid):
-        validation = next(message for message in reversed(list_messages(vid)) if message["kind"] == "idea_validation_ready")
+    messages = request(client, "GET", f"/ventures/{vid}/chat").json()["items"]
+    validation = next(message for message in reversed(messages) if message["kind"] == "idea_validation_ready")
     assert validation["actions"][0]["label"] == "Confirm your idea"
     assert validation["actions"][0]["action"] == "idea.confirm"
     assert not any(action["label"] in {"Continue to research", "Build my landing page now"} for action in validation["actions"])

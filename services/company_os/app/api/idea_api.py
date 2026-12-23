@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
@@ -83,6 +85,14 @@ class DecideBody(BaseModel):
     patch: dict | None = None
 
 
+def _page_chat(venture_id: str):
+    """Keep work requested on the local Idea page in the founder's default chat."""
+    from app.chat.conversations import bind_conversation
+    from app.core.local_mode import is_local
+
+    return bind_conversation(venture_id) if is_local() else nullcontext()
+
+
 def _http(exc: Exception) -> HTTPException:
     if isinstance(exc, KeyError):
         return HTTPException(404, detail={"error": {"code": "not_found", "message": str(exc)}})
@@ -142,13 +152,14 @@ def post_session_message(
 ):
     assert_venture_access(venture_id, x_subject)
     try:
-        return post_message(
-            session_id,
-            body.text,
-            chip=body.chip,
-            actor_subject=subject_person_id(x_subject),
-            correction_question_id=body.correction_question_id,
-        )
+        with _page_chat(venture_id):
+            return post_message(
+                session_id,
+                body.text,
+                chip=body.chip,
+                actor_subject=subject_person_id(x_subject),
+                correction_question_id=body.correction_question_id,
+            )
     except (KeyError, ValueError, RuntimeError) as exc:
         raise _http(exc) from exc
 
@@ -290,11 +301,12 @@ def force_propose(
     x_subject: str | None = Header(default=None, alias="X-Subject"),
 ):
     assert_venture_access(venture_id, x_subject)
-    return post_message(
-        session_id,
-        "just propose",
-        actor_subject=subject_person_id(x_subject),
-    )
+    with _page_chat(venture_id):
+        return post_message(
+            session_id,
+            "just propose",
+            actor_subject=subject_person_id(x_subject),
+        )
 
 
 @router.post("/ventures/{venture_id}/idea/sessions/{session_id}/validate")
@@ -308,8 +320,9 @@ def validate(
     _, workspace_id = assert_venture_access(venture_id, x_subject)
     body = body or ValidateBody()
     try:
-        return start_validation(session_id, revision_id=body.revision_id, methods=body.methods,
-                                venture_id=venture_id, workspace_id=workspace_id)
+        with _page_chat(venture_id):
+            return start_validation(session_id, revision_id=body.revision_id, methods=body.methods,
+                                    venture_id=venture_id, workspace_id=workspace_id)
     except (KeyError, ValueError, RuntimeError) as exc:
         raise _http(exc) from exc
 

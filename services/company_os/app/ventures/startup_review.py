@@ -362,6 +362,9 @@ def evidence_for(session, venture):
         question = None
         for turn in session.scalars(select(ClarifierTurn).where(ClarifierTurn.session_id == revision.session_id,
                 ClarifierTurn.venture_id == venture.id, ClarifierTurn.workspace_id == venture.workspace_id).order_by(ClarifierTurn.turn)):
+            if turn.kind == "chip":
+                question = None
+                continue
             if turn.role == "founder" and not progress and (not question or _json(question.options).get("phase") != "gstack"):
                 from app.idea.agent import answer_metadata
                 testimony = answer_metadata(turn.text)["founder_text"]

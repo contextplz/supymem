@@ -202,12 +202,19 @@ def test_08_out_of_range_reminders_are_honest(dogfood, prompt):
 @pytest.mark.parametrize("prompt", ["is my gmail connected?", "how many credits do i have?", "who are you?"],
                          ids=["gmail", "credits", "identity"])
 def test_09_answers_are_grounded_in_state(dogfood, prompt):
+    from app.core.local_mode import is_local
     from app.org.manager import DEFAULT_MANAGER_NAME
 
     reply = _chat(dogfood, prompt)
     body = reply["body_md"].lower()
     if "gmail" in prompt:
-        assert "gmail" in body and "not connected" in body, body
+        if is_local():
+            assert "gmail" in body and "gmail is connected" not in body, body
+            assert "**read replies** · off" in body and "**send email** · off" in body, body
+            assert [action["href"] for action in reply["actions"]] == [
+                "/settings/local#smtp-title", "/settings/local/capabilities"]
+        else:
+            assert "gmail" in body and "not connected" in body, body
     elif "credits" in prompt:
         assert "credit" not in body and "settings" in body, reply
     else:

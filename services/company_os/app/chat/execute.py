@@ -1273,7 +1273,6 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
     from app.db.models import Job, Venture
     from app.core.jobs import ACTIVE_JOB_STATUSES
     from app.idea.service import SAVED_IDEA_OPENING, get_session, loads
-    from app.idea.agent import Understanding
     from app.idea.runner import _understanding_summary
     from app.chat.idea_proposal import proposal_actions, question_open, review
     from app.state import db
@@ -1333,12 +1332,11 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
             reply["actions"] = [{**action, "style": "primary"} for action in reply["actions"] if action.get("action") == "idea.confirm"]
             reply["body_md"] += "\n\nConfirm your idea before planning a market experiment."
         return reply
+    # Saved founder answers may be longer than the model's output schema.
     if saved["state"] == "confirmed":
-        understanding = Understanding.model_validate({key: value for key, value in structured.items() if key in Understanding.model_fields})
-        return {"kind": "text", "body_md": founder_copy("Your idea is saved." + _understanding_summary(understanding)
+        return {"kind": "text", "body_md": founder_copy("Your idea is saved." + _understanding_summary(structured)
             + "\n\nAsk me what to do next."), "actions": [{"label": "Choose my next step", "action": "whats_next", "style": "primary"}], "citations": []}
     if turn and turn["role"] == "agent" and turn["kind"] == "proposal" and saved["state"] == "reviewing":
-        understanding = Understanding.model_validate({key: value for key, value in structured.items() if key in Understanding.model_fields})
         actions = proposal_actions(saved["id"], revision["id"], structured)
         if structured.get("_questions_skipped"):
             from dataclasses import replace
@@ -1349,7 +1347,7 @@ def _review_idea(venture_id: str) -> dict[str, Any]:
                               "No new paid review, research, experiment or build starts."],
                 resulting_state={"session_id": saved["id"], "revision_id": revision["id"]})
             actions[0] = replace(card, confirm_label="Confirm your idea").as_action()
-        return {"kind": "confirmation", "body_md": founder_copy(turn["text"] + _understanding_summary(understanding)),
+        return {"kind": "confirmation", "body_md": founder_copy(turn["text"] + _understanding_summary(structured)),
                 "actions": actions, "citations": []}
     # No question, proposal or running work is left (its job failed), so showing the summary again goes nowhere.
     from app.gstack.office_hours import SKIP

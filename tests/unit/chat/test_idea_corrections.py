@@ -972,8 +972,9 @@ def test_a_fresh_answer_on_the_website_path_is_saved(client, idea, answer, flags
     assert sent.status_code == 200, sent.text
     assert "already answered" not in sent.json()["body_md"]
     assert any(turn["role"] == "founder" and turn["text"].startswith(answer[:40]) for turn in _saved_idea(venture_id)["turns"])
-    from app.chat.store import list_messages
-    assert any(message["role"] == "user" and message["body_md"] == answer for message in list_messages(venture_id, limit=20))
+    from tests.company_os_harness import founder_messages
+
+    assert any(message["role"] == "user" and message["body_md"] == answer for message in founder_messages(client, venture_id))
 
 
 @pytest.mark.parametrize("idea,audience,evidence", [

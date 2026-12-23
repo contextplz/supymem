@@ -926,3 +926,76 @@ def test_deploy_receipt_does_not_claim_unobserved_success(product_orders, status
         svc.ProductDeployReceipt(execution_id="dex_one", provider="vercel", target=target, status=status,
             url="https://tip-splitter.vercel.app", exit_status=0, http_status=http, health_status=health,
             source_commit="a" * 40, file_manifest_sha256="c" * 64)
+
+
+@pytest.mark.parametrize("loss,expected_posts", [
+    ("stop_request", ["stop-receipt"]),
+    ("stop_response", []),
+    ("iteration_response", ["iterations"]),
+    ("expired_lease", ["stop-receipt"]),
+])
+def test_local_build_status_after_restart_syncs_only_missing_receipts(
+        local_product_orders, monkeypatch, tmp_path, loss, expected_posts):
+    from types import SimpleNamespace
+    import httpx
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api import device_orders_api as api
+    from app.build import device_stop
+    from app.core import local_owner
+    from desktop_runtime import bridge, device_journal, source_receipt
+    from desktop_runtime.owned_terminal import ensure_workspace
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    svc, caller = local_product_orders
+    plan = completed_plan(svc, caller)
+    order = claim(svc, caller, svc.prepare_product_run("v_one", caller, plan["id"]))
+    oid, execution = order["id"], order["execution_id"]
+    done = iteration(svc, order)
+    svc.record_coding_iteration("v_one", caller, oid, done)
+    evidence = {"order_id": oid, "execution_id": execution, "processes_stopped": True, "task_verified": True}
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if loss in {"stop_response", "iteration_response"}:
+        device_stop.record("v_one", replace(caller, device_id=order["device_id"]), oid, execution_id=execution,
+            evidence_digest=digest, processes_stopped=True, task_verified=True)
+    if loss == "expired_lease":
+        assert svc.sweep_device_leases(datetime.fromisoformat(order["lease_expires_at"])) == 1
+    loop = order["manifest"]["coding_loop_verification"]
+    folder = ensure_workspace("v_one", loop["workspace_slug"])
+    (folder / "index.html").write_text("Original saved build")
+    source = source_receipt.capture(venture_id="v_one", workspace_id=order["workspace_id"], actor_id=order["actor_id"],
+        device_id=order["device_id"], plan_task_id=order["task_snapshot"]["task_id"], workspace_slug=loop["workspace_slug"],
+        order_id=oid, execution_id=execution, provider=loop["provider"])
+    scope = device_journal.LOCAL_BUILD_GATEWAY, order["actor_id"], order["device_id"]
+    device_journal.create(scope, "v_one", oid)
+    device_journal.save(scope, "v_one", oid, {"order_id": oid, "state": "stopped", "source_receipt": source,
+        "evidence": evidence, "evidence_digest": digest, "task_verified": True,
+        "credits_reconciled": loss == "iteration_response",
+        "iteration_receipts": [{**done.model_dump(exclude={"execution_id"}), "posted": loss != "iteration_response"}]})
+
+    # A fresh native bridge has no live worker. Route its requests to the actual local order API.
+    monkeypatch.setattr(api, "_verify_caller", lambda *args, **kwargs: caller)
+    monkeypatch.setattr(local_owner, "current_owner", lambda: SimpleNamespace(id=caller.sub))
+    app = FastAPI()
+    app.include_router(api.router)
+    app.include_router(bridge.local_build_router("http://127.0.0.1:43123"))
+    client = TestClient(app)
+    posts = []
+
+    def core(_transport, request):
+        assert request.url.host == "127.0.0.1" and request.url.path.startswith(f"/ventures/v_one/device-work-orders/{oid}")
+        if request.method == "POST":
+            posts.append(request.url.path.rsplit("/", 1)[-1])
+        response = client.request(request.method, request.url.path, content=request.content,
+            headers={"content-type": "application/json"})
+        return httpx.Response(response.status_code, content=response.content, request=request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", core)
+    archive = f"/ventures/v_one/device-work-orders/{oid}/source-archive"
+    assert client.get(archive).status_code == {"iteration_response": 200, "stop_response": 404}.get(loss, 409)
+    statuses = [client.get(f"/native/device-work-orders/v_one/{oid}/status").json() for _ in range(3)]
+    assert all(status.get("credits_reconciled") and status.get("result_folder") == str(folder)
+               and status["iteration_receipts"][0]["posted"] for status in statuses), statuses[0]
+    assert posts == expected_posts
+    assert len(svc.retrieve("v_one", caller, oid)["iterations"]) == 1
+    assert client.get(archive).content == source_receipt.load_archive(source)
