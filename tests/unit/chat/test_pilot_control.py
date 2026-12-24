@@ -96,7 +96,8 @@ def test_simulated_pilot_preserves_practice_request_in_chat_and_next_step(owner,
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(draft)))])
 
     monkeypatch.setattr(metered, "llm", model)
-    proposed = _send(owner, "Set up a simulated pilot for five teams", "practice-draft")
+    proposed = _send(owner, "Set up a simulated pilot for five teams. This is a rehearsal only.", "practice-draft")
+    assert proposed["kind"] == "pilot_control"
     assert "rehearsal" in proposed["body_md"].lower() and owner.call()["state"] == "inactive"
     watch = owner.start(**proposed["citations"][0]["pilot"])
     assert watch["rehearsal"] and watch["daily_budget_usd"] == 0 and not watch["revise_id"]
@@ -109,6 +110,25 @@ def test_simulated_pilot_preserves_practice_request_in_chat_and_next_step(owner,
         _, body = pilot_control.next_step(owner.id)
         assert "Rehearsal" in body and "real participants" in body
         assert "Observation practice" not in body and watch["folder"] not in body
+
+
+def test_advice_only_prevents_preparing_a_pilot(owner, monkeypatch):  # noqa: F811
+    from app.chat import assistant
+    from app.credits import metered
+
+    async def advice(messages, **kwargs):
+        assert not kwargs.get("tools")
+        return "Define a success criterion before watching."
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("Advice must not prepare a watch")
+
+    monkeypatch.setattr(assistant, "_complete", advice)
+    monkeypatch.setattr(metered, "llm", unexpected)
+    result = _send(owner, "Watch my pilot. Actually, advice only. What would you measure?", "advice")
+    assert result["kind"] == "scenario_advice"
+    assert "success criterion" in result["body_md"] and not result["actions"]
+    assert owner.call()["state"] == "inactive"
 
 
 def test_pilot_never_derives_private_revision_permission_from_a_model(owner, monkeypatch):  # noqa: F811

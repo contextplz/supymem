@@ -1985,8 +1985,13 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         return {**reply, "id": saved.get("id")}
 
     if is_local() and not question_id and not reply_to_question:
-        from app.experiments.ledger import advisory_report
-        if advisory_report(text):
+        from app.chat import pilot_control
+        from app.experiments.ledger import advice_only, advisory_report
+
+        # A rehearsal can be a real request to monitor simulated observations.
+        pilot_command = pilot_control.command(text)
+        read_only = advice_only(text) if pilot_command else advisory_report(text)
+        if read_only:
             from app.chat import experiments
             from app.chat.guard import guard_reply
 
@@ -1995,8 +2000,7 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
             body = guarded["body_md"] if guarded else await experiments.advise(venture_id, text, request_id)
             return append_message(venture_id, role="assistant", kind="scenario_advice",
                                   body_md=stamp_speaker(body, manager_speaker(venture_id)))
-        from app.chat import pilot_control
-        if pilot_command := pilot_control.command(text):
+        if pilot_command:
             return await pilot_control.reply(venture_id, text, pilot_command)
 
     if is_local():

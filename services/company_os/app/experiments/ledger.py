@@ -62,15 +62,20 @@ _SCENARIO = re.compile(
     r"|^what if\b", re.IGNORECASE)
 _NO_RECORD = re.compile(
     r"(?:^|[.!?,;:] )(?:please )?(?:advice only|analysis only|just advise me|no (?:new )?(?:actions?|records?)|"
-    r"take no action|(?:do not|don['’]t|never) (?:record|save|log|store)"
-    r"(?: (?:it|this|these|that|anything|the results?))?)(?=$|[.!?,;:]| or )", re.IGNORECASE)
+    r"take no action|(?:do not|don['’]t|never) (?:take (?:any )?action|(?:record|save|log|store)"
+    r"(?: (?:it|this|these|that|anything|the results?))?))(?=$|[.!?,;:]| or )", re.IGNORECASE)
+
+
+def advice_only(text: str) -> bool:
+    """An explicit request to leave work unchanged takes priority over a command."""
+    return bool(_NO_RECORD.search(" ".join(text.split())))
 
 
 def advisory_report(text: str) -> bool:
     """A scenario or a request for advice can describe a past event without reporting one."""
     raw = " ".join(text.split())
     scenario = _SCENARIO.search(raw)
-    if not (scenario or _NO_RECORD.search(raw)):
+    if not (scenario or advice_only(raw)):
         return False
     return bool(_PERFORMED.search(raw) or (scenario and re.search(
         r"\b(?:tests?|experiments?|pilots?|trials?|results?|bookings?|signups?|paid|replied|cancell?ed)\b",
