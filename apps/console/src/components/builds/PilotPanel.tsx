@@ -195,8 +195,8 @@ export function PilotPanel({ ventureId, inline, conversationId, draft, apps, onR
       {data && data.state !== "inactive" && <>
         <strong>{data.goal}</strong>
         {rehearsal && <p>These are simulated results. Start a separate pilot with real participants to assess adoption.</p>}
-        <p>{data.state === "watching" ? (data.next_check_at ? "Next check " + date(data.next_check_at) : "Watching for results") +
-          " · Ends " + date(data.expires_at) : data.state === "paused" ? "Paused. Check Background work and your venture status." :
+        <p>{data.state === "watching" ? "Watching for results · Ends " + date(data.expires_at) :
+          data.state === "paused" ? "Paused. Check Background work and your venture status." :
           data.state === "expired" ? "The watch ended." : "The watch stopped."}
           {active && data.revise_id ? " · " + amount(data.remaining_usd) + " left today" : ""}</p>
         {data.rules.map(rule => {

@@ -26,12 +26,19 @@ from app.secrets.detect import looks_like_secret
 from app.state import db
 from app.tasks import service
 from app.tasks.contracts import Budget
-from app.tasks.pilot_evidence import REHEARSAL_NOTICE, Pilot, evaluate, folder, is_rehearsal, read, snapshot
+from app.tasks.pilot_evidence import (
+    REHEARSAL_NOTICE,
+    Pilot,
+    evaluate,
+    folder,
+    is_rehearsal,
+    read,
+    snapshot,
+)
 from app.ventures.current_idea import current_revision
 from app.ventures.lifecycle import is_paused
 
 PREFIX = "pilot:"
-INTERVAL = timedelta(minutes=1)
 
 
 def _direction(session, venture_id):
@@ -196,7 +203,7 @@ def status(venture_id: str) -> dict:
         state = _state(session, task, now)
         key = task.id if task else None
         result = {"watch_id": key, "state": state, "folder": str(folder(venture_id, key)), "decision": "waiting",
-                  "history": [], "next_check_at": None, "expires_at": None, "remaining_usd": 0}
+                  "history": [], "expires_at": None, "remaining_usd": 0}
         if task:
             runs = _runs(session, task)
             rehearsal = is_rehearsal(task.goal)
@@ -204,8 +211,6 @@ def status(venture_id: str) -> dict:
             result.update(_policy(task).model_dump(), rehearsal=rehearsal, history=history, expires_at=as_utc(task.deadline_at).isoformat(),
                           remaining_usd=_remaining(task, runs, now) / MICRO_PER_USD,
                           decision=history[0]["decision"] if history else "waiting")
-            if state == "watching" and task.next_fire_at:
-                result["next_check_at"] = as_utc(task.next_fire_at).isoformat()
         return result
 
 
@@ -254,7 +259,7 @@ def start(venture_id: str, policy: Pilot) -> dict:
                         trigger_json=json.dumps(trigger), done_test_json=policy.model_dump_json(include={"sample_size", "rules"}),
                         budget_json=Budget(cost_micro=usd_to_micro(str(policy.daily_budget_usd))).model_dump_json(),
                         state="submitted", deadline_at=now + timedelta(days=policy.days), deadline_is_estimate=False,
-                        created_at=now, updated_at=now, next_fire_at=now)
+                        created_at=now, updated_at=now)
             session.add(task)
             session.flush()
             service.event(session, task, "approved", "Watching the private pilot folder. Each file is a separate trial.")
@@ -313,8 +318,10 @@ def _record(session, task, policy, trial, previous, *, newest: bool):
         now = previous[0].started_at + timedelta(microseconds=1)
     last_score = next((decision for run in previous if (decision := _trial(run)["decision"]) != "incomplete"), None)
     regression = trial.decision == "hold" and last_score == "pass"
-    detail = dict(file=trial.file, decision=trial.decision, counts=trial.counts, regression=regression,
-                  revision_status="none", revision_note="", revision=None, observations=trial.observations)
+    detail = {
+        "file": trial.file, "decision": trial.decision, "counts": trial.counts, "regression": regression,
+        "revision_status": "none", "revision_note": "", "revision": None, "observations": trial.observations,
+    }
     run = TaskRun(id=new_id("trn"), task_id=task.id, run_key=trial.fingerprint, started_at=now,
                   deadline_at=task.deadline_at, summary=trial.summary, state="completed", finished_at=now)
     session.add(run)
@@ -419,7 +426,6 @@ def _check(venture_id, watch_id, scheduled):
         for index, trial in enumerate(fresh, start=1):
             _record(session, task, policy, trial, previous, newest=index == len(fresh))
         task.trigger_json = json.dumps({**json.loads(task.trigger_json), "stamp": stamp})
-        task.next_fire_at = min(task.deadline_at, now + INTERVAL)
         session.commit()
     if fresh:
         from app.experiments import ledger
@@ -428,16 +434,16 @@ def _check(venture_id, watch_id, scheduled):
 
 
 def fire_due(session, now) -> list[str]:
-    """Coalesce downtime and wake once per changed folder. Idle watches never spend model credits."""
-    due = session.scalars(select(Task).where(
-        Task.kind == "event", Task.create_key.startswith(PREFIX), Task.state == "submitted", Task.next_fire_at <= now))
+    """Check for changed files once per worker pass, including the first pass after restart."""
+    watches = session.scalars(select(Task).where(
+        Task.kind == "event", Task.create_key.startswith(PREFIX), Task.state == "submitted"))
     ids = []
-    for task in due:
+    for task in watches:
         state = _state(session, task, now)
         if state in {"stopped", "expired"}:
             _end(session, task, state)
             continue
-        task.next_fire_at = min(task.deadline_at, now + INTERVAL)
+        task.next_fire_at = None  # Clear the old per-watch timer on existing installations.
         # A failed revision must not leave the panel spinning or disable later file checks.
         # The general task sweep may be off when the founder has approved only this watch.
         ended = session.scalars(select(TaskRun).join(Job, TaskRun.control_job_id == Job.id).where(

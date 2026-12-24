@@ -25,8 +25,8 @@ POLICY = {
 
 
 def records(label, alone=5, errors=0):
-    return [dict(id=f"{label}-{i}", evidence=f"Observation {label} at 0:{20 + i}",
-                 finished_alone=i < alone, wrong_endpoint=i < errors) for i in range(5)]
+    return [{"id": f"{label}-{i}", "evidence": f"Observation {label} at 0:{20 + i}",
+             "finished_alone": i < alone, "wrong_endpoint": i < errors} for i in range(5)]
 
 
 def drop(folder, filename, rows):
@@ -91,6 +91,23 @@ def tick(offset):
     with db()() as session:
         run_due(session, now=utcnow() + timedelta(minutes=offset))
         session.commit()
+
+
+def test_a_watch_uses_the_next_worker_pass_even_if_less_than_a_minute_elapsed(owner):
+    """Local workers can wake after 48s. A second timer must not skip that pass."""
+    from app.db.models import Job
+    from app.state import db
+
+    approved = owner.start()
+    tick(0)
+    drop(Path(approved["folder"]), "early.csv", records("early", 4))
+    tick(48 / 60)
+    tick(54 / 60)  # Restart before the first job has run.
+    with db()() as session:
+        assert len(session.scalars(select(Job.id).where(Job.kind == "pilot.check")).all()) == 1
+    worker("pilot.check")
+    assert owner.call()["decision"] == "pass"
+    assert len(owner.messages()) == 1
 
 
 def test_embedded_worker_picks_up_a_file_added_while_the_app_was_closed(local_owner_app, monkeypatch):  # noqa: F811

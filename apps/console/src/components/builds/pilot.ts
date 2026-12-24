@@ -14,7 +14,7 @@ type Watch = Criteria & {
   rehearsal?: boolean;
   conversation_id?: string | null;
   history: Trial[]; decision: Decision | "waiting"; remaining_usd: number; revise_id: string | null;
-  daily_budget_usd: number; next_check_at: string | null; expires_at: string; folder: string;
+  daily_budget_usd: number; expires_at: string; folder: string;
 };
 export type Pilot = Watch | { state: "inactive"; watch_id: null; history: []; decision: "waiting" };
 

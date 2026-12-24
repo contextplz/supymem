@@ -149,7 +149,9 @@ test("an open form catches up on wake and idle without losing drafts or notifyin
   assert.equal(revisions, 1);
   watch = {...watch, next_check_at: "2026-12-24T00:00:00Z"};
   timers.get(30000)();
-  await render();
+  const refreshed = await render();
+  assert.match(refreshed, /Watching for results/);
+  assert.doesNotMatch(refreshed, /Next check/);
   assert.equal(changes, 1);
   watch = {...watch, history: [{...watch.history[0], revision_status: "blocked"}, watch.history[1]]};
   timers.get(30000)();
