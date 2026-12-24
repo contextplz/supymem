@@ -87,6 +87,7 @@ def recommendation(venture_id: str, state: dict) -> dict | None:
     from app.admin.authn import CallerContext
     from app.build.device_orders import KIND, _active_orders
     from app.builder.ctl import local_tool
+    from app.chat.conversations import current_conversation
     from app.core.fsm import BUILD_ACTIVE
     from app.experiments import ledger
     from app.secrets.detect import looks_like_secret
@@ -160,7 +161,14 @@ def recommendation(venture_id: str, state: dict) -> dict | None:
         label, why, signal = "Fix this", "You reported a problem. Your coding tool can fix that exact problem.", bug["id"]
     elif app and not page_test and not state.get("product") and not state.get("page") and not state.get("experiments"):
         metadata = json.loads(app.provenance_json or "{}")
-        name = app.title if re.fullmatch(r"[\w][\w &'-]{0,59}", app.title or "") and not looks_like_secret(app.title) else "Your private app"
+        chat = current_conversation()
+        origin = metadata.get("conversation_id")
+        name = "Your private app"
+        if origin and chat:
+            if chat.visibility != "private" or chat.venture_id != venture_id or chat.id != origin:
+                return None
+            if re.fullmatch(r"[\w][\w &'-]{0,59}", app.title or "") and not looks_like_secret(app.title):
+                name = app.title
         if (metadata.get("founder_check") or {}).get("verified") is False:
             return {"id": "app-check:" + app.id, "title": "Review app",
                     "why": f"{name} has an unverified test. Check the result in private chat before starting a pilot.",

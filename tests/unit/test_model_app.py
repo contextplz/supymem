@@ -479,6 +479,7 @@ def test_local_founder_test_blocks_pilot_despite_passing_generated_example(ventu
     confirm_saved_idea(vid)
     base = f"/ventures/{vid}"
     catalog = client.get(base + "/chat/conversations").json()
+    other_chat = client.post(base + "/chat/conversations", json={"idempotency_key": "different-product"}).json()["id"]
     scenario = "Test my app with a nonprofit plan. Expected: 3 additional seats"
     source = {"title": "Seating", "html": "<button>Seats</button>", "css": "", "javascript": "void 0;"}
     with founder_chat(catalog):
@@ -500,6 +501,8 @@ def test_local_founder_test_blocks_pilot_despite_passing_generated_example(ventu
         assert (move["title"] == "Review pilot") is passed, move
         assert ("#pilot" in move["href"]) is passed
         assert "Seating" in move["why"]
+        with founder_chat({**catalog, "default_conversation_id": other_chat}):
+            assert build_moves.recommendation(vid, {"idea": {"confirmed": True}}) is None
 
 
 def test_local_build_checks_the_claim_in_a_clean_browser_without_another_model_call(venture, monkeypatch):
