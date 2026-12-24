@@ -26,23 +26,28 @@ def idea_of(text: str) -> str | None:
     return None if m is None else m.group("idea").strip()
 
 
+# These turns stay visible in chat but never supply facts about this venture.
+SEPARATE_TURNS = frozenset({"new_venture", "scenario_advice"})
+
+
 def context_history(history: list[dict]) -> list[dict]:
     result = []
     separate = False
     requests = {}
     for message in history:
+        outside = message.get("kind") in SEPARATE_TURNS
         if message.get("role") in {"user", "founder"}:
-            separate = message.get("kind") == "new_venture" or idea_of(str(message.get("body_md") or "")) is not None
+            separate = outside or idea_of(str(message.get("body_md") or "")) is not None
             if message.get("id"):
                 requests[message["id"]] = separate
-        excluded = separate or message.get("kind") == "new_venture"
+        excluded = separate or outside
         if message.get("role") == "assistant":
             reply_to = message.get("reply_to_message_id") or next((cite["reply_to_message_id"]
                 for cite in json.loads(message.get("citations_json") or "[]")
                 if isinstance(cite, dict) and cite.get("reply_to_message_id")), None)
             if reply_to:
                 # shortcut: replies whose source is clipped are omitted; include the source turn to retain them.
-                excluded = message.get("kind") == "new_venture" or requests.get(reply_to, True)
+                excluded = outside or requests.get(reply_to, True)
         if not excluded:
             result.append(message)
     return result

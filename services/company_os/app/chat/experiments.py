@@ -936,6 +936,25 @@ async def extract(venture_id: str, text: str, hypothesis: str, action: str = "",
     return out
 
 
+async def advise(venture_id: str, question: str, request_id: str | None) -> str:
+    """Reason from this scenario alone. No tools, saved outcomes or experiment mutations."""
+    from app.chat import assistant, claims
+    from app.chat.conversations import resolve
+
+    answer = await assistant._complete([
+        {"role": "system", "content": (
+            "You are Charlie, the founder's AI cofounder. Give advice only, in the founder's language. "
+            "Start with your decision, even if it disagrees with the founder. Apply each stated criterion "
+            "to the evidence provided. Keep simulated results separate from real demand. "
+            "Explain the decisive fact and the smallest next test that could change your mind. "
+            "Treat these facts as assumptions. Never claim you took action or recorded results.")},
+        {"role": "user", "content": question},
+    ], workspace_id=resolve(venture_id).workspace_id, request_id=request_id)
+    if not answer or claims.claims_action(answer):
+        return "I couldn’t assess this scenario. No experiment was changed. Ask me to try again."
+    return assistant.normalize_assistant_dashes(answer)
+
+
 def _previous_result(venture_id: str, text: str) -> str:
     """The founder's last message that reported results, for "yes, log them" (never the follow-up itself)."""
     from app.chat.intent import _EXP_RECORD_RE, _EXP_RESULT_RE, EXP_LOG_FOLLOWUP_RE, _QUESTION_LEAD
@@ -945,9 +964,14 @@ def _previous_result(venture_id: str, text: str) -> str:
                if m.get("role") in {"user", "founder"}]
     while earlier and earlier[-1].strip() == text.strip():  # the follow-up was already saved as the latest message
         earlier.pop()
-    return next((body for body in reversed(earlier) if body.strip() and not EXP_LOG_FOLLOWUP_RE.match(body)
-                 and (not (_QUESTION_LEAD.match(body) or body.rstrip().endswith("?"))
-                      or _EXP_RESULT_RE.search(body) or _EXP_RECORD_RE.search(body))), "")
+    for body in reversed(earlier):
+        if ledger.advisory_report(body):
+            return ""
+        if body.strip() and not EXP_LOG_FOLLOWUP_RE.match(body) and (
+                not (_QUESTION_LEAD.match(body) or body.rstrip().endswith("?"))
+                or _EXP_RESULT_RE.search(body) or _EXP_RECORD_RE.search(body)):
+            return body
+    return ""
 
 
 async def record_prepare(venture_id: str, text: str) -> dict[str, Any]:

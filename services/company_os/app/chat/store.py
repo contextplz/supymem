@@ -163,7 +163,9 @@ def append_message(
 ) -> dict:
     from app.org.characters import parse_speaker
     from app.core.local_mode import is_local
+    from app.chat.new_venture import SEPARATE_TURNS
 
+    capture = role in {"user", "founder"} and kind not in SEPARATE_TURNS
     if role == "assistant" and kind in {"next_moves", "status"} and is_local() and recommendation_stage is None and not preserve_exact:
         from app.chat.next_moves import short_reply
 
@@ -434,7 +436,7 @@ def append_message(
             row = saved
             session.commit()
             session.refresh(row)
-        if role in {"user", "founder"} and scope.visibility != "private" and kind != "new_venture":
+        if capture and scope.visibility != "private":
             from app.ventures.founder_facts import schedule
             from app.db.supymem_models import ClarifierTurn
             from app.idea.agent import answer_metadata
@@ -462,11 +464,11 @@ def append_message(
                 if any(option in selected["suggested_text"] for option in detail_choices(choices, options.get("requires_detail") or [])):
                     metadata["founder_text"] = answer_metadata(selected["founder_text"].strip(), choices)["founder_text"].strip()
         result = _ser(row, scope.id, review=verified_review)
-    if role in {"user", "founder"} and kind != "new_venture":
+    if capture:
         from app.memory.extraction import schedule_capture
         schedule_capture(result["id"])
-    if role in {"user", "founder"} and scope.visibility != "private" and kind != "new_venture":
-        schedule(venture_id, metadata.get("founder_text", body_md), scope.actor_id)
+        if scope.visibility != "private":
+            schedule(venture_id, metadata.get("founder_text", body_md), scope.actor_id)
     if role == "assistant" and kind == "text":
         if not is_local():
             from app.ventures import idea_page

@@ -1028,7 +1028,8 @@ def _standalone_work(row, metadata):
     from app.org.characters import parse_speaker
 
     if row.kind in {"reminder", "experiment_blocked", "experiment_running", "experiment_result",
-                    "website_draft", "founder_review", "build_tool_started", "pilot_control", "desktop_result"}:
+                    "website_draft", "founder_review", "build_tool_started", "pilot_control", "desktop_result",
+                    "scenario_advice"}:
         return True
     if any(isinstance(item, dict) and (item.get("href") or item.get("url")) for item in metadata):
         return True
@@ -1113,7 +1114,7 @@ def admit_local_recommendation(session, scope, row: ChatMessage, stage: str) -> 
 
 def attach(venture_id: str, row: ChatMessage, *, session=None, scope=None, request: str = "") -> bool:
     """Keep next-move buttons on the reply; narrate capabilities only when useful."""
-    if row.kind == "reminder":
+    if row.kind in {"reminder", "scenario_advice"}:
         return False
     try:
         from app.chat.assistant import _asks_about_last_result

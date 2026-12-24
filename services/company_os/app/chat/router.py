@@ -1985,6 +1985,16 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         return {**reply, "id": saved.get("id")}
 
     if is_local() and not question_id and not reply_to_question:
+        from app.experiments.ledger import advisory_report
+        if advisory_report(text):
+            from app.chat import experiments
+            from app.chat.guard import guard_reply
+
+            append_message(venture_id, role="user", body_md=text, kind="scenario_advice")
+            guarded = guard_reply(venture_id, text)
+            body = guarded["body_md"] if guarded else await experiments.advise(venture_id, text, request_id)
+            return append_message(venture_id, role="assistant", kind="scenario_advice",
+                                  body_md=stamp_speaker(body, manager_speaker(venture_id)))
         from app.chat import pilot_control
         if pilot_command := pilot_control.command(text):
             return await pilot_control.reply(venture_id, text, pilot_command)

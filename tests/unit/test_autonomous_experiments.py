@@ -26,6 +26,55 @@ def venture(tmp_path, monkeypatch, request):
         yield client, created.json()["id"], created.json()["workspace_id"]
 
 
+@pytest.mark.parametrize("question", [
+    ("For a private rehearsal only, we ran the test. We sent 12 invitations and two booked. "
+     "Both cancelled. Should we launch? Just advise me. No actions or new records."),
+    "Hypothetical pilot. Three paid but one person saw the wrong amount. What would change your mind?",
+    "I ran the test and nobody signed up. Please don't record this. What should we do?",
+    "Advice only. We finished the experiment. Six customers returned and four paid. Should we pivot?",
+])
+def test_advice_keeps_the_current_test_unchanged(venture, monkeypatch, question):
+    from app.chat import assistant, experiments
+    from app.chat.new_venture import context_history
+    from app.experiments import ledger
+    from app.memory import extraction
+    from app.ventures import founder_facts
+
+    client, vid, _ = venture
+    ledger.create_from_tests(vid, "chat", [{"hypothesis": "A private customer will renew"}])
+    ledger.start(ledger.list_for_venture(vid)[0]["id"], vid)
+    before = ledger.list_for_venture(vid)
+    seen = []
+
+    async def advise(messages, **kwargs):
+        assert not kwargs.get("tools")
+        seen.append("\n".join(m["content"] for m in messages))
+        return "Check the decision against the agreed threshold."
+
+    monkeypatch.setattr(assistant, "_complete", advise)
+    captures = []
+    monkeypatch.setattr(extraction, "schedule_capture", lambda *_: captures.append("memory"))
+    monkeypatch.setattr(founder_facts, "schedule", lambda *_: captures.append("facts"))
+    response = client.post(f"/ventures/{vid}/chat", json={"message": question})
+    assert response.status_code == 200
+    assert ledger.list_for_venture(vid) == before
+    assert not captures
+    assert len(seen) == 1 and question in seen[0] and "A private customer will renew" not in seen[0]
+    assert "agreed threshold" in response.json()["body_md"] and not response.json()["actions"]
+    assert not ledger.reports_performed_test(question, explicit_only=False)
+    assert not experiments._previous_result(vid, "Yes, log them.")
+    history = client.get(f"/ventures/{vid}/chat").json()["items"]
+    assert [m["role"] for m in history] == ["user", "assistant"]
+    assert context_history(history) == []
+
+
+def test_an_invitation_is_not_an_interview_and_reported_quotes_are_not_commands():
+    from app.experiments import ledger
+
+    assert not ledger.reports_performed_test("Two interview invitations went out yesterday.")
+    assert ledger.reports_performed_test("We ran the pilot. One customer said “take no action”.")
+
+
 @pytest.mark.parametrize("audience", ["warehouse operators", "home gardeners"])
 def test_prohibited_scan_cannot_be_prepared_or_silently_started(venture, monkeypatch, audience):
     from app.chat import execute, experiments, router

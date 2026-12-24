@@ -48,6 +48,7 @@ _PERFORMED = re.compile(
     r"|(?:^|[.!;:\n]\s*)(?:got|received|sent|posted|interviewed|called|phoned|emailed|talked\s+to|spoke\s+(?:to|with)|met\s+with|messaged|surveyed|contacted)\s+\S"
     r"|(?:^|[.!;:\n]\s*)(?![^.!?;\n]*\b(?:planned|proposed|scheduled|tomorrow|next\s+\w+)\b)"
     r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:[\w-]+\s+){0,3}?(?:interviews?|chats?|calls?|conversations?)\b"
+    r"(?!\s+(?:invitations?|invites?|requests?)\b)"
     r"|(?:^|[.!;:\n]\s*)(?:\d+|two|three|four|five|six|seven|eight|nine|ten|one)\s+(?:(?:out\s+)?of\s+\S+\s+)?(?:[\w-]+\s+){0,3}?(?:signed up|replied|responded|clicked|bought|paid|answered|showed up|booked|said|agreed to|asked for)\b"
     r"|(?:^|[.!;\n]\s*)(?:the|my|our)\s+(?:test|experiment|interviews?|calls?|survey|outreach|pilot)s?\s+"
     r"(?:went|yielded|produced|finished|completed)\b"
@@ -55,8 +56,31 @@ _PERFORMED = re.compile(
     r"|^(?:zero|no)\s+(?:sign ?ups?|replies|responses|reply|takers)\b", re.I)
 
 
+_SCENARIO = re.compile(
+    r"(?:^|[.!?;] )(?:(?:for|in|as|consider|imagine|this is|here is) )?(?:(?:a|an|the|this|our|my|private) )*"
+    r"(?:hypothetical(?:ly)?|rehearsal|simulation|simulated|mock|fictional|dry[ -]run|suppose)\b"
+    r"|^what if\b", re.IGNORECASE)
+_NO_RECORD = re.compile(
+    r"(?:^|[.!?,;:] )(?:please )?(?:advice only|analysis only|just advise me|no (?:new )?(?:actions?|records?)|"
+    r"take no action|(?:do not|don['’]t|never) (?:record|save|log|store)"
+    r"(?: (?:it|this|these|that|anything|the results?))?)(?=$|[.!?,;:]| or )", re.IGNORECASE)
+
+
+def advisory_report(text: str) -> bool:
+    """A scenario or a request for advice can describe a past event without reporting one."""
+    raw = " ".join(text.split())
+    scenario = _SCENARIO.search(raw)
+    if not (scenario or _NO_RECORD.search(raw)):
+        return False
+    return bool(_PERFORMED.search(raw) or (scenario and re.search(
+        r"\b(?:tests?|experiments?|pilots?|trials?|results?|bookings?|signups?|paid|replied|cancell?ed)\b",
+        raw, re.IGNORECASE)))
+
+
 def reports_performed_test(text: str, *, explicit_only: bool = True) -> bool:
     """Keep offline evidence explicit; allow personal reports through for model interpretation."""
+    if advisory_report(text):
+        return False
     performed = _PERFORMED.search(text.strip())
     opening = re.split(r"[.!?;\n]", text.strip(), maxsplit=1)[0]
     if not text.strip() or (not performed and (explicit_only or re.search(
