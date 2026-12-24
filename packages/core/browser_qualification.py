@@ -7,7 +7,9 @@ same scope. No origin-wide permission or caller supplied ownership assertion.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, fields
+from typing import Never, Self, TypeVar
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .canonical import digest
@@ -32,9 +34,13 @@ OPERATIONS = frozenset({"click", "type", "wait", "navigate", "scroll", "extract"
 INVALID = "browser_qualification_scope_invalid"
 
 
+def _invalid() -> Never:
+    raise ValueError(INVALID)
+
+
 def _require(value: bool) -> None:
     if not value:
-        raise ValueError(INVALID)
+        _invalid()
 
 
 def _identifier(value: object) -> bool:
@@ -62,11 +68,29 @@ def _query(value: object) -> bool:
     return len({key for key, _ in pairs}) == len(pairs) and urlencode(pairs) == value
 
 
-def _shape(cls, value: object, *, optional=()) -> dict:
-    _require(isinstance(value, dict))
+def _shape(
+    cls: type[FixtureField | FixtureRule | FixtureFrame | FixtureDownload | OwnedFixtureGrant | QualificationTrialBinding],
+    value: object, *, optional: Iterable[str] = (),
+) -> dict[str, object]:
+    if not isinstance(value, dict):
+        _invalid()
     names = {field.name for field in fields(cls)}
     _require(set(value) <= names and names - set(optional) <= set(value))
     return dict(value)
+
+
+_T = TypeVar("_T")
+
+
+def _construct(cls: Callable[..., _T], doc: dict[str, object]) -> _T:
+    # _shape checks keys. The dataclass __post_init__ validates all decoded values.
+    return cls(**doc)
+
+
+def _items(value: object) -> list[object]:
+    if not isinstance(value, list):
+        _invalid()
+    return value
 
 
 @dataclass(frozen=True)
@@ -78,12 +102,12 @@ class FixtureField:
     input_value: str | None = None
     input_type: str | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         _require(_identifier(self.name) and _identifier(self.control_id))
         _require(isinstance(self.kind, str) and self.kind in {
             "text", "email", "synthetic_code", "synthetic_billing_contact", "select", "radio", "checkbox", "json_literal"})
         # Exceptions are exact synthetic fixture literals, never real credentials or payment fields.
-        _require(not re.search(r"password|passwd|otp|captcha|card|cvc|cvv|terms|token|secret|account", self.name, re.I))
+        _require(not re.search(r"password|passwd|otp|captcha|card|cvc|cvv|terms|token|secret|account", self.name, re.IGNORECASE))
         if self.input_value is None:
             _require(self.input_type is None)
         else:
@@ -101,7 +125,9 @@ class FixtureField:
                 or isinstance(value, str) and 0 <= len(value) <= 600
                 and not any(ord(c) < 32 or ord(c) == 127 for c in value) for value in values))
             return
-        _require(isinstance(self.value, str) and 1 <= len(self.value) <= 600
+        if not isinstance(self.value, str):
+            _invalid()
+        _require(1 <= len(self.value) <= 600
                  and not any(ord(c) < 32 or ord(c) == 127 for c in self.value))
         if self.kind in {"email", "synthetic_billing_contact"}:
             _require(re.fullmatch(r"[A-Za-z0-9._+-]+@example\.invalid", self.value) is not None)
@@ -111,12 +137,13 @@ class FixtureField:
             _require(self.value in {"yes", "no"})
 
     @classmethod
-    def from_dict(cls, value):
+    def from_dict(cls, value: object) -> Self:
         doc = _shape(cls, value, optional={"input_value", "input_type"})
-        if isinstance(doc["value"], list):
+        raw = doc["value"]
+        if isinstance(raw, list):
             _require(doc["kind"] == "json_literal")
-            doc["value"] = tuple(doc["value"])
-        return cls(**doc)
+            doc["value"] = tuple(raw)
+        return _construct(cls, doc)
 
 
 @dataclass(frozen=True)
@@ -136,7 +163,7 @@ class FixtureRule:
     rejected_retry_limit: int = 0
     body_kind: str = "form"
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         _require(_identifier(self.rule_id) and isinstance(self.method, str) and self.method in {"GET", "HEAD", "POST"})
         _require(_path(self.path) and _path(self.document_path) and _query(self.query))
         _require(_identifier(self.document_id))
@@ -165,12 +192,11 @@ class FixtureRule:
                 _require(self.form_id == self.control_id == "")
 
     @classmethod
-    def from_dict(cls, value):
+    def from_dict(cls, value: object) -> Self:
         doc = _shape(cls, value, optional={"rejected_retry_limit", "body_kind"})
-        _require(isinstance(doc["fields"], list) and isinstance(doc["prerequisites"], list))
-        doc["fields"] = tuple(FixtureField.from_dict(field) for field in doc["fields"])
-        doc["prerequisites"] = tuple(doc["prerequisites"])
-        return cls(**doc)
+        doc["fields"] = tuple(FixtureField.from_dict(field) for field in _items(doc["fields"]))
+        doc["prerequisites"] = tuple(_items(doc["prerequisites"]))
+        return _construct(cls, doc)
 
 
 @dataclass(frozen=True)
@@ -179,13 +205,13 @@ class FixtureFrame:
     parent_document_path: str
     frame_id: str
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         _require(_path(self.document_path) and _path(self.parent_document_path) and _identifier(self.frame_id))
         _require(self.document_path != self.parent_document_path)
 
     @classmethod
-    def from_dict(cls, value):
-        return cls(**_shape(cls, value))
+    def from_dict(cls, value: object) -> Self:
+        return _construct(cls, _shape(cls, value))
 
 
 @dataclass(frozen=True)
@@ -196,14 +222,14 @@ class FixtureDownload:
     max_bytes: int
     sha256: str
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         _require(_identifier(self.rule_id) and isinstance(self.filename, str)
                  and re.fullmatch(r"[A-Za-z0-9_-]{1,80}\.csv", self.filename) is not None)
         _require(self.media_type == "text/csv" and _integer(self.max_bytes, 1, 1_048_576) and _hash(self.sha256))
 
     @classmethod
-    def from_dict(cls, value):
-        return cls(**_shape(cls, value))
+    def from_dict(cls, value: object) -> Self:
+        return _construct(cls, _shape(cls, value))
 
 
 @dataclass(frozen=True)
@@ -229,7 +255,7 @@ class OwnedFixtureGrant:
     frames: tuple[FixtureFrame, ...] = ()
     downloads: tuple[FixtureDownload, ...] = ()
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         _require(type(self.schema_version) is int and self.schema_version == 1)
         _require(all(_identifier(getattr(self, key)) for key in (
             "actor_id", "device_id", "workspace_id", "venture_id", "trial_id", "order_id", "nonce")))
@@ -268,29 +294,30 @@ class OwnedFixtureGrant:
     def grant_digest(self) -> str:
         return digest(asdict(self))
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, object]:
         import json
         # JSON roundtrip makes tuples lists without retaining mutable caller-owned values.
-        return json.loads(json.dumps(asdict(self))) | {"grant_digest": self.grant_digest}
+        doc: dict[str, object] = json.loads(json.dumps(asdict(self)))
+        doc["grant_digest"] = self.grant_digest
+        return doc
 
     @classmethod
-    def from_dict(cls, value):
-        _require(isinstance(value, dict) and _hash(value.get("grant_digest")))
+    def from_dict(cls, value: object) -> Self:
+        if not isinstance(value, dict) or not _hash(value.get("grant_digest")):
+            _invalid()
         doc = _shape(cls, {key: item for key, item in value.items() if key != "grant_digest"},
                      optional={"allowed_operations", "max_tabs", "frames", "downloads"})
         for key, item_type in (("rules", FixtureRule), ("frames", FixtureFrame), ("downloads", FixtureDownload)):
             if key in doc:
-                _require(isinstance(doc[key], list))
-                doc[key] = tuple(item_type.from_dict(item) for item in doc[key])
+                doc[key] = tuple(item_type.from_dict(item) for item in _items(doc[key]))
         if "allowed_operations" in doc:
-            _require(isinstance(doc["allowed_operations"], list))
-            doc["allowed_operations"] = tuple(doc["allowed_operations"])
-        grant = cls(**doc)
+            doc["allowed_operations"] = tuple(_items(doc["allowed_operations"]))
+        grant = _construct(cls, doc)
         _require(grant.grant_digest == value["grant_digest"])
         return grant
 
-    def assert_current(self, *, actor_id, device_id, workspace_id, venture_id,
-                       order_id, review_digest, profile_digest, now: int) -> None:
+    def assert_current(self, *, actor_id: str, device_id: str, workspace_id: str, venture_id: str,
+                       order_id: str, review_digest: str, profile_digest: str, now: int) -> None:
         expected = (actor_id, device_id, workspace_id, venture_id, order_id, review_digest, profile_digest)
         actual = (self.actor_id, self.device_id, self.workspace_id, self.venture_id,
                   self.order_id, self.review_digest, self.profile_digest)
@@ -299,15 +326,17 @@ class OwnedFixtureGrant:
     def trial_binding(self) -> QualificationTrialBinding:
         return QualificationTrialBinding(**{field.name: getattr(self, field.name) for field in fields(QualificationTrialBinding)})
 
-    def request_rule(self, *, url: str, method: str, submitted_fields=(), completed_rules=()) -> FixtureRule:
+    def request_rule(self, *, url: str, method: str,
+                     submitted_fields: Sequence[Sequence[object]] = (), completed_rules: Iterable[str] = ()) -> FixtureRule:
         """Exact request match only; durable counts/effect custody are checked separately."""
         parsed = urlsplit(url)
         _require(parsed.scheme + "://" + parsed.netloc == self.origin and not parsed.fragment)
         _require(isinstance(submitted_fields, (tuple, list)))
-        submitted = []
+        submitted: list[tuple[str, object]] = []
         for pair in submitted_fields:
-            _require(isinstance(pair, (tuple, list)) and len(pair) == 2 and isinstance(pair[0], str))
-            name, value = pair
+            if not isinstance(pair, (tuple, list)) or len(pair) != 2 or not isinstance(pair[0], str):
+                _invalid()
+            name, value = pair[0], pair[1]
             _require(type(value) in {str, int, bool, tuple, list})
             if isinstance(value, (tuple, list)):
                 _require(all(isinstance(item, str) for item in value))
@@ -323,7 +352,7 @@ class OwnedFixtureGrant:
                     and digest(sorted(request_fields)) == digest(sorted(expected))
                     and set(rule.prerequisites) <= set(completed_rules)):
                 return rule
-        raise ValueError(INVALID)
+        _invalid()
 
 
 def request_binding_digest(grant: OwnedFixtureGrant, rule: FixtureRule, request_id: str) -> str:
@@ -352,7 +381,7 @@ class QualificationTrialBinding:
     profile_digest: str
     expires_at: int
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         _require(type(self.schema_version) is int and self.schema_version == 1)
         _require(all(_identifier(getattr(self, key)) for key in (
             "actor_id", "device_id", "workspace_id", "venture_id", "trial_id", "order_id")))
@@ -360,21 +389,22 @@ class QualificationTrialBinding:
         _require(self.task_id in SHORT_TASKS + LONG_TASKS and _integer(self.expires_at, 1, 32_503_680_000))
 
     @property
-    def binding_digest(self):
+    def binding_digest(self) -> str:
         return digest(asdict(self))
 
-    def to_dict(self):
+    def to_dict(self) -> dict[str, object]:
         return asdict(self) | {"binding_digest": self.binding_digest}
 
     @classmethod
-    def from_dict(cls, value):
-        _require(isinstance(value, dict) and _hash(value.get("binding_digest")))
-        binding = cls(**_shape(cls, {key: item for key, item in value.items() if key != "binding_digest"}))
+    def from_dict(cls, value: object) -> Self:
+        if not isinstance(value, dict) or not _hash(value.get("binding_digest")):
+            _invalid()
+        binding = _construct(cls, _shape(cls, {key: item for key, item in value.items() if key != "binding_digest"}))
         _require(binding.binding_digest == value["binding_digest"])
         return binding
 
-    def assert_current(self, *, actor_id, device_id, workspace_id, venture_id,
-                       order_id, review_digest, profile_digest, now):
+    def assert_current(self, *, actor_id: str, device_id: str, workspace_id: str, venture_id: str,
+                       order_id: str, review_digest: str, profile_digest: str, now: int) -> None:
         actual = (self.actor_id, self.device_id, self.workspace_id, self.venture_id, self.order_id, self.review_digest, self.profile_digest)
         _require(actual == (actor_id, device_id, workspace_id, venture_id, order_id, review_digest, profile_digest)
                  and type(now) is int and now < self.expires_at)

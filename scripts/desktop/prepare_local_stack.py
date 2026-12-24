@@ -594,7 +594,8 @@ def main() -> None:
     marker = runtime / ".source-digest"
     sources = [ROOT / name for name in ("packages", "services/company_os/app", "config", "third_party/gstack",
                "scripts/desktop/local_core.py", "scripts/desktop/local_console.cjs", "scripts/desktop/prepare_local_stack.py",
-               "scripts/desktop/openssl.cnf", "services/company_os/requirements.runtime.lock", "services/company_os/requirements.build.lock", "LICENSE", "NOTICE")]
+               "scripts/desktop/openssl.cnf", "services/company_os/requirements.runtime.lock", "services/company_os/requirements.build.lock",
+               "packages/desktop_runtime/requirements.local.lock", "LICENSE", "NOTICE")]
     sources.append(NODE_SHASUMS)
     sources.append(PYTHON_SHASUMS)
     digest = source_digest(sources)

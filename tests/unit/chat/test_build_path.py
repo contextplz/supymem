@@ -1,6 +1,9 @@
 import pytest
 
-from tests.unit.chat.test_round3_matrix import venture as base_venture
+from tests.company_os_harness import founder_chat
+from tests.unit.chat import test_round3_matrix
+
+base_venture = test_round3_matrix.venture
 
 
 @pytest.fixture(params=[
@@ -53,6 +56,24 @@ def first_confirmed_idea(first_time_founder):
     return client, venture_id
 
 
+@pytest.fixture
+def page_test(first_confirmed_idea):
+    """Only a saved test that needs a page should lead straight to a page build."""
+    import json
+    from app.db.models import Venture
+    from app.db.supymem_models import Experiment
+    from app.experiments import ledger
+    from app.state import db
+
+    client, vid = first_confirmed_idea
+    with db()() as session:
+        session.add(Experiment(id="first_page", workspace_id=session.get(Venture, vid).workspace_id, venture_id=vid,
+            kind=ledger.KIND, hypothesis="Visitors will request access", action="Count signups", state="proposed",
+            context=json.dumps({"direction": ledger.current_direction(session, vid), "spec": {"scan": "landing"}})))
+        session.commit()
+    return client, vid
+
+
 def founder_recommendation(client, venture_id):
     reply = send(client, venture_id, "What should I do next?")
     page = next(action for action in reply["actions"] if action["action"] == "pagebuilder.build")
@@ -79,16 +100,16 @@ def assert_founder_page_receipt(venture_id, receipt):
                for action in receipt["actions"]), receipt
 
 
-def test_first_founder_recommendation_runs_immediately(first_confirmed_idea):
-    client, venture_id = first_confirmed_idea
+def test_first_founder_recommendation_runs_immediately(page_test):
+    client, venture_id = page_test
     recommendation, action = founder_recommendation(client, venture_id)
     assert not founder_page_jobs(venture_id)
     receipt = founder_card_click(client, venture_id, recommendation, action, "first-page-click")
     assert_founder_page_receipt(venture_id, receipt)
 
 
-def test_first_founder_recommendation_replays_the_build(first_confirmed_idea):
-    client, venture_id = first_confirmed_idea
+def test_first_founder_recommendation_replays_the_build(page_test):
+    client, venture_id = page_test
     recommendation, action = founder_recommendation(client, venture_id)
     first = founder_card_click(client, venture_id, recommendation, action, "first-page-click")
     repeated = founder_card_click(client, venture_id, recommendation, action, "second-page-click")
@@ -132,15 +153,18 @@ def test_first_founder_idea_does_not_repeat_known_questions(first_time_founder, 
     assert question not in agent_turn["text"]
 
 
-def test_first_founder_repeated_recommendation_is_saved_once(first_confirmed_idea):
-    client, venture_id = first_confirmed_idea
+def test_first_founder_repeated_recommendation_is_saved_once(page_test):
+    client, venture_id = page_test
+    before = client.get(f"/ventures/{venture_id}/chat")
+    assert before.status_code == 200, before.text
+    existing = [row["id"] for row in before.json()["items"] if row["kind"] == "next_moves"]
     first, _ = founder_recommendation(client, venture_id)
     repeated, _ = founder_recommendation(client, venture_id)
     assert repeated["id"] == first["id"]
     history = client.get(f"/ventures/{venture_id}/chat")
     assert history.status_code == 200, history.text
     recommendations = [message["id"] for message in history.json()["items"] if message["kind"] == "next_moves"]
-    assert recommendations == [first["id"]]
+    assert recommendations == [*existing, first["id"]]
 
 
 def test_first_founder_can_type_a_codex_page_request(first_confirmed_idea):
@@ -245,13 +269,24 @@ def test_research_confirmation_failure_is_not_a_started_action(venture, monkeypa
          "actions": [{"action": "startup.review", "label": "Review your answers"}], "citations": []})
     monkeypatch.setattr(service, "start", lambda *args, **kwargs: pytest.fail("Research must not start after a refusal"))
     assert execute._research_start(venture_id)["action_started"] is False
-    stale = append_message(venture_id, role="assistant", kind="confirmation", body_md="Your saved research choice.",
-        actions=[{"label": "Start research", "confirmation": {"action": "research.start", "resulting_state": {}}}])
+    catalog = client.get(f"/ventures/{venture_id}/chat/conversations").json()
+    with founder_chat(catalog):
+        stale = append_message(venture_id, role="assistant", kind="confirmation", body_md="Your saved research choice.",
+            actions=[{"label": "Start research", "confirmation": {"action": "research.start", "resulting_state": {}}}])
+    if default := catalog.get("default_conversation_id"):
+        assert stale["conversation_id"] == default
+        wrong_chat = client.post(f"/ventures/{venture_id}/chat/confirm", json={"action": "research.start",
+            "message_id": stale["id"], "conversation_id": catalog["legacy_conversation_id"]})
+        assert wrong_chat.status_code == 409 and wrong_chat.json()["detail"]["error"]["code"] == "chat_confirmation_not_found"
+    changed = client.post(f"/ventures/{venture_id}/chat/confirm", json={
+        "action": "research.start", "message_id": stale["id"], "payload": {"audience": audience}})
+    assert changed.status_code == 409 and changed.json()["detail"]["error"]["code"] == "chat_confirmation_changed"
     response = client.post(f"/ventures/{venture_id}/chat/confirm",
         json={"action": "research.start", "message_id": stale["id"], "idempotency_key": "refused-research"})
     assert response.status_code == 200, response.text
     assert response.json()["confirmed_action"]["state"] == "not_started"
-    saved = next(message for message in list_messages(venture_id) if message["id"] == stale["id"])
+    with founder_chat(catalog):
+        saved = next(message for message in list_messages(venture_id) if message["id"] == stale["id"])
     assert saved["actions"][0]["confirmation"]["state"] == "not_started"
 
 
@@ -292,14 +327,17 @@ def test_research_dispatch_failure_preserves_queue_uncertainty(venture, monkeypa
     assert reply["action_started"] is expected
     assert queued == (["saved-research"] if outcome == "queued" else [])
     assert any(action.get("action") == "status" for action in reply["actions"])
-    stale = append_message(venture_id, role="assistant", kind="confirmation", body_md=f"Your saved research choice for {audience}.",
-        actions=[{"label": "Start research", "confirmation": {"action": "research.start", "resulting_state": {}}}])
+    catalog = client.get(f"/ventures/{venture_id}/chat/conversations").json()
+    with founder_chat(catalog):
+        stale = append_message(venture_id, role="assistant", kind="confirmation", body_md=f"Your saved research choice for {audience}.",
+            actions=[{"label": "Start research", "confirmation": {"action": "research.start", "resulting_state": {}}}])
     response = client.post(f"/ventures/{venture_id}/chat/confirm",
         json={"action": "research.start", "message_id": stale["id"], "idempotency_key": "failed-dispatch"})
     assert response.status_code == 200, response.text
     state = "starting" if expected is None else "started" if expected else "not_started"
     assert response.json()["confirmed_action"]["state"] == state
-    saved = next(message for message in list_messages(venture_id) if message["id"] == stale["id"])
+    with founder_chat(catalog):
+        saved = next(message for message in list_messages(venture_id) if message["id"] == stale["id"])
     assert saved["actions"][0]["confirmation"]["state"] == state
     if expected is None:
         replay = client.post(f"/ventures/{venture_id}/chat/confirm",
@@ -438,7 +476,7 @@ def test_production_build_research_next_step_scenario(venture, offer, audience, 
     assert response.status_code == 200, response.text
     assert primary(response.json())["action"] == "startup.review"
     next_step = send(client, vid, "What should I do next?")
-    assert_find_customers_next_step(next_step)
+    assert_build_next_step(next_step)
     response = client.post(f"/ventures/{vid}/chat/confirm", json={"action": "startup.review"})
     assert response.status_code == 200, response.text
     assert response.json()["kind"] == "startup_review"
@@ -453,12 +491,14 @@ def build_guidance(client, venture_id):
     return founder_card_click(client, venture_id, {}, {"action": "build.prepare"}, "build-guidance")
 
 
-def assert_find_customers_next_step(reply):
+def assert_build_next_step(reply):
     from app.core.local_mode import is_local
 
     assert reply["kind"] == "next_moves"
     if is_local():
-        assert [action["action"] for action in reply["actions"]] == ["gtm.find"]
+        [move] = reply["actions"]
+        assert move["action"] == "startup.review" and move["label"] == "Review your answers here"
+        assert not move.get("confirmation") and not reply.get("action_started")
     else:
         assert len(reply["actions"]) >= 2
 
@@ -482,7 +522,6 @@ def finish_answers(vid):
     ("Share family recipes", "Home cooks", "Recipes get lost between generations"),
 ])
 def test_build_card_review_click_and_completed_review_continue_without_paid_work(venture, monkeypatch, offer, audience, problem):
-    from app.chat import build_path
     from app.db.models import Job
     from app.research import service
     from app.state import db
@@ -499,7 +538,7 @@ def test_build_card_review_click_and_completed_review_continue_without_paid_work
     assert response.json()["kind"] == "startup_review" and not response.json()["actions"]
     assert startup_review.get(vid)["complete"] is False
     proactive = send(client, vid, "What should I do next?")
-    assert_find_customers_next_step(proactive)
+    assert_build_next_step(proactive)
     assert finish_answers(vid)["complete"]
     for enabled in (True, False):
         if not enabled:
@@ -521,7 +560,7 @@ def test_build_card_review_click_and_completed_review_continue_without_paid_work
     ("Organize weekend hikes", "Local walking groups", "Finding a suitable shared route takes too long"),
 ])
 def test_completed_or_disabled_review_disagreement_advances_without_recursion(venture, monkeypatch, offer, audience, problem):
-    from app.chat import build_path, execute
+    from app.chat import execute
     from app.db.models import Venture
     from app.state import db
     from app.ventures import build_prerequisites, startup_review, state_brief
@@ -590,11 +629,13 @@ def test_research_offers_list_every_prerequisite_before_quoting_or_starting(vent
     monkeypatch.setattr(service, "start", lambda *args, **kwargs: pytest.fail("started before prerequisites"))
     monkeypatch.setattr(failed_jobs, "latest_failed", lambda *args: {"kind": "research.deep", "code": "research_provider_failed"})
 
+    catalog = client.get(f"/ventures/{vid}/chat/conversations").json()
     replies = [build_path.research_card(vid), execute._research_start(vid),
         failed_jobs.prepare(vid, "research.deep"),
-        journey.guided_answer(vid, {"next_step": {"chat_action": "research.start"}}, {"state": "idle"}),
-        append_message(vid, role="assistant", body_md=f"Want me to research {offer.lower()}?",
-            actions=[{"label": "Research", "action": "research", "style": "primary"}])]
+        journey.guided_answer(vid, {"next_step": {"chat_action": "research.start"}}, {"state": "idle"})]
+    with founder_chat(catalog):
+        replies.append(append_message(vid, role="assistant", body_md=f"Want me to research {offer.lower()}?",
+            actions=[{"label": "Research", "action": "research", "style": "primary"}]))
     for action in ("research", "research.prepare"):
         response = client.post(f"/ventures/{vid}/chat/confirm", json={"action": action})
         assert response.status_code == 200, response.text
@@ -608,14 +649,16 @@ def test_research_offers_list_every_prerequisite_before_quoting_or_starting(vent
         assert "open question" in reply["body_md"] and "confirm your idea summary" in reply["body_md"]
         assert not any(action.get("confirmation") for action in reply["actions"])
 
-    stale = append_message(vid, role="assistant", kind="confirmation", body_md="Your saved research quote.",
-        actions=[{"label": "Do it", "confirmation": {"action": "research.start", "resulting_state": {}}}])
+    with founder_chat(catalog):
+        stale = append_message(vid, role="assistant", kind="confirmation", body_md="Your saved research quote.",
+            actions=[{"label": "Do it", "confirmation": {"action": "research.start", "resulting_state": {}}}])
     for nonce in ("first-refusal", "retry-refusal"):
         response = client.post(f"/ventures/{vid}/chat/confirm", json={"action": "research.start", "message_id": stale["id"],
             "idempotency_key": nonce})
         assert response.status_code == 200, response.text
         assert response.json()["confirmed_action"]["state"] == "not_started"
-        saved = next(message for message in list_messages(vid) if message["id"] == stale["id"])
+        with founder_chat(catalog):
+            saved = next(message for message in list_messages(vid) if message["id"] == stale["id"])
         assert saved["actions"][0]["confirmation"]["state"] == "not_started"
     assert finish_answers(vid)["complete"]
     blocked = build_path.research_card(vid)
@@ -639,7 +682,8 @@ def test_research_offers_list_every_prerequisite_before_quoting_or_starting(vent
     def fail_start(*args, **kwargs):
         raise RuntimeError("research_provider_unavailable")
     monkeypatch.setattr(service, "start", fail_start)
-    fresh = append_message(vid, role="assistant", body_md=ready["body_md"], kind=ready["kind"], actions=ready["actions"])
+    with founder_chat(catalog):
+        fresh = append_message(vid, role="assistant", body_md=ready["body_md"], kind=ready["kind"], actions=ready["actions"])
     response = client.post(f"/ventures/{vid}/chat/confirm", json={"action": "research.start", "message_id": fresh["id"],
         "idempotency_key": "provider-refusal"})
     assert response.status_code == 200, response.text

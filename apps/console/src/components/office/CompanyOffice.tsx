@@ -14,6 +14,7 @@ import { appRouteVentureId, resumeAppRoute } from "@/lib/appResume";
 import { historyGroups, type ChatHistoryItem, type ChatConversationPatch } from "@/lib/chatConversations";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 import styles from "./CompanyOffice.module.css";
+import { BrowserDraft } from "./BrowserDraft";
 import { CompanyHome, CompanyHomeContext, HOME_TABS, type HomeTab } from "./CompanyHome";
 
 const DEFAULT_SIDEBAR_WIDTH = 420;
@@ -283,9 +284,13 @@ export function CompanyOffice({ ventureId, pathname, standalone = false, onSetti
   }
   function runCommand(index: number) { closePalette(); shown[index]?.run(); }
   function go(next: HomeTab) { setSelected(next); router.push(`${homeHref}${next === "home" ? "" : `?office=${next}`}`); }
-  // The chat stays mounted under the company tabs (as in #1248); from other pages these only open it.
   async function newChat() {
-    if (!ventureId) { document.getElementById("entry-message")?.focus(); return; }
+    if (!ventureId) {
+      const entry = document.getElementById("entry-message");
+      if (entry) entry.focus();
+      else nativeRouter.push("/new?fresh=1");
+      return;
+    }
     if (history.busy || !await history.newConversation?.()) return;
     setSelected("");
     setArchived(false);
@@ -294,8 +299,9 @@ export function CompanyOffice({ ventureId, pathname, standalone = false, onSetti
   }
   function openHistory(id: string) {
     setSelected(id);
+    // The chat stays mounted on subpages. Select before navigation can retire its route.
+    window.dispatchEvent(new CustomEvent("supymem:chat-jump", { detail: { id } }));
     if (!chatFirst) nativeRouter.push(homeHref);
-    if (onHome) window.dispatchEvent(new CustomEvent("supymem:chat-jump", { detail: { id } }));
   }
   function openDepartment(name: string) { router.push(`${homeHref}?office=departments&department=${encodeURIComponent(name)}`); }
   function grabDepartment(name: string, event: ReactPointerEvent<HTMLElement>, intent: "add" | "remove") {
@@ -457,6 +463,8 @@ export function CompanyOffice({ ventureId, pathname, standalone = false, onSetti
             return <button key={item.id} type="button" className="cos-row" data-sidebar-slot={item.id} aria-current={pathname.replace(/\/$/, "") === href ? "page" : undefined} onClick={() => router.push(href)}>{item.label}</button>;
           })}
         </nav>
+        {local && ventureId && <Link className="cos-row" href={`${homeHref}/builds`} aria-current={pathname === `${homeHref}/builds` ? "page" : undefined}>Builds</Link>}
+        {local && ventureId && <BrowserDraft ventureId={ventureId} key={ventureId} name={state.data.name} currentIdea={state.data.currentIdea} />}
         <Link className="cos-row" href={ventureId ? `${homeHref}/guide` : "/guide"} aria-label="How to use Supymem" aria-current={/\/guide\/?$/.test(pathname) ? "page" : undefined} data-usage-control="guide_nav">How to use Supymem</Link>
         <hr className="cos-rule" />
         <nav className="cos-history" aria-label="Chat history">

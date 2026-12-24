@@ -27,8 +27,11 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
+
+if TYPE_CHECKING:
+    import httpx
 
 MAX_REDIRECTS = 5
 
@@ -38,7 +41,7 @@ MAX_REDIRECTS = 5
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 
-def _blocked_reason(ip: ipaddress._BaseAddress) -> Optional[str]:
+def _blocked_reason(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> Optional[str]:
     if os.environ.get("SUPYMEM_MODE", "").strip().lower() == "local" and str(ip) == "168.63.129.16":
         return "a platform service"
     if ip.is_loopback:
@@ -111,7 +114,7 @@ def _vet(url: str) -> tuple[Optional[str], Optional[str]]:
         if reason:
             return f"refusing to fetch {host} ({ip}): {reason}", None
         if pin is None:
-            pin = raw
+            pin = raw if isinstance(raw, str) else str(ip)
     if pin is None:
         return f"could not resolve {host}: no addresses", None
     return None, pin
@@ -126,7 +129,7 @@ def check_url(url: str) -> Optional[str]:
     return _vet(url)[0]
 
 
-def _pinned(url: str, ip: str) -> tuple[str, dict, dict]:
+def _pinned(url: str, ip: str) -> tuple[str, dict[str, str], dict[str, str]]:
     """Rewrite `url` so the client connects to `ip` while presenting the original name.
 
     Returns (request_url, headers, extensions): the URL carries the vetted address so the
@@ -136,6 +139,8 @@ def _pinned(url: str, ip: str) -> tuple[str, dict, dict]:
     """
     parts = urlsplit(url)
     host = parts.hostname
+    if not host:
+        raise ValueError("url has no host")
     addr = f"[{ip}]" if ":" in ip else ip
     userinfo, _, _ = parts.netloc.rpartition("@")
     netloc = (f"{userinfo}@" if userinfo else "") + addr
@@ -148,7 +153,7 @@ def _pinned(url: str, ip: str) -> tuple[str, dict, dict]:
     return request_url, {"Host": host_header}, extensions
 
 
-def pin_request(request) -> None:
+def pin_request(request: httpx.Request) -> None:
     """Vet and pin an HTTPX request without changing its body or authentication."""
     url = str(request.url)
     reason, pin = _vet(url)
@@ -161,7 +166,8 @@ def pin_request(request) -> None:
         request.extensions.update(extensions)
 
 
-def get_checked(client, url: str, *, max_redirects: int = MAX_REDIRECTS, https_only: bool = False):
+def get_checked(client: httpx.Client, url: str, *, max_redirects: int = MAX_REDIRECTS,
+                https_only: bool = False) -> httpx.Response:
     """GET `url`, validating and pinning the address before every hop.
 
     `client` must be built with `follow_redirects=False`; redirects are walked here so each

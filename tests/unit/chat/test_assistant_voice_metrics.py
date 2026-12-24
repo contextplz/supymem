@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tests.company_os_harness import load_company_os_app
 
 
-def test_normalize_assistant_dashes_and_fallback_voice():
+@pytest.mark.parametrize("mode", ["local", "hosted"])
+def test_normalize_assistant_dashes_and_fallback_voice(monkeypatch, mode):
+    monkeypatch.setenv("SUPYMEM_MODE", mode)
     load_company_os_app()
     from app.chat.assistant import (
         _fallback_answer,
@@ -32,7 +36,12 @@ def test_normalize_assistant_dashes_and_fallback_voice():
     gmail = _fallback_answer("Is my Gmail connected?", brief)
     wait = _fallback_answer("Show me how the waitlist is doing.", brief)
     assert "\u2013" not in gmail and "\u2014" not in gmail
-    assert "Gmail is connected" in gmail
+    if mode == "local":
+        # A hosted mailbox in the brief cannot establish local mailbox access.
+        assert "Gmail is connected" not in gmail
+        assert "**Read replies** · Off" in gmail and "**Send email** · Off" in gmail
+    else:
+        assert "Gmail is connected" in gmail
     assert "signup(s) recorded right now" not in wait
     assert "no consented requests" in wait.lower()
     brief["website"] = {"url": "https://labhire.example.test/", "live": True,

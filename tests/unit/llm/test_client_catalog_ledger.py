@@ -17,7 +17,7 @@ from pydantic import SecretStr
 
 
 @pytest.fixture
-def config(monkeypatch):
+def config(monkeypatch, standalone_gateway):
     monkeypatch.setenv("MODEL_ROUTING_OVERRIDES", '{"*":{"model":"sol-deploy","catalog_model":"gpt-6.1-sol"}}')
     monkeypatch.setattr(sole, "resolve_override", lambda *args, **kwargs: None)
     return ProviderConfig(provider="azure_foundry", source="platform_default",

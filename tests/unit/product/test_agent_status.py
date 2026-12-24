@@ -29,7 +29,10 @@ def windows_tool(monkeypatch, tmp_path, domain):
     monkeypatch.chdir(tmp_path)
     (tmp_path / binary.name).write_bytes(b'ignore current directory')
     monkeypatch.setenv('PATH', f'.:{tmp_path}:{install}')
-    monkeypatch.setattr(sys, 'platform', 'win32')
+    # Simulate Windows tool discovery without switching the host's file-handle API.
+    windows = SimpleNamespace(platform='win32')
+    monkeypatch.setattr(agent_status, 'sys', windows)
+    monkeypatch.setattr(owned_coding, 'sys', windows)
     monkeypatch.setattr(owned_coding, '_windows_acl_safe', lambda path: True, raising=False)
     return binary
 
@@ -743,8 +746,16 @@ from tests.coding_tool_fixtures import private_test_install
 private_test_install(MonkeyPatch(), Path({str(tmp_path.parent)!r}))
 if sys.platform == 'linux':
     ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
-agent_status._PROBE_TIMEOUT_SECONDS = .3
+# macOS may spend over 300 ms launching a newly created interpreter script.
+# Keep the synthetic timeout below the two-second prompt-stop assertion.
+agent_status._PROBE_TIMEOUT_SECONDS = 1.1
 errors = []
+stopped = []
+stop = agent_status._stop_probe
+def record_stop(process):
+    stopped.append(process.pid)
+    stop(process)
+agent_status._stop_probe = record_stop
 def probe():
     try:
         agent_status._probe({str(binary)!r}, ['status'])
@@ -778,6 +789,7 @@ for process_id in json.loads(Path({str(pids)!r}).read_text()):
 assert stopped_promptly
 assert unrelated_alive
 assert errors == ['coding_status_unavailable']
+assert len(stopped) == 1, 'a closed connection check must never signal the same process group twice'
 if {shutdown!r}:
     try: agent_status._probe({str(binary)!r}, ['--version'])
     except ValueError: pass

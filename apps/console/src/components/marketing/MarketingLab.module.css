@@ -140,14 +140,7 @@
   box-shadow: 0 0 0 3px rgba(34, 139, 74, 0.1);
 }
 
-.connectionHeading {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.connectionHeading img { object-fit: contain; flex: none; }
-.connectionHeading h3 { margin: 0; font-size: 1rem; }
+.connectionHeading { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
 .connectionBadge { color: #176534; background: #eaf8ee; border-color: #91cba5; }
 .connectionTile button:focus-visible { outline: 2px solid var(--accent, #111); outline-offset: 3px; }
 

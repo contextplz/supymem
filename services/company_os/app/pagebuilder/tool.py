@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 from html import escape
 from pathlib import Path
@@ -153,18 +154,19 @@ def signup_differences(files, inputs: PageInput):
                     result.setdefault(selector, []).append(values)
                 return {selector: sorted(values, key=lambda item: json.dumps(item, sort_keys=True))
                     for selector, values in result.items()}
+            def describe(attrs, key):
+                return "absent" if key not in attrs else "present" if key == "checked" else json.dumps(attrs[key])
+
             expected_controls, actual_controls = controls(expected), controls(actual)
             for selector in sorted(expected_controls.keys() | actual_controls.keys()):
                 wanted, found = expected_controls.get(selector, []), actual_controls.get(selector, [])
                 if len(wanted) != len(found):
                     differences.append(f"{selector}: expected {len(wanted)} control, found {len(found)}")
-                for wanted_attrs, found_attrs in zip(wanted, found):
+                for wanted_attrs, found_attrs in zip(wanted, found, strict=False):
                     for key in sorted(wanted_attrs.keys() | found_attrs.keys()):
                         if (key in wanted_attrs) == (key in found_attrs) and wanted_attrs.get(key) == found_attrs.get(key):
                             continue
-                        def describe(attrs):
-                            return "absent" if key not in attrs else "present" if key == "checked" else json.dumps(attrs[key])
-                        differences.append(f"{selector}.{key}: expected {describe(wanted_attrs)}, found {describe(found_attrs)}")
+                        differences.append(f"{selector}.{key}: expected {describe(wanted_attrs, key)}, found {describe(found_attrs, key)}")
             for tag, attrs, parents in actual.elements:
                 if tag in {"script", "iframe", "object", "embed", "base", "meta"} and (
                         tag != "meta" or "http-equiv" in attrs and (attrs.get("http-equiv") or "").lower() != "content-security-policy"):
@@ -382,6 +384,19 @@ def _start_order(venture_id, order):
 
 
 def prepare_job(job_id, caller=None, *, payload=None):
+    from app.config import data_root
+    from app.core.local_process import check_private, file_lock, open_private
+
+    # Chat and the worker can see the same job as soon as it commits. Share one
+    # brief and one order across processes. Release before starting the coding tool.
+    fd = open_private(data_root() / "page-build.lock", os.O_RDWR | os.O_CREAT)
+    with os.fdopen(fd, "r+b") as lock:
+        check_private(lock)
+        with file_lock(lock):
+            return _prepare_job(job_id, caller, payload)
+
+
+def _prepare_job(job_id, caller, payload):
     from app.admin.authn import CallerContext
     from app.build import device_orders
     from app.core.jobs import FatalError
@@ -634,7 +649,7 @@ def review_tool_source(job_id, inputs, plan, grounding, *, deadline=None, review
                 raise FatalError("pagebuilder_call_budget_exhausted")
             metadata["stage"] = available[len(parts) - 1 if parts else 0]
             if parts:
-                metadata["batches"] = dict(zip(available, parts))
+                metadata["batches"] = dict(zip(available, parts, strict=False))
         doc["tool_build"]["source_review"] = metadata
         return metadata, prompt
     chosen, prompt = runtime.mutate(job_id, None, choose)

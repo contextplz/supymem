@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
 import { FounderUIContext } from "@/lib/founderUI";
 import { cx } from "@/lib/cx";
-import { renderLightMd } from "@/lib/chatMarkdown";
+import { renderChatReply, renderLightMd } from "@/lib/chatMarkdown";
 import styles from "./ChatDock.module.css";
 
 export function ChatPanel({ panel = true, className, ...props }: ComponentProps<"div"> & { panel?: boolean }) {
@@ -25,9 +25,9 @@ export function ChatWorking({ waitingLonger = false }: { waitingLonger?: boolean
   </div>;
 }
 
-export function ChatMessageText({ text, ...props }: ComponentProps<"div"> & { text: string }) {
+export function ChatMessageText({ text, assistant = false, ...props }: ComponentProps<"div"> & { text: string; assistant?: boolean }) {
   // React rewrites innerHTML when its wrapper changes, even when the text is unchanged.
-  const html = useMemo(() => ({ __html: renderLightMd(text) }), [text]);
+  const html = useMemo(() => ({ __html: assistant ? renderChatReply(text) : renderLightMd(text) }), [text, assistant]);
   return <div {...props} dangerouslySetInnerHTML={html} />;
 }
 

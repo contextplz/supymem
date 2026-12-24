@@ -3,6 +3,17 @@ import json
 
 from desktop_runtime.offline import connect
 
+# The embedded build router keeps one journal namespace across local port changes.
+LOCAL_BUILD_GATEWAY = "http://127.0.0.1"
+
+
+def completed_build_receipt(receipt, order_id):
+    """Only settled workspace checks can expose a build result."""
+    return (isinstance(receipt, dict) and receipt.get("order_id") == order_id
+            and receipt.get("state") == "stopped" and receipt.get("task_verified") is True
+            and not any(receipt.get(key) for key in
+                        ("journal_unconfirmed", "actual_usage_unconfirmed", "effect_outcome_unconfirmed")))
+
 
 def _db():
     conn = connect()

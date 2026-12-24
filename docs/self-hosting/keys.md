@@ -104,13 +104,19 @@ Save, choose **Test your connection**, and switch on **Publish pages** in **Sett
 
 ## Coding tools
 
-On Windows, builds need a trusted git.exe on `PATH`. Install Git for Windows in a folder only you or your administrator can change (such as `C:\Program Files\Git`) and add its `cmd` folder to `PATH`. Restart Supymem, then choose **Check connection** under **Settings > Keys and connections > Coding tools**. You do not need Git just to open the installed app.
+To make a small private browser app without a coding subscription, open **Builds**, describe one task and choose **Build with my model**. Your configured model receives the request and may charge for usage.
 
-In **Settings > Keys and connections > Coding tools**, follow **How to sign in** with your own subscription login. Choose **Check connection**, then **Allow Charlie to use** your tool. See [which tools support builds](../../README.md#build-with-your-own-coding-tool).
+To use an existing coding account, connect its tool below. The tool chooses its model under that account’s usage limits. Changing the model in Supymem doesn’t change the model in your coding tool.
 
-Charlie decides when a build is the right next step and offers it. When you ask, Charlie writes the brief, starts your tool, watches it, checks the result and shows it. Your tool builds your landing pages, product, fixes and small tools on your laptop. Supymem does not write your code or silently use another builder. If no tool is connected, Charlie offers this setup step.
+1. In **Settings > Keys and connections > Coding tools**, open **How to sign in**. Install your tool’s command-line helper and sign in through that tool. In Terminal, use `codex login` for ChatGPT, `claude auth login` for Claude Code, `cursor-agent login` for Cursor or `opencode auth login` for OpenCode.
+2. Select **Re-detect coding tools**, review the location and turn on **Allow Charlie to use** for the tool you want. Choose **Check connection** to verify a new version. Allowing a tool starts no work.
+3. Ask Charlie to build a page or app, or pick the tool in **Builds**. Keep Supymem open. Watch or stop work in **Build activity**. Use **Open result folder** to see the files. The desktop app also offers **Open in Cursor** and **Open in VS Code** when it finds those editors. Opening a folder leaves the coding tool unchanged. Nothing is published automatically.
 
-Start with a static page or small local web app. Ask Charlie to split a larger product into smaller steps. Keep your app open, watch or stop work in **Build activity**, and choose **Open result folder** in your desktop app to see the files. Connecting a tool starts no work. Nothing is published unless you ask.
+**OpenCode** supports browser sign-in for OpenAI, Anthropic and GitHub Copilot. You can try [GitHub Copilot Free](https://opencode.ai/docs/providers/#copilot) within its model and usage limits. Choose GitHub Copilot during sign-in. Supymem requires OpenCode 2.2.5 or newer in the 2.x series and checks its default profile. Saved API keys or unsupported logins in that profile block builds. See [connection requirements and permissions](SECURITY_MODEL.md#connected-coding-tools).
+
+**Windows** supports static pages with a connected tool. Checking a runnable web app with that tool requires isolation that Windows builds do not yet provide. For a small browser app, choose **Build with my model**.
+
+Connected tools on Windows need a trusted git.exe on `PATH`. Install Git for Windows in a folder only you or your administrator can change, such as `C:\Program Files\Git`. Add its `cmd` folder to `PATH`, restart Supymem and choose **Check connection**. You do not need Git to open the installed app.
 
 **Data sent:** Your coding tool receives the brief and the files needed for your requested work. Its selected service may process that information under your own account. Keep unrelated private files out of your build folder.
 

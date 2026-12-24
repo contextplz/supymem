@@ -11,14 +11,14 @@ const text = node => typeof node === "string" ? node : [node?.props?.children].f
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const readyPage = { current: { state: "ready", job_id: "your-job", native_ready: true, candidates: [{ variant: 0 }] } };
 
-function harness(response, props) {
+function harness(response, props, saveBlob) {
   const states = [], refs = [], effects = [], calls = [], publications = [];
   let hook = 0;
   const exports = {};
   vm.runInNewContext(ts.transpileModule(readFileSync(join(__dirname, "LocalSiteControls.tsx"), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, {
-    exports, AbortController, URL, document: { createElement: () => ({ click() {} }) },
+    exports, AbortController,
     require(name) {
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name.endsWith("ErrorNotice")) return { ErrorNotice: "error" };
@@ -27,7 +27,8 @@ function harness(response, props) {
         useRef(initial) { const index = hook++; if (!(index in refs)) refs[index] = { current: initial }; return refs[index]; },
         useEffect(effect, deps) { const index = hook++; const previous = states[index]; if (!previous || deps.some((value, position) => value !== previous.deps[position])) { previous?.cleanup?.(); effects.push(() => { states[index] = { deps, cleanup: effect() }; }); } },
       };
-      if (name === "@/lib/client") return { api: async (path, init = {}) => { calls.push({ path, init }); return response(path, init); }, authenticatedFetch: async () => { throw new Error("not needed"); } };
+      if (name === "@/lib/saveBlob") return { saveBlob };
+      if (name === "@/lib/client") return { api: async (path, init = {}) => { calls.push({ path, init }); return response(path, init); }, authenticatedFetch: response };
       throw new Error(name);
     },
   });
@@ -181,3 +182,38 @@ test("changing your venture discards an earlier publication response", async () 
   await settle();
   assert.equal(app.publications.length, 0);
 });
+
+for (const [kind, filename] of [["HTML", "landing.html"], ["ZIP", "landing-page.zip"]]) {
+  test(`Website saves ${kind} once and drops stale errors after switching ventures`, async () => {
+    const data = new Blob(["saved page"]);
+    const saves = [];
+    let finish;
+    const app = harness(path => path.includes("/export.")
+      ? { ok: true, blob: async () => data }
+      : { ok: true, data: path.endsWith("profile") ? readyPage : { ready: true } },
+      { ventureId: "one" }, (blob, name, current) => {
+        saves.push({blob, name, current});
+        return new Promise(resolve => { finish = resolve; });
+      });
+    const button = tree => nodes(tree).find(node => text(node) === `Export ${kind}`).props;
+    const start = button(await app.load());
+    start.onClick(); start.onClick();
+    await settle();
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].blob, data);
+    assert.equal(saves[0].name, filename);
+    assert.ok(saves[0].current());
+    assert.ok(button(app.render()).disabled);
+    finish(false);
+    await settle();
+    const error = () => nodes(app.render()).find(node => node.props.source === "site.local.publication").props.error;
+    assert.match(error(), /Could not save/);
+    button(app.render()).onClick();
+    await settle();
+    await app.load({ ventureId: "two" });
+    assert.equal(saves[1].current(), false);
+    finish(false);
+    await settle();
+    assert.equal(error(), "");
+  });
+}

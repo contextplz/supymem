@@ -52,6 +52,12 @@ export function Capabilities() {
     return () => { active.current = false; };
   }, []);
 
+  useEffect(() => {
+    if (!loading && typeof window !== "undefined" && window.location.hash) {
+      document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: "start" });
+    }
+  }, [loading]);
+
   async function toggle(item: Capability, on: boolean) {
     if (saving.current) return;
     saving.current = true;

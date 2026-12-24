@@ -20,6 +20,17 @@ aliases:
   openrouter/auto: default
 
 models:
+  # Standard text, 2026-12-17 https://developers.openai.com/api/docs/models/gpt-6.3-astra
+  gpt-6.3-astra:
+    input_per_mtok: 8.00
+    cached_input_per_mtok: 0.40
+    output_per_mtok: 40.00
+    cache_write_per_mtok: 10.00
+    long_context_threshold: 272000
+    long_input_per_mtok: 16.00
+    long_cached_input_per_mtok: 0.80
+    long_output_per_mtok: 60.00
+    long_cache_write_per_mtok: 20.00
   # Exact OpenAI Standard/nonregional text rates verified 2026-10-04:
   # https://developers.openai.com/api/docs/models/gpt-6-sol
   # Browser CUAI reserves at the cache-write upper rate; no discount or Fast tier.

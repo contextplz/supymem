@@ -180,3 +180,12 @@ test('scoreboard hides saved spend in two domains', () => {
     assert.doesNotMatch(text(view.render({ ventureId, data: value })), /Spent|\$3/);
   }
 });
+
+test('a stopped scan has no future review date or active testing label', () => {
+  const [ventureId, statement] = domains[0], saved = data(ventureId, statement);
+  saved.proposed_experiments = [];
+  Object.assign(saved.experiments[0], {state: 'blocked', result: null});
+  const body = text(harness().render({ventureId, data: saved}));
+  assert.match(body, /Scan stopped/);
+  assert.doesNotMatch(body, /Testing|Review by|Too early to tell/);
+});

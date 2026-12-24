@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.local_security import local_browser_origins
 from desktop_runtime import hosted, offline, pkce
 from desktop_runtime.device_gateway import UpstreamRejected
+from desktop_runtime.device_journal import LOCAL_BUILD_GATEWAY
 from desktop_runtime.crash_report import clear_crash_owner, pending_crash_summaries, report_error, save_crash_owner
 from desktop_runtime.local_http import valid_loopback_host
 
@@ -167,7 +168,7 @@ def create_bridge_app(*, transport: httpx.BaseTransport | None = None,
     native_token = os.environ.get("BRIDGE_NATIVE_TOKEN", "")
     if native_owned and len(native_token) < 32:
         raise ValueError("native_bridge_secret_required")
-    session = BridgeSession("http://127.0.0.1" if local_core is not None else _gateway())
+    session = BridgeSession(LOCAL_BUILD_GATEWAY if local_core is not None else _gateway())
     local = local_core is not None or hosted._is_local()
     allowed_origins = local_browser_origins() if local else {
         "https://app.supymem.com", "https://app.staging.supymem.com",
@@ -891,9 +892,7 @@ def create_bridge_app(*, transport: httpx.BaseTransport | None = None,
                     and order.get("device_id") == scope[2] and (order.get("native_stop") or {}).get("processes_stopped") is True
                     and order["native_stop"].get("task_verified") is True
                     and not order.get("stop_reconciliation_required") and not order.get("inference_reconciliation_required")
-                    and receipt.get("order_id") == order_id and receipt.get("state") == "stopped"
-                    and receipt.get("task_verified") is True
-                    and not any(receipt.get(key) for key in ("journal_unconfirmed", "actual_usage_unconfirmed", "effect_outcome_unconfirmed"))):
+                    and device_journal.completed_build_receipt(receipt, order_id)):
                 return receipt
             from core.artifact_policy import read_file
             from desktop_runtime.paths import data_root, venture_workspace_root
@@ -928,16 +927,20 @@ def create_bridge_app(*, transport: httpx.BaseTransport | None = None,
                     scope, venture_id, order_id, order.get("device_id"))
                 if receipt is not None:
                     receipt_scope = (scope[0], scope[1], order["device_id"])
-            if receipt and receipt_scope == scope and product_receipts.cleanup_pending(order, receipt):
+            if receipt and receipt_scope == scope and (product_receipts.cleanup_pending(order, receipt)
+                    or product_receipts.sync_pending(order, receipt)):
                 try:
                     receipt = product_receipts.reconcile(gateway, order, receipt,
                         lambda packet: device_journal.save(scope, venture_id, order_id, packet))
+                    if receipt.get("task_verified") and order.get("state") != "stopped":
+                        order = gateway.read()
                 except (ValueError, RuntimeError, OSError, sqlite3.Error):
                     pass
                 else:
                     if matching:
                         worker.last, worker.closed = dict(receipt), True
-                    return receipt
+                    if not receipt.get("task_verified"):
+                        return receipt
             if receipt is None and matching:
                 receipt = dict(worker.last)
             accepted = False

@@ -1,10 +1,11 @@
-"""Every journey milestone posts exactly one plain chat message with one next step."""
+"""Local milestones show a single chat receipt with usable next steps."""
 
 from __future__ import annotations
 
 import json
 import re
 
+import pytest
 from sqlalchemy import select
 
 from tests.integration.test_chat_first_idea_bridge import _chat_started_venture, client  # noqa: F401
@@ -32,38 +33,45 @@ def _once(venture_id, kind, post):
 def test_research_done(client, monkeypatch):  # noqa: F811
     from app.chat import milestone_hooks as h
     from app.research import service
-    from app.research.verdict import research_verdict
+    from app.research.execution import identifier
 
     vid = _chat_started_venture(client)
-    findings = {"source": [{"id": str(i), "category": "source", "evidence_kind": "search_excerpt"} for i in range(8)]}
-    monkeypatch.setattr(service, "get_dossier", lambda did: {"summary": {
-        "verdict": research_verdict("partial", findings, {}, None)}})
+    findings = [{"finding": f"Finding {i}", "url": f"https://example.com/source/{i}"} for i in range(4)]
+    monkeypatch.setattr(service, "get_dossier", lambda did: {
+        "venture_id": vid, "id": did, "state": "complete", "summary": {"founder_report": {"findings": findings}}})
     msg, actions = _once(vid, "research_ready", lambda: h.research_done({"_job_id": "j1", "venture_id": vid}))
-    assert "Research is ready." in msg.body_md and msg.body_md.count("\n- ") <= 3
-    assert actions[0]["label"] == "Read full report" and actions[1]["action"] == "plan.generate"
+    assert "research is ready" in msg.body_md and msg.body_md.count("\n- ") == 3
+    assert [item["href"] for item in json.loads(msg.citations_json) if "href" in item] == [
+        item["url"] for item in findings[:3]]
+    assert actions == [{"label": "Open full report", "kind": "research_report", "style": "primary",
+                        "href": f"/v/{vid}/research?dossier={identifier('j1')}"}]
 
 
-def test_plan_done(client, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("state", ["ready", "provisional", "missing"])
+def test_plan_done(client, monkeypatch, state):  # noqa: F811
     from app.chat import milestone_hooks as h
     from app.planning import compiler
 
+    def get_plan(pid):
+        if state == "missing":
+            raise KeyError(pid)
+        return {"proposal": {"milestones": [{}, {}]}, "estimate": {"total_upfront_credits": 40},
+                "provisional": state == "provisional"}
+
     vid = _chat_started_venture(client)
-    monkeypatch.setattr(compiler, "get_plan", lambda pid: {
-        "proposal": {"milestones": [{}, {}]}, "estimate": {"total_upfront_credits": 40}})
+    monkeypatch.setattr(compiler, "get_plan", get_plan)
     msg, actions = _once(vid, "plan_ready", lambda: h.plan_done({"_job_id": "j2", "venture_id": vid}))
-    assert "2 milestones" in msg.body_md and "about 40.00 credits" in msg.body_md
-    assert "review the plan before approving its execution" in msg.body_md
-    assert actions[0] == {"label": "Review plan", "href": f"/v/{vid}/plan", "style": "primary"}
-
-
-def test_plan_done_posts_even_when_details_fail(client, monkeypatch):  # noqa: F811
-    from app.chat import milestone_hooks as h
-    from app.planning import compiler
-
-    vid = _chat_started_venture(client)
-    monkeypatch.setattr(compiler, "get_plan", lambda pid: (_ for _ in ()).throw(RuntimeError("boom")))
-    msg, actions = _once(vid, "plan_ready", lambda: h.plan_done({"_job_id": "j3", "venture_id": vid}))
-    assert "Your plan is ready" in msg.body_md and actions[0]["label"] == "Review plan"
+    assert "credits" not in msg.body_md and "Background preparation" not in msg.body_md
+    if state == "provisional":
+        assert "provisional" in msg.body_md and "missing research" in msg.body_md
+        assert actions == [{"label": "Review missing research", "href": f"/v/{vid}/research", "style": "primary"}]
+        return
+    assert actions == [{"label": "Review plan", "action": "plan.approve", "style": "primary",
+                        "payload": {"run": False}}]
+    if state == "missing":
+        assert "ready for review" in msg.body_md and "milestones" not in msg.body_md
+    else:
+        assert "2 milestones" in msg.body_md and "No tasks from this plan have started" in msg.body_md
 
 
 def test_first_look_ready(client):  # noqa: F811
@@ -71,9 +79,9 @@ def test_first_look_ready(client):  # noqa: F811
 
     vid = _chat_started_venture(client)
     msg, actions = _once(vid, "first_look_ready", lambda: h.first_look_ready(vid, "sv1"))
-    assert [a["label"] for a in actions] == ["Open waitlist", "Rewrite", "Open preview"]
+    assert [a["label"] for a in actions] == ["Open waitlist", "Rewrite", "Show my website here"]
     assert actions[0]["confirmation"]["action"] == "waitlist.enable"
-    assert actions[2] == {"label": "Open preview", "href": f"/v/{vid}/site", "style": "secondary"}
+    assert actions[2] == {"label": "Show my website here", "action": "site.preview", "style": "secondary"}
 
 
 def test_research_and_plan_failure_post_retry(client):  # noqa: F811
@@ -90,7 +98,10 @@ def test_research_and_plan_failure_post_retry(client):  # noqa: F811
                 session.commit()
         msg, actions = _once(vid, f"{path}_failed", post)
         assert code not in msg.body_md and msg.body_md.startswith("<!--employee:")  # plain copy, spoken by Charlie
-        assert actions[0] == {"label": label, "action": "job.retry", "payload": {"kind": kind}, "style": "primary"}
+        if path == "research":
+            assert actions[0]["href"] == f"/v/{vid}/research"
+        (retry,) = [a for a in actions if a.get("action") == "job.retry"]
+        assert retry == {"label": label, "action": "job.retry", "payload": {"kind": kind}, "style": "primary"}
         (explain,) = [a for a in actions if a.get("action") == "blocker.explain"]
         assert explain["payload"] == {"code": "job_failed", "job_kind": kind, "job_code": code}
         (alternative,) = [a for a in actions if a.get("action") == "recovery.alternative"]
@@ -104,7 +115,7 @@ def test_task_completion_posts_once_and_scrubs(client):  # noqa: F811
     msg, actions = _once(vid, "task_run", lambda: _chat(
         vid, "tsk_1", "Finished **X**. Saved at /Users/me/repo/note.md via http://localhost:8000/x",
         None, actions=[{"label": "Open work", "href": f"/v/{vid}/tasks", "style": "secondary"}], once=True))
-    assert actions[0]["label"] == "Open work"
+    assert actions == [{"label": "Show status here", "action": "status", "style": "secondary"}]
 
 
 def test_fatal_plan_compile_job_failure_fires_the_retry_milestone(client):  # noqa: F811

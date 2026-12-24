@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from tests.company_os_harness import company_os_test_client, load_company_os_app
 
@@ -382,6 +381,12 @@ def test_windows_directory_acl_preserves_data_and_rejects_foreign_owners_and_lin
     local_windows.private_directory(root)
     assert opened[-1] == 0x60080
     assert validated[-1] == {"directory": True}
+    functions["CreateDirectoryW"] = lambda *_: False
+    monkeypatch.setattr(local_windows.ctypes, "get_last_error", lambda: 183, raising=False)
+    monkeypatch.setattr(local_windows.ctypes, "WinError", lambda code: FileExistsError(code, "exists"), raising=False)
+    with pytest.raises(FileExistsError):
+        local_windows.private_directory(root, exist_ok=False)
+    assert saved.read_text() == domain
 
 
 def test_windows_local_storage_uses_native_permissions_and_locks(local_settings, monkeypatch):
@@ -440,15 +445,14 @@ def test_windows_local_storage_uses_native_permissions_and_locks(local_settings,
 
 
 @pytest.mark.parametrize("available", [False, True])
-def test_windows_wrapping_reference_preserves_recovery(local_settings, monkeypatch, available):
+def test_windows_wrapping_reference_preserves_recovery(vault_settings, monkeypatch, available):
     import base64
     import os
     from types import SimpleNamespace
     from app.core import local_secrets, local_windows
 
-    _, root, domain = local_settings
+    _, root, domain = vault_settings
     local_secrets.update_settings("smtp", {"host": "mail.example"}, {"password": domain + " private"})
-    local_secrets.read_settings("runtime")
     wrapping = (root / "local-key.bin").read_bytes()
     ciphertext = (root / "local-settings.json").read_bytes()
     reference = b"a" * 64
@@ -614,15 +618,26 @@ def local_settings(request, monkeypatch, tmp_path, isolate_app_imports):
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(root))
     monkeypatch.setenv("COMPANY_OS_SECRETS_ENV", str(root / ".env"))
     from app.api.local_settings import router
+    from app.core import local_secrets
 
+    # Keep synthetic credentials out of the developer's OS keychain.
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
     app = FastAPI()
     app.include_router(router)
     return company_os_test_client(app), root, request.param
 
 
+@pytest.fixture
+def vault_settings(local_settings, monkeypatch):
+    # Desktop reads only the disposable .env. A replay worker may normalize its
+    # own LLM_OFFLINE between reads, unrelated to the encrypted vault.
+    monkeypatch.setenv("SUPYMEM_DESKTOP_INSTANCE_ID", "test-vault")
+    return local_settings
+
+
 @pytest.mark.parametrize("section", ["smtp", "providers"])
-def test_unreadable_keys_are_named_only_after_key_storage_finishes_opening(local_settings, monkeypatch, section):
-    _client, root, domain = local_settings
+def test_unreadable_keys_are_named_only_after_key_storage_finishes_opening(vault_settings, monkeypatch, section):
+    _client, root, domain = vault_settings
 
     from app.api.local_settings import _field_states, _view
     from app.core import local_secrets
@@ -633,7 +648,9 @@ def test_unreadable_keys_are_named_only_after_key_storage_finishes_opening(local
     if section == "smtp":
         local_secrets.update_settings("smtp", {"host": "smtp.owner.test"}, {"password": domain + " private"})
         field = "password"
-        view = lambda: _view("smtp", local_secrets.read_settings("smtp"))
+
+        def view():
+            return _view("smtp", local_secrets.read_settings("smtp"))
     else:
         save_settings(provider="openai", base_url="https://api.openai.com/v1", api_key=domain + " private", models={"chat": "your-model"})
         field = "api_key"
@@ -890,6 +907,46 @@ def test_catalog_offers_connection_specific_help_and_conditional_fields(local_se
     assert sections["publishing"]["provider_urls"]["s3"].startswith("https://console.aws.amazon.com/")
     assert client.get("/local/settings/publishing").json()["missing"] == ["provider"]
     assert all(not field["required"] for field in publishing.values() if field.get("providers"))
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "openai_compatible"])
+def test_list_my_models_before_choosing_one_without_changing_settings(local_settings, monkeypatch, provider):
+    import httpx
+    from openai import _base_client
+    from app.core import providers_local
+    from llm_gateway import provider_foundry
+
+    client, _, _ = local_settings
+    client.app.include_router(providers_local.router)
+    seen = []
+
+    sdk_httpx = getattr(_base_client, "httpx", None) or _base_client.httpx2
+
+    def respond(request, transport=sdk_httpx):
+        seen.append((request.method, request.url.path))
+        return transport.Response(200, request=request, json={"object": "list", "data": [
+            {"id": name, "object": "model"} for name in
+            ("alpha", "test-private-value", "beta", "alpha", "bad id")]})
+
+    async def send(_, request, **kwargs):
+        return respond(request, httpx)
+
+    monkeypatch.setattr(provider_foundry, "_http_client",
+                        lambda hooks: sdk_httpx.AsyncClient(transport=sdk_httpx.MockTransport(respond)))
+    if provider == "anthropic":
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setenv("LLM_CASSETTE_MODE", "off")
+    monkeypatch.delenv("LLM_OFFLINE", raising=False)
+    before = client.get("/local/providers").json()
+    config = {"provider": provider, "api_key": "test-private-value"}
+    if provider == "openai_compatible":
+        config["base_url"] = "http://localhost:11434/v1"
+    result = client.post("/local/providers/models", json=config)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"models": ["alpha", "beta"]}
+    assert result.headers["cache-control"] == "no-store"
+    assert seen == [("GET", "/v1/models")]
+    assert client.get("/local/providers").json() == before
 
 
 def _assert_imported_provider_becomes_ready_after_saved_test(client, monkeypatch):
@@ -1464,11 +1521,10 @@ def test_settings_wrapping_key_migrates_to_keychain_without_loss(local_settings,
     assert local_secrets.get_secret("smtp", "password") == "test-only-password"
 
 
-def test_pending_credential_read_never_blocks_settings_or_overwrites_secrets(local_settings, monkeypatch):
-    _, root, domain = local_settings
+def test_pending_credential_read_never_blocks_settings_or_overwrites_secrets(vault_settings, monkeypatch):
+    _, root, domain = vault_settings
     from app.core import local_secrets
     local_secrets.update_settings("smtp", {"host": domain}, {"password": "test-only-password"})
-    local_secrets.read_settings("runtime")
     before = (root / "local-settings.json").read_bytes()
     monkeypatch.setattr(local_secrets, "_shell_material", lambda: None)
     assert local_secrets.read_settings("smtp")["values"] == {"host": domain}
@@ -1478,11 +1534,10 @@ def test_pending_credential_read_never_blocks_settings_or_overwrites_secrets(loc
     assert (root / "local-settings.json").read_bytes() == before
 
 
-def test_denied_legacy_wrapping_key_refuses_to_replace_the_encrypted_vault(local_settings):
-    _, root, domain = local_settings
+def test_denied_legacy_wrapping_key_refuses_to_replace_the_encrypted_vault(vault_settings):
+    _, root, domain = vault_settings
     from app.core import local_secrets
     local_secrets.update_settings("smtp", {"host": domain}, {"password": "old-test-password"})
-    local_secrets.read_settings("runtime")
     before = (root / "local-settings.json").read_bytes()
     (root / "local-key.bin").unlink()
     local_secrets._atomic_write(root / "local-key.keychain", b"1")
@@ -1684,3 +1739,22 @@ def test_backups_omit_wrapping_and_owner_keys_but_preserve_your_data(local_setti
         assert "data/local-key.bin" not in names
         assert "data/custom-owner.secret" not in names
         assert "data/notes.sqlite3" in names
+
+
+def test_keyless_model_needs_no_keychain(local_settings, monkeypatch):
+    from app.core import local_secrets, providers_local
+
+    monkeypatch.setattr(local_secrets, "_key", lambda *args, **kwargs: pytest.fail("No key to encrypt"))
+    providers_local.save_settings(provider="openai_compatible", base_url="http://127.0.0.1:11434/v1",
+                                  api_key="", models={"chat": "local-model"})
+    assert providers_local.load_local_config().deployment_pro == "local-model"
+    root = providers_local._root()
+    with providers_local._locked(root):
+        saved = providers_local._load(root)
+        saved["verified_probe"] = providers_local._probe_identity(
+            providers_local._effective("openai_compatible", saved))
+        providers_local._write(root, saved)
+    assert providers_local.configured_providers()["providers"]["openai_compatible"]["verified"]
+    updated = providers_local.save_settings(provider="openai_compatible", base_url="http://127.0.0.1:11434/v1",
+                                            api_key="", models={"chat": "different-model"})
+    assert not updated["providers"]["openai_compatible"]["verified"]

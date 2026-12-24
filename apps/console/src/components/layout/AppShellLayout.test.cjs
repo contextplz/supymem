@@ -70,7 +70,7 @@ test('local startup never renders sign-in while hosted startup keeps it across d
         operatorLogin: false, submitting: false, error: '', sessionSubject: undefined, pathname: '/',
         effectiveVentureId: undefined, accountPending: false, reconnecting: false,
         children: React.createElement('main', null, domain),
-        nativeSessionNeedsSignIn: () => true, CharlieMascot: () => React.createElement('img', {src: '/charlie/poster.png', alt: ''}),
+        nativeSessionNeedsSignIn: () => true, CharlieFace: () => React.createElement('img', {src: '/charlie/poster.png', alt: ''}),
         DesktopAccountConnection: () => React.createElement('button', null, 'Connect account'),
         PasswordResetForm: () => null, ErrorNotice: () => null, UsageTracker: () => null,
         reconnectInPlace() {}, doCognitoLogin() {}, setSessionAttempt() {},

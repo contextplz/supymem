@@ -17,7 +17,7 @@ import httpx
 import pytest
 from sqlalchemy import create_engine, select
 
-from tests.unit.test_local_mode import _owner_client, local_owner_app
+from tests.unit.test_local_mode import _owner_client, local_owner_app as local_owner_app
 
 
 @pytest.fixture(autouse=True)
@@ -315,6 +315,9 @@ def owner_mail(local_owner_app, monkeypatch, audience, request):
                  "SUPYMEM_IMAP_HOST", "SUPYMEM_IMAP_PORT", "SENDER_NAME", "SENDER_POSTAL_ADDRESS",
                  "SUPYMEM_PUBLIC_URL", "OUTREACH_UNSUB_SECRET"):
         monkeypatch.delenv(name, raising=False)
+    # Keep fixture keys in pytest's temporary directory, away from the host keychain.
+    from app.core import local_secrets
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **_: None)
     transport = MailTransport()
     transport.install(monkeypatch)
     install_default_handlers()
@@ -643,3 +646,49 @@ def test_mail_api_cannot_accept_guessed_recipient_metadata(owner_mail):
         assert contact.email == address and contact.email_confidence != "guess"
         assert not json.loads(contact.enrichment_json or "{}").get("email_route")
     assert owner_mail.transport.sent == []
+
+
+def test_mail_setup_chat_keeps_permissions_and_sign_in_separate(owner_mail):
+    """Opening mail setup must never contact a mailbox or claim the credentials were verified."""
+    owner_mail.switch("send_email", False)
+    owner_mail.switch("read_replies", True)
+    for question in ("Connect my inbox", "Is Gmail connected?", "Connect email", "Set up Outlook"):
+        card = owner_mail.chat(question)
+        assert "Read replies** · Allowed" in card["body_md"], card
+        assert "Send email** · Off" in card["body_md"]
+        assert "Test incoming mail" in card["body_md"]
+        assert "already connected" not in card["body_md"]
+        assert [a["href"] for a in card["actions"]] == ["/settings/local#smtp-title", "/settings/local/capabilities"]
+    owner_mail.settings(imap_host="")
+    missing = owner_mail.chat("Connect my Gmail")
+    assert "Incoming mail host" in missing["body_md"]
+    contact_id, _ = owner_mail.import_contact()
+    owner_mail.draft(contact_id)
+    blocked = owner_mail.chat("Any replies?")
+    assert any(a.get("href") == "/settings/local#smtp-title" for a in blocked["actions"]), blocked["actions"]
+    assert owner_mail.transport.logins == owner_mail.transport.reads == owner_mail.transport.sent == []
+
+
+def test_incoming_only_mailbox_reads_prior_thread_without_sending_or_marking_booked(owner_mail):
+    """Draft, interested reply and founder-confirmed booking are three distinct events."""
+    contact_id, address = owner_mail.import_contact()
+    draft, _ = owner_mail.draft(contact_id)
+    assert draft["state"] == "draft" and not owner_mail.transport.sent
+    owner_mail.switch("send_email", True)
+    owner_mail.send(draft)
+    assert len(owner_mail.transport.sent) == 1
+    root = str(owner_mail.transport.sent[0]["Message-ID"])
+    owner_mail.switch("send_email", False)
+    owner_mail.settings(host="", sender_name="", postal_address="")
+    assert owner_mail.switch("read_replies", True)["state"] == "ready"
+    owner_mail.transport.reply(address, "Yes, can we talk on Tuesday?", root)
+    receipt = owner_mail.chat("Any replies?")
+    result = owner_mail.view()
+    replies = [reply for reply in result["results"]["replies"] if reply["contact_id"] == contact_id]
+    assert len(replies) == 1 and "Tuesday" in replies[0]["body"], receipt
+    assert not any(row["booked_at"] for row in result["manual_outreach"] if row["id"] == contact_id)
+    owner_mail.chat("Any replies?")
+    assert len(owner_mail.transport.sent) == len(owner_mail.view()["results"]["replies"]) == 1
+    owner_mail.request("POST", owner_mail.journey + f"/prospects/{contact_id}/call-booked", {})
+    assert any(row["booked_at"] for row in owner_mail.view()["manual_outreach"] if row["id"] == contact_id)
+    assert len(owner_mail.transport.sent) == 1

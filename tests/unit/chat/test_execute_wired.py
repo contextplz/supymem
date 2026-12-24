@@ -460,9 +460,10 @@ def test_landing_page_actions_keep_event_loop_responsive(journey_db, monkeypatch
             record("confirm")
             assert session_id == "session-thread-check"
             assert kwargs["venture_id"] == data["vid"]
+            assert kwargs["person_id"] == data["actor"]
             assert kwargs["revision_id"] == "revision-thread-check"
             assert kwargs["start_research"] is False and kwargs["accept_validation"] is True
-            return {}
+            return {"session": {"project_intent": "startup"}}
 
         def estimate(venture_id, actor):
             record("estimate")
@@ -550,8 +551,10 @@ def test_build_me_my_startup_saves_chat_guidance_without_generic_task(env, audie
     reply = client.post(f"/ventures/{vid}/chat", json={"message": request})
     assert reply.status_code == 200, reply.text
     if is_local():
-        assert "Settings > Keys and connections > Coding tools" in reply.json()["body_md"]
-        assert reply.json()["actions"][0]["href"] == "/settings/local#coding-tools"
+        assert "I couldn’t start the build" in reply.json()["body_md"]
+        assert "check your model and spending limit" in reply.json()["body_md"]
+        assert [(a["href"], a["style"]) for a in reply.json()["actions"]] == [
+            ("/settings/local", "primary"), ("/settings/local#coding-tools", "secondary")]
         assert not any(action.get("confirmation") for action in reply.json()["actions"])
     else:
         assert reply.json()["actions"] == [{"label": "Review and confirm your idea", "action": "idea.review", "style": "primary"}]

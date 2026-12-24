@@ -452,11 +452,11 @@ async def _run_one(factory, job, running: set[tuple[str, int]], bulk_running=Non
                 await asyncio.to_thread(page_built, job.id)
     except RetryableError as exc:
         with factory() as session:
-            from app.core.ratelimit import RateLimitedJob
+            from app.core.ratelimit import RateLimitedJob, ScheduledBusy
 
             error = exc if isinstance(exc, RateLimitedJob) else RetryableError("provider_retryable:" + type(exc).__name__, retry_after_s=exc.retry_after_s)
             status = fail_job(session, job.id, error, **ownership)
-            if job.kind != "gtm.gmail.read" or not isinstance(error, RateLimitedJob):
+            if not isinstance(error, ScheduledBusy) and (job.kind != "gtm.gmail.read" or not isinstance(error, RateLimitedJob)):
                 _record_failure(session, job, str(error), status)
             if job.kind == "import.analyze":
                 from app.imports.runner import ImportRetry

@@ -306,7 +306,6 @@ def test_paid_offer_waits_for_the_named_or_unnamed_merchant(title, provider):
 
 
 def test_unnamed_paid_offer_saves_decision_without_requesting_stripe(client, monkeypatch):
-    from app.chat.store import list_messages
     from app.planning.store import enqueue_task
     from app.secrets import need
 
@@ -321,11 +320,13 @@ def test_unnamed_paid_offer_saves_decision_without_requesting_stripe(client, mon
     result = _run_queued_task(client, vid, task["id"])
     assert result["status"] == "needs_you"
     assert result["last_error"] == "needs_you:payments"
-    assert requested == []
     humans = client.get(f"/ventures/{vid}/human-tasks").json()["items"]
     held = next(row for row in humans if row["provider"] == "payments")
     assert held["category"] == "decision"
-    text = "\n".join(row["body_md"] for row in list_messages(vid))
+    chat = client.get(f"/ventures/{vid}/chat")
+    assert chat.status_code == 200, chat.text
+    assert requested == []
+    text = "\n".join(row["body_md"] for row in chat.json()["items"])
     assert "Choose the merchant" in text and "no payment credential was requested" in text
     assert "A secure form opened" not in text
     assert "Customer payment collection stays disabled" in text

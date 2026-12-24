@@ -4,12 +4,17 @@ export type ChatConversation = {
   pinned: boolean; archived: boolean; folder: string | null;
 };
 export type ChatConversationCatalog = {
-  venture_id: string; workspace_id: string; actor_id: string; legacy_conversation_id: string; items: ChatConversation[];
+  venture_id: string; workspace_id: string; actor_id: string; legacy_conversation_id: string; default_conversation_id?: string; items: ChatConversation[];
 };
 
 const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-const actorId = (subject: string) => ["founder", "local", "per_local000000"].includes(subject) ? "per_local000000" : subject;
+const localOwner = "per_local000000";
+const actorId = (subject: string) => ["founder", "local"].includes(subject) ? localOwner : subject;
+
+export function conversationDraftSubject(subject: string | null, local: boolean): string | undefined {
+  return local && subject && actorId(subject) === localOwner ? "founder" : subject || undefined;
+}
 
 export function chatConversationItem(value: unknown, venture: string, workspace: string): ChatConversation | null {
   if (!record(value) || !id(value.id) || value.venture_id !== venture || value.workspace_id !== workspace ||
@@ -26,6 +31,8 @@ export function chatConversationCatalog(value: unknown, venture: string, subject
   const items = value.items.map(item => chatConversationItem(item, venture, value.workspace_id as string));
   if (items.some(item => !item) || new Set(items.map(item => item!.id)).size !== items.length ||
       items.some(item => (item!.visibility === "legacy_shared") !== (item!.id === value.legacy_conversation_id))) return null;
+  if (value.default_conversation_id !== undefined && !items.some(item =>
+    item?.visibility === "private" && item.id === value.default_conversation_id && !item.archived)) return null;
   return {...value, items} as ChatConversationCatalog;
 }
 

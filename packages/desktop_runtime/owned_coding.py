@@ -124,6 +124,25 @@ def opencode_cli_environment(env: dict, scratch: Path) -> dict:
     return env
 
 
+def _opencode_sources(scratch: Path, config: dict) -> list[dict]:
+    """OpenCode 2 reports normalized sources in order. Require exactly our private configuration."""
+    def rules(policy):
+        actions = {"bash": "shell", "write": "edit", "apply_patch": "edit"}
+        return [{"action": actions.get(action, action), "resource": path, "effect": effect}
+            for action, rule in policy.items()
+            for path, effect in (rule.items() if isinstance(rule, dict) else [("*", rule)])]
+
+    providers = [{"action": "provider.use", "resource": "*", "effect": "deny"}]
+    providers.extend({"action": "provider.use", "resource": name, "effect": "allow"}
+                     for name in config["enabled_providers"])
+    agent = config["agent"]["supymem-build"]
+    info = {"update": "disable", "share": "disabled", "permissions": rules(config["permission"]),
+        "policies": providers, "agents": {"supymem-build": {"mode": "primary", "permissions": rules(agent["permission"])}},
+        "snapshots": False, "formatter": False, "lsp": False, "mcp": {}, "instructions": [], "plugins": []}
+    return [{"type": "directory", "path": str(scratch / "config")},
+            {"type": "document", "path": str(scratch / "opencode.json"), "info": info}]
+
+
 def _opencode_sandbox_failure(event: dict) -> bool:
     part = event.get("part")
     if event.get("type") != "tool_use" or not isinstance(part, dict):
@@ -224,6 +243,7 @@ def coding_failure_details(error: Exception, stage, *, provider=None) -> dict:
         "cleanup": "stopping your tool", "check": "checking your files", "freeze": "saving your checked files"}
     stage = stage if isinstance(stage, str) and stage in stages else "code"
     reason = {"coding_workspace_file_missing": "A required build file is missing.",
+        "coding_syntax_invalid": "A changed Python or JSON file has a syntax error. I restored the previous files.",
         "coding_sandbox_denied": "Your coding tool tried to change a protected file.",
         "coding_provider_not_installed": "Open Settings > Keys and connections > Coding tools. Turn Allow off, select Check connection, then turn Allow back on.",
         "coding_sign_in_required": "Sign in with your subscription, then open Settings > Keys and connections > Coding tools and choose Check connection.",
@@ -235,6 +255,9 @@ def coding_failure_details(error: Exception, stage, *, provider=None) -> dict:
             "Your build could not finish this step.")
     message = coding_connection_message(code, provider) or ("Your build stopped while " + stages[stage] + ". " + reason
         + " Open Build activity to review your saved files, then ask Charlie to retry.")
+    if code == "coding_project_unsupported":
+        message = ("I can handle basic package metadata only. I didn’t run your coding tool. "
+                   "For projects with scripts or dependencies, use your editor or ask for a separate prototype.")
     return {**details, "failure_stage": stage, "failure_code": code, "exception_type": exception_type, "message": message}
 
 
@@ -742,6 +765,7 @@ class OwnedCoding:
         self.failure_message = None
         self._temporary = None
         self._binary_identity = None
+        self._opencode_structured = False
         self._updated_version = None
 
     def stage_pagebuilder_reference(self, binding: dict, blob: bytes, deadline: float) -> None:
@@ -982,7 +1006,8 @@ class OwnedCoding:
                 raise ValueError("coding_provider_upgrade_required")
             return ".".join(match.groups())
         if self.provider == "opencode":
-            match = re.fullmatch(r"(?:opencode )?(\d+)\.(\d+)\.(\d+)", version)
+            self._opencode_structured = version.startswith("opencode v")
+            match = re.fullmatch(r"(?:opencode v?)?(\d+)\.(\d+)\.(\d+)", version)
             if not match or not opencode_supports_builds(tuple(map(int, match.groups()))):
                 raise ValueError("coding_provider_upgrade_required")
             return "opencode " + ".".join(match.groups())
@@ -992,7 +1017,7 @@ class OwnedCoding:
         return "codex-cli " + ".".join(match.groups())
 
     def _opencode_environment(self, binary: str, workspace: Path, env: dict, resources: ExitStack) -> dict:
-        from desktop_runtime.agent_status import _run_probe, opencode_logins
+        from desktop_runtime.agent_status import _run_probe, opencode_login_args, opencode_logins
 
         with directory_fd(workspace / ".tmp"):
             scratch = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="opencode-", dir=workspace / ".tmp")))
@@ -1007,15 +1032,21 @@ class OwnedCoding:
             "lsp": False, "formatter": False, "mcp": {}, "plugin": [], "instructions": [],
             "agent": {"supymem-build": {"mode": "primary", "permission": policy}}}
         try:
-            code, output = _run_probe(binary, ["auth", "list"], self.tracker, scratch, env, self._binary_identity)
-            methods, providers = opencode_logins(output) if not code else ([], [])
+            structured = self._opencode_structured
+            code, output = _run_probe(binary, opencode_login_args(structured), self.tracker, scratch, env, self._binary_identity)
+            methods, providers = opencode_logins(output, structured=structured) if not code else ([], [])
             if not providers or methods != ["oauth"] * len(providers):
                 raise ValueError
             config["enabled_providers"] = providers
             replace_file(scratch, "opencode.json", json.dumps(config).encode())
             env["OPENCODE_CONFIG"] = str(scratch / "opencode.json")
-            code, output = _run_probe(binary, ["debug", "config"], self.tracker, workspace, env, self._binary_identity)
+            args = ["--standalone", "debug", "config"] if structured else ["debug", "config"]
+            code, output = _run_probe(binary, args, self.tracker, workspace, env, self._binary_identity)
             effective = json.loads(output) if not code else None
+            if structured:
+                if effective != _opencode_sources(scratch, config):
+                    raise ValueError
+                return env
             if not isinstance(effective, dict):
                 raise ValueError
             for key in ("plugin", "mcp", "instructions"):
@@ -1041,10 +1072,12 @@ class OwnedCoding:
             return
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
-            try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
-                return
+            # Reap the exited leader before checking for remaining group members.
+            if process.poll() is not None:
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    return
             time.sleep(0.05)
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -1143,6 +1176,8 @@ class OwnedCoding:
         if self.provider == "opencode":
             try:
                 env = self._opencode_environment(binary, workspace, env, resources)
+                if self._opencode_structured:
+                    argv.insert(1, "--standalone")
             except ValueError as error:
                 if not self.loop_mode or str(error) != "coding_sandbox_denied":
                     raise
@@ -1169,7 +1204,7 @@ class OwnedCoding:
             next_authority_check = time.monotonic() + 5
             next_capture = time.monotonic() + .1
             failure_reported_at = None
-            drain_until = None
+            drain_remaining = None
             last_progress = started
             stream_offset, pending = 0, b""
             def emit_lines(final=False):
@@ -1217,7 +1252,13 @@ class OwnedCoding:
                 if getattr(process, "stderr", None) is not None:
                     reader.add(process.stderr, diagnostics)
                 while True:
-                    readable = reader.read(min(.05, deadline - time.monotonic())) if reader.pending else None
+                    before_read = time.monotonic()
+                    wait = min(.05, deadline - before_read)
+                    if drain_remaining is not None:
+                        wait = min(wait, drain_remaining)
+                    readable = reader.read(wait) if reader.pending else None
+                    if drain_remaining is not None:
+                        drain_remaining -= time.monotonic() - before_read
                     if readable is not None:
                         destination, chunk = readable
                         if output.tell() + diagnostics.tell() + len(chunk) > _MAX_OUTPUT:
@@ -1245,15 +1286,17 @@ class OwnedCoding:
                     if now >= deadline:
                         if not self.loop_mode:
                             raise ValueError("coding_cancelled_or_expired")
-                        timed_out = True
+                        # A terminal error can arrive while saving the last progress event.
+                        timed_out = not self.failure_message
                         break
                     if process.poll() is not None:
                         if not reader.pending:
                             break
-                        # shortcut: bound the drain if a descendant holds a pipe open; use owned pipe handles if that becomes common.
-                        if drain_until is None:
-                            drain_until = now + 1
-                        elif now >= drain_until:
+                        # Bound waits for inherited pipes. Saving buffered progress
+                        # takes time too, but only counts against the overall deadline.
+                        if drain_remaining is None:
+                            drain_remaining = 1.0
+                        elif drain_remaining <= 0:
                             raise ValueError("coding_provider_result_unconfirmed")
                     if not reader.pending:
                         time.sleep(.05)
@@ -1314,7 +1357,9 @@ class OwnedCoding:
                 outcome = {"outcome": "secret_detected"}
             if not self.loop_mode and outcome["outcome"] != "pass":
                 raise ValueError("coding_sandbox_denied" if outcome["outcome"] == "sandbox_denied" else "coding_provider_result_unconfirmed")
-        if self.cancelled() or not (timed_out or stalled) and time.monotonic() >= deadline or not self.authorize():
+        # Never accept late success. Keep the cause of a failed run even if cleanup ran long.
+        late_success = outcome["outcome"] == "pass" and time.monotonic() >= deadline
+        if self.cancelled() or late_success or not self.authorize():
             raise ValueError("coding_cancelled_or_expired")
         changes = {} if self.loop_mode else self._verify_changes(workspace, before)
         if not self.loop_mode and self.failure_message and not changes["changed_files"]:

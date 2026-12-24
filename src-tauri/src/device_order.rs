@@ -20,7 +20,7 @@ pub fn native_wire_capabilities() -> NativeWorkOrderCapabilities {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum OrderState { Pending, Approved, Claimed, WaitingForDevice, Cancelled, Stopped }
+pub enum OrderState { Pending, Approved, Claimed, WaitingForDevice, Cancelled, Stopped, Failed }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -668,7 +668,7 @@ pub fn validate_review(value: serde_json::Value, venture: &str, order: &str, dev
     let record: WorkOrder = serde_json::from_value(value).map_err(|_| "device_order_response_invalid")?;
     let rotated_recovery_view = record.device_id != device
         && (record.claimed_at.is_none()
-            && matches!(&record.state, OrderState::Pending | OrderState::Approved)
+            && matches!(&record.state, OrderState::Pending | OrderState::Approved | OrderState::Failed)
             || record.claimed_at.is_some()
             && matches!(&record.state, OrderState::Cancelled | OrderState::Stopped));
     if record.id != order || record.venture_id != venture
@@ -1279,6 +1279,17 @@ mod tests {
     fn cancelled_and_expired_reviews_remain_readable_but_are_not_execution_grants() {
         let mut value = record(); value["state"] = json!("cancelled"); value["expires_at"] = json!("2000-01-01T00:00:00");
         assert!(matches!(validate_review(value, "ven_one", "dwo_one", "device_one").unwrap().state, OrderState::Cancelled));
+    }
+    #[test]
+    fn failed_local_build_remains_readable_after_restart() {
+        let mut value = record();
+        value["manifest"] = serde_json::from_str(include_str!("../../tests/fixtures/product_build_plan_manifest.json")).unwrap();
+        value["state"] = json!("failed");
+        let failed = validate_review(value.clone(), "ven_one", "dwo_one", "device_one").unwrap();
+        assert_eq!(serde_json::to_value(failed).unwrap()["state"], json!("failed"));
+        assert!(validate_review(value.clone(), "ven_one", "dwo_one", "replacement").is_ok());
+        value["claimed_at"] = json!("2026-10-26T00:00:00Z");
+        assert!(validate_review(value, "ven_one", "dwo_one", "replacement").is_err());
     }
     #[test]
     fn stopped_browser_review_with_receipts_remains_readable() {

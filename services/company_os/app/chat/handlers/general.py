@@ -55,7 +55,7 @@ async def handle(ctx: ChatContext, text: str, speaker: dict[str, Any] | None = N
     venture_id = str((ctx.venture or {}).get("id") or "")
     workspace_id = (ctx.venture or {}).get("workspace_id")
     from app.chat.assistant import context_answer
-    if reply := await context_answer(venture_id, text, workspace_id=workspace_id):
+    if reply := await context_answer(venture_id, text, workspace_id=workspace_id, request_id=request_id):
         return reply
     from app.chat.link_context import linked_context_async
 

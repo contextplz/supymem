@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { renderLightMd, splitFences } from "./chatMarkdown.ts";
+import { renderChatReply, renderLightMd, splitFences } from "./chatMarkdown.ts";
 
 test("splits fenced blocks from prose", () => {
   assert.deepEqual(splitFences("Intro\n\n```text\nDraft 1\nHi\n```\n\n```text\nDraft 2\n```"), [
@@ -62,4 +62,46 @@ test("historical prose rendering never changes fenced code or stored message seg
   assert.equal(renderLightMd(segments[0].text), 'Before, after\n');
   assert.equal(renderLightMd(segments[2].text), '\nSaved, pending');
   assert.equal(segments[1].text, 'const id = "actor—one";');
+});
+
+test("a freight worksheet has copyable CSV, a heading, aligned amounts and next steps", () => {
+  const csv = 'Shipment,Note,Amount\n042,"## Delay | 2 days",$342.00';
+  const [file, explanation] = splitFences([
+    "```csv", csv, "```", "", "## Updated freight audit worksheet", "",
+    "| Metric | Amount |", "|---|---:|", "| Duplicate charges | $342.00 |", "| **Refund** | $125.50 |",
+    "", "- [Open invoice](/v/test/invoice)", "- Confirm with **the carrier**.",
+  ].join("\n"));
+  assert.deepEqual(file, {code: true, text: csv});
+  const html = renderChatReply(explanation.text);
+  assert.ok(html.startsWith("<h2>Updated freight audit worksheet</h2>"));
+  assert.match(html, /<th scope="col">Metric<\/th><th scope="col" data-align="right">Amount<\/th>/);
+  assert.match(html, /<td><strong>Refund<\/strong><\/td><td data-align="right">\$125\.50<\/td>/);
+  assert.equal(html.match(/<tr>/g)?.length, 3);
+  assert.ok(html.includes('<ul><li><a href="/v/test/invoice">Open invoice</a></li><li>Confirm with <strong>the carrier</strong>.</li></ul>'));
+  assert.doesNotMatch(html, /##|---:|\|/);
+});
+
+test("labels, evidence links and literal pipes use the same safe inline formatting as prose", () => {
+  const html = renderChatReply([
+    "### <img src=unsafe> & terms", "Company | Route | Note", ":--- | :---: | ---:",
+    "[A](https://a.test/Plan_(EU)) | `X|Y` | North\\|South", "B | | <b>Draft</b>",
+    "", "* [Run](javascript:alert(1))", "+ <script>stop()</script>",
+  ].join("\r\n"));
+  assert.match(html, /&lt;img src=unsafe&gt; &amp; terms/);
+  assert.match(html, /href="https:\/\/a\.test\/Plan_\(EU\)"/);
+  assert.ok(html.includes('<td data-align="center"><code>X|Y</code></td>'));
+  assert.ok(html.includes('North|South'));
+  assert.ok(html.includes('<td data-align="center"></td>'));
+  assert.ok(html.includes('&lt;b&gt;Draft&lt;/b&gt;'));
+  assert.doesNotMatch(html, /<script>|<img|href="javascript:/);
+});
+
+test("plain messages, quoted lines, incomplete tables and indentation stay intact", () => {
+  for (const text of [
+    "  A   note\r\n\r\n  With   spaces.  ", "> ## Quoted heading\n> - Quoted list",
+    "Pay #123 or -$28.00", "| A | B |\n|---|---|", "A | B\n---|---|---\n1 | 2",
+    "| A | B |\n|---|---|\n| 1 | 2 | 3 |", "    # Inside an indented example",
+  ]) assert.equal(renderChatReply(text), renderLightMd(text));
+  assert.ok(renderChatReply("# Totals\n  First  line.\n\n  Next  line.  \n- Keep this")
+    .includes("  First  line.\n\n  Next  line.  "));
 });

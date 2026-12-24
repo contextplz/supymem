@@ -14,7 +14,7 @@ function composerSubmit(chat, storage, body, setDraft) {
   const draftKey = 'draft';
   return vm.runInNewContext(compile(`(${submit})`), {...helpers('../../lib/chatComposer.ts'), draftKey, storage,
     previousKeyRef: {current: draftKey}, activeKeyRef: {current: draftKey}, draftRef: {current: body},
-    pendingRef: {current: false}, sendEpoch: {current: 0}, restoredDraftRef: {current: null},
+    pendingRef: {current: false}, sendEpoch: {current: 0}, restoredDraftRef: {current: null}, submitted: {current: null},
     announceUsageControl() {}, setPending() {}, setError() {}, setDraft,
     onSend: text => chat.context.sendChat(text), sendFailed: result => result === false});
 }
@@ -528,11 +528,13 @@ test('local history paints before saved work details return across domains', asy
   }
 });
 
-test('local chat reads follow activity instead of timers while the stream is live', async context => {
+test('local history refreshes on return and finishes bounded checks while covered', async context => {
+  let siteDeadline = '0';
   const effects = [['useVentureChat.ts', 'busyRef.current'], ['ChatDock.tsx', '/chat/work'], ['useChatConversations.ts', 'loadConversations(false']].map(([file, text]) => {
     const tree = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
     let effect;
     function find(node) {
+      if (ts.isVariableDeclaration(node) && node.name.getText(tree) === 'siteGoalUntil') siteDeadline = node.initializer.getText(tree);
       if (ts.isCallExpression(node) && node.expression.getText(tree) === 'useEffect' && node.arguments[0].getText(tree).includes(text)) effect = node.arguments[0].getText(tree);
       ts.forEachChild(node, find);
     }
@@ -551,14 +553,22 @@ test('local chat reads follow activity instead of timers while the stream is liv
     const window = {...events, __SUPYMEM__: {mode: 'local'}, localStorage: {getItem: () => null},
       setTimeout: (...args) => schedule(0, ...args), clearTimeout: clear,
       setInterval: (callback, delay) => schedule(delay, callback, delay), clearInterval: clear};
-    const document = {...events, hidden: false};
-    const api = async path => {reads.push(path); return {ok: true, data: {items: []}};};
+    const listeners = new Set();
+    const document = {hidden: false,
+      addEventListener(name, fn) {if (name === 'visibilitychange') listeners.add(fn);},
+      removeEventListener(name, fn) {listeners.delete(fn);}};
+    const visibility = async hidden => {document.hidden = hidden; listeners.forEach(fn => fn()); await flush();};
+    const items = [];
+    let messages = [];
+    const api = async path => {reads.push(path); return {ok: true, data: {items: [...items]}};};
     const conversationId = 'saved-chat';
-    const fixture = vm.createContext({window, document, AbortController, queueMicrotask, exports: {},
+    const fixture = vm.createContext({window, document, AbortController, AbortSignal, queueMicrotask, exports: {}, siteGoalUntil: 0,
+      Date: class extends Date {static now() {return now;}},
       require: () => ({createContext: () => ({})}), isLocalConsole: () => true, local: true,
       ventureId, conversationId, conversationChatPath, conversationResponseMatches: () => true,
       current: () => true, historyReady: true, visible: true, watchWork: true, voiceConversationId: undefined,
-      onAction() {}, busyRef: {current: false}, reasoningRef: {current: false}, setMessages() {},
+      onAction() {}, busyRef: {current: false}, reasoningRef: {current: false},
+      mergeChat: helpers('../../lib/chatMerge.ts').mergeChat, setMessages(update) {messages = update(messages);},
       setHistoryError() {}, checkpointKey: 'checkpoint', api, apiLive: api, parseChatItems: data => data.items,
       workKey: ventureId, activeJobs: {current: null}, stopEpoch: {current: 0}, owner: {actor: 'owner'},
       loadConversations: async () => {await api(conversationListPath(ventureId, conversationId)); return true;},
@@ -583,11 +593,66 @@ test('local chat reads follow activity instead of timers while the stream is liv
     };
     await flush(); reads.length = 0;
     await advance(20_000); const idle = count(); reads.length = 0;
+    items.push({id: 'msg_review', role: 'assistant', body_md: 'Private review ready'});
+    await advance(10_000);
+    assert.deepEqual(count(), [1,0,0]);
+    assert.equal(messages.at(-1)?.body_md, 'Private review ready');
+    reads.length = 0;
+    await visibility(true); await advance(60_000);
+    assert.deepEqual(count(), [0,0,0]);
+    await visibility(false);
+    assert.deepEqual(count(), [1,0,0]);
+    reads.length = 0;
     feed.changed(); await flush(); const event = count(); reads.length = 0;
+    assert.equal(messages.length, 1);
     feed.setConnected(false);
     await advance(20_000); const down20s = count(); await advance(10_000); const down30s = count();
     counts.push({idle, event, down20s, down30s});
     cleanup.forEach(stop => stop());
+    assert.equal(timers.size, 0);
+    // A bounded public-site check finishes silently at 34s. Stay in the private conversation.
+    feed.setConnected(true);
+    const start = {id:'watch', role:'assistant', kind:'experiment_running', site_goal_id:'exp_website',
+      body_md:'Checking public websites · 0 of 4', client_request_id:'key', created_at:new Date(now).toISOString()};
+    const result = {...start, id:'receipt', kind:'experiment_result', body_md:'1 matching site · 2 of 4 assessed'};
+    const watch = () => {
+      fixture.messages = messages;
+      fixture.siteGoalUntil = vm.runInContext(compile('(' + siteDeadline + ')'), fixture);
+      return vm.runInContext(effects[0], fixture);
+    };
+    const unrelated = {...start, id:'outreach', site_goal_id:undefined, client_request_id:'another'};
+    items.push(start, unrelated);
+    messages = [...items];
+    reads.length = 0;
+    const running = watch();
+    await visibility(true);
+    await advance(34_000);
+    items.push(result);
+    await advance(4_000);
+    assert.equal(messages.find(m => m.id === result.id)?.body_md, result.body_md);
+    assert.ok(!messages.some(m => m.id === start.id) && messages.includes(unrelated));
+    assert.ok(reads.length <= 10 && reads.every(path => path === conversationChatPath(ventureId, conversationId)));
+    running();
+    await visibility(false);
+    reads.length = 0;
+    const finished = watch();
+    await advance(29_000);
+    assert.equal(reads.length, 0);
+    finished();
+    // An old orphan or a website goal that stops reporting must not keep quick checks alive.
+    messages = [{...start, created_at:new Date(now).toISOString()}];
+    items.splice(0, items.length, ...messages);
+    const orphan = watch();
+    await visibility(true); await advance(121_000);
+    assert.ok(reads.length <= 30);
+    reads.length = 0;
+    await advance(60_000);
+    assert.equal(reads.length, 0, 'a covered window stops reading after two minutes');
+    await visibility(false); assert.equal(reads.length, 1);
+    reads.length = 0;
+    await advance(60_000);
+    assert.equal(reads.length, 2, 'a stalled check returns to ordinary history refresh');
+    orphan();
     assert.equal(timers.size, 0);
   }
   context.diagnostic(`GETs [chat, work, conversations]: ${JSON.stringify(counts)}`);

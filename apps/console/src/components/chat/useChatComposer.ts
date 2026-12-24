@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatMessage } from "@/lib/api-types";
-import { canStartSend, clearChatDraftIfMatches, draftAfterFailedSend, draftStorage, readChatDraft, writeChatDraft } from "@/lib/chatComposer";
+import { canStartSend, chatDraftRequest, clearChatDraftIfMatches, draftAfterFailedSend, draftStorage, readChatDraft, writeChatDraft } from "@/lib/chatComposer";
 import { announceUsageControl } from "@/lib/usageControl";
 
 type SendResult = void | boolean | { ok: boolean };
@@ -17,9 +17,16 @@ function sendFailed(result: SendResult): boolean {
  * Shared send/clear/restore/pending for every chat composer.
  * Clears optimistically; restores the failed text only if the founder has not typed something new.
  */
-export function useChatComposer(onSend: (body: string) => void | Promise<SendResult>, draftKey: string | null = null, loading = false, inputRef?: RefObject<HTMLInputElement | HTMLTextAreaElement | null>, messages?: ChatMessage[]) {
+export function useChatComposer(onSend: (body: string, options?: {onRequest?: (id: string) => void}) => void | Promise<SendResult>, draftKey: string | null = null, loading = false, inputRef?: RefObject<HTMLInputElement | HTMLTextAreaElement | null>, messages?: ChatMessage[], initialSuggestion = "") {
   const storage = draftStorage();
-  const [draft, setDraft] = useState(() => readChatDraft(storage, draftKey));
+  const [typed, setTyped] = useState(() => readChatDraft(storage, draftKey));
+  // Suggestions are ephemeral until edited. A saved draft always owns the input.
+  const [suggestion, setSuggestion] = useState(initialSuggestion);
+  const draft = typed || suggestion;
+  const setDraft = useCallback((value: string) => {
+    setSuggestion("");
+    setTyped(value);
+  }, []);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const draftRef = useRef(draft);
@@ -32,6 +39,12 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
   const activeKeyRef = useRef(draftKey);
   activeKeyRef.current = draftKey;
   const restoredDraftRef = useRef<string | null>(null);
+  const submitted = useRef<string | null | undefined>(undefined);
+  if (submitted.current === undefined) submitted.current = chatDraftRequest(storage, draftKey);
+  const recovery = !pending && typed && previousKeyRef.current === draftKey ? submitted.current : null;
+
+  // A keyed chat switch unmounts this hook. Late failures cannot restore text over its replacement.
+  useLayoutEffect(() => () => { sendEpoch.current++; }, []);
 
   useLayoutEffect(() => {
     const wasLoading = loadingRef.current;
@@ -41,7 +54,10 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
     previousKeyRef.current = draftKey;
     // If identity arrives after the founder began typing, retain that text.
     // A venture/account switch instead loads only the new scope's draft.
-    const keep = previousKey === null || (wasLoading && editedRef.current && !!draftKey?.startsWith(`${previousKey}:`));
+    const resolvingChat = wasLoading && !!draftKey?.startsWith(`${previousKey}:`);
+    const keep = previousKey === null || (resolvingChat && editedRef.current);
+    if (previousKey !== null && !resolvingChat) setSuggestion("");
+    if (!keep || !typed) submitted.current = chatDraftRequest(storage, draftKey);
     if (!keep) {
       restoredDraftRef.current = null;
       sendEpoch.current++;
@@ -49,15 +65,26 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
       setPending(false);
       setError("");
     }
-    const next = keep && draftRef.current ? draftRef.current : readChatDraft(storage, draftKey);
+    const next = keep && typed ? typed : readChatDraft(storage, draftKey);
     editedRef.current = keep && editedRef.current;
-    draftRef.current = next;
-    setDraft(next);
-    if (keep && next) {
-      writeChatDraft(storage, draftKey, next);
+    draftRef.current = next || (previousKey === null || resolvingChat ? suggestion : "");
+    setTyped(next);
+    if (keep && typed) {
+      writeChatDraft(storage, draftKey, typed, submitted.current);
       if (previousKey && readChatDraft(storage, draftKey) === next) clearChatDraftIfMatches(storage, previousKey, next);
     }
-  }, [draftKey, storage, loading]);
+  }, [draftKey, storage, loading, typed, suggestion]);
+
+  useLayoutEffect(() => {
+    // A timed-out POST can still finish. Only its saved reply acknowledges this untouched draft.
+    if (!recovery || !messages?.some(message => message.role === "assistant" && !message.id.startsWith("local-")
+      && message.client_request_id === recovery)) return;
+    clearChatDraftIfMatches(storage, draftKey, typed, recovery);
+    submitted.current = null;
+    draftRef.current = "";
+    setDraft("");
+    setError("");
+  }, [draftKey, messages, recovery, setDraft, storage, typed]);
 
   useLayoutEffect(() => {
     const restored = restoredDraftRef.current;
@@ -69,16 +96,13 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
   useEffect(() => {
     function onPrefill(event: Event) {
       const text = String((event as CustomEvent<{ text?: string }>).detail?.text || "");
-      if (!text) return;
-      editedRef.current = true;
-      draftRef.current = text;
-      setDraft(text);
-      writeChatDraft(storage, activeKeyRef.current, text);
-      document.querySelector<HTMLElement>(`[aria-label="Message the team"]`)?.focus();
+      if (!text.trim() || pendingRef.current) return;
+      setSuggestion(text);
+      inputRef?.current?.focus();
     }
     window.addEventListener("supymem-chat-prefill", onPrefill);
     return () => window.removeEventListener("supymem-chat-prefill", onPrefill);
-  }, [storage]);
+  }, [inputRef]);
 
   const submit = useCallback(
     async (raw?: string) => {
@@ -95,38 +119,38 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
       draftRef.current = "";
       // Keep the submitted text in local storage until the send is acknowledged.
       // A reload or temporary sign-in gate during the request can then restore it.
+      submitted.current = null;
       writeChatDraft(storage, draftKey, body);
+      let request: string | null = null;
+      const restore = () => {
+        if (epoch !== sendEpoch.current || activeKeyRef.current !== draftKey) return;
+        const value = draftAfterFailedSend({failedText: body, currentDraft: draftRef.current});
+        if (value === draftRef.current) return;
+        submitted.current = request;
+        restoredDraftRef.current = value;
+        draftRef.current = value;
+        setDraft(value);
+        writeChatDraft(storage, draftKey, value, request);
+      };
       try {
-        const result = await onSend(body);
+        const result = await onSend(body, {onRequest: id => {
+          request = id;
+          if (epoch === sendEpoch.current && pendingRef.current && !draftRef.current) writeChatDraft(storage, draftKey, body, id);
+        }});
         if (epoch !== sendEpoch.current) {
-          if (activeKeyRef.current !== draftKey && !sendFailed(result)) clearChatDraftIfMatches(storage, draftKey, body);
+          if ((request || activeKeyRef.current !== draftKey) && !sendFailed(result)) clearChatDraftIfMatches(storage, draftKey, body, request);
           return false;
         }
         if (sendFailed(result)) {
-          if (activeKeyRef.current !== draftKey) return false;
-          const restored = draftAfterFailedSend({
-            failedText: body,
-            currentDraft: draftRef.current,
-          });
-          restoredDraftRef.current = restored === body ? restored : null;
-          setDraft(restored);
-          draftRef.current = restored;
-          writeChatDraft(storage, draftKey, restored);
+          restore();
           return false;
         }
-        clearChatDraftIfMatches(storage, draftKey, body);
+        if (!draftRef.current) clearChatDraftIfMatches(storage, draftKey, body, request);
         return true;
       } catch {
         if (epoch !== sendEpoch.current) return false;
         if (activeKeyRef.current !== draftKey) return false;
-        const restored = draftAfterFailedSend({
-          failedText: body,
-          currentDraft: draftRef.current,
-        });
-        restoredDraftRef.current = restored === body ? restored : null;
-        setDraft(restored);
-        draftRef.current = restored;
-        writeChatDraft(storage, draftKey, restored);
+        restore();
         setError("This message could not be confirmed. Check the chat before trying again.");
         return false;
       } finally {
@@ -136,35 +160,40 @@ export function useChatComposer(onSend: (body: string) => void | Promise<SendRes
         }
       }
     },
-    [onSend, draftKey, storage],
+    [onSend, draftKey, storage, setDraft],
   );
 
   const latest = messages?.at(-1);
   const refusal = latest?.id.startsWith("local-err-") ? latest : messages?.findLast(message => message.id.startsWith("local-uncertain-"));
   return {
     draft,
+    recovering: !!recovery,
+    suggest: setSuggestion,
     acknowledgeDraft: (sent: string) => {
       if (activeKeyRef.current !== draftKey || draftRef.current.trim() !== sent.trim()) return;
       clearChatDraftIfMatches(storage, draftKey, draftRef.current);
+      submitted.current = null;
       draftRef.current = "";
       setDraft("");
       setError("");
     },
     setDraft: (value: string) => {
       editedRef.current = true;
+      submitted.current = null;
       draftRef.current = value;
       setDraft(value);
       writeChatDraft(storage, draftKey, value);
     },
     pending,
     stop: () => {
+      submitted.current = null;
       sendEpoch.current++;
       pendingRef.current = false;
       setPending(false);
       setError("");
       writeChatDraft(storage, draftKey, draftRef.current);
     },
-    error,
+    error: error || (typed && suggestion ? `Your draft is unchanged. Suggested prompt: ${suggestion}` : ""),
     refusal: pending ? undefined : refusal,
     clearError: () => setError(""),
     submit,

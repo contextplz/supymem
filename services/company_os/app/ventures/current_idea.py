@@ -24,10 +24,7 @@ def intake_pending(venture_id, *, session=None):
         return True
     if "clarification" in read(venture_id, session=session)["skipped"]:
         return False
-    idea = session.scalar(select(IdeaSession).where(
-        IdeaSession.workspace_id == venture.workspace_id, IdeaSession.venture_id == venture_id,
-        IdeaSession.state != "abandoned",
-    ).order_by(IdeaSession.updated_at.desc(), IdeaSession.created_at.desc(), IdeaSession.id.desc()).limit(1))
+    idea = current_session(venture, session)
     return not idea or idea.state != "confirmed" or idea.current_revision_id != idea.confirmed_revision_id
 
 
@@ -39,11 +36,18 @@ def skipped_questions_confirmed(venture, session):
                 and revision_fields(revision).get("_questions_skipped"))
 
 
-def current_revision(venture, session):
-    idea = session.scalar(select(IdeaSession).where(
+def current_session(venture, session):
+    """An edited session takes precedence over a more recently created draft."""
+    if venture is None:
+        return None
+    return session.scalar(select(IdeaSession).where(
         IdeaSession.workspace_id == venture.workspace_id,
         IdeaSession.venture_id == venture.id, IdeaSession.state != "abandoned",
     ).order_by(IdeaSession.updated_at.desc(), IdeaSession.created_at.desc(), IdeaSession.id.desc()).limit(1))
+
+
+def current_revision(venture, session):
+    idea = current_session(venture, session)
     revision = session.get(IdeaRevision, idea.current_revision_id) if idea and idea.current_revision_id else None
     if revision and (revision.workspace_id, revision.venture_id, revision.session_id) == (venture.workspace_id, venture.id, idea.id):
         return revision
@@ -55,7 +59,25 @@ def revision_fields(revision):
         fields = json.loads(revision.structured or "{}") if revision else {}
     except (TypeError, ValueError):
         return {}
-    return fields if isinstance(fields, dict) else {}
+    from app.idea.agent import direction_fields
+    return direction_fields(fields) if isinstance(fields, dict) else {}
+
+
+def current_intake(session, venture_id, fields):
+    """Don't reintroduce a superseded offer through the original onboarding answers."""
+    from app.db.models import VentureDocument
+    from app.idea.agent import discovery_label
+    from app.ventures.startup_review import _json
+
+    row = session.get(VentureDocument, f"intake_decision:{venture_id}")
+    intake = _json(row.body_md) if row and row.venture_id == venture_id and row.kind == "intake_decision" else {}
+    initial = intake.get("prefill_answers") or {}
+    customer = (fields.get("_answered_fields") or {}).get("customer")
+    if (customer and initial.get("customer") and initial.get("offer")
+            and customer.casefold() != initial["customer"].casefold()
+            and (intake.get("extracted") or {}).get("idea") == discovery_label(initial["offer"], initial["customer"])):
+        return {}
+    return intake
 
 
 def _is_idea_control(text):
@@ -115,7 +137,7 @@ def current_idea(venture, *, session=None, for_display=False) -> str:
         parts.append("Earlier creation brief (may be outdated): " + venture.raw_idea)
     if for_display and not parts and isinstance(fields.get("summary"), str) and fields["summary"].strip():
         return shown(fields["summary"].strip())
-    if not founder and revision and not fields.get("_missing_idea_summary") and (revision.summary or "").strip() and not _is_idea_control(revision.summary) and not (for_display and parts):
+    if not founder and revision and not fields.get("_missing_idea_summary") and not fields.get("_pivot") and (revision.summary or "").strip() and not _is_idea_control(revision.summary) and not (for_display and parts):
         parts.append(("Summary (current fields above win on conflict): " if parts else "") + shown(revision.summary.strip()))
     return "\n".join(parts) if parts else shown(venture.raw_idea or "")
 

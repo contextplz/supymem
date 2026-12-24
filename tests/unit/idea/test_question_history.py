@@ -492,8 +492,9 @@ def test_local_idea_save_shows_only_the_first_question(client, monkeypatch, offe
     with db()() as session:
         idea_id = session.scalar(select(IdeaSession.id).where(IdeaSession.venture_id == venture_id))
     assert get_session(idea_id)["turns"][-1]["options"]["field"] == "current_workaround"
-    answer = (f"Today {audience} use a shared spreadsheet and spend an hour comparing their notes manually. "
-        + "They copy each result into the spreadsheet and compare entries by hand. " * 50).strip()
+    workaround = f"Today {audience} use a shared spreadsheet and spend an hour comparing their notes manually."
+    detail = "They copy each result into the spreadsheet and compare entries by hand."
+    answer = workaround + (" " + detail) * 50
     sent = client.post(f"/ventures/{venture_id}/chat", json={"message": answer})
     assert sent.status_code == 200, sent.text
     run_queued("idea.clarify_turn")
@@ -507,9 +508,19 @@ def test_local_idea_save_shows_only_the_first_question(client, monkeypatch, offe
     assert proposed.status_code == 200, proposed.text
     run_queued("idea.clarify_turn")
     final = client.get(f"/ventures/{venture_id}/chat").json()["items"][-1]["body_md"]
-    assert answer in final and evidence in final
+    from app.chat.execute import _review_idea
+    reopened = _review_idea(venture_id)
+    assert reopened["kind"] == "confirmation"
+    for review in (final, reopened["body_md"]):
+        for fact in (workaround, detail, evidence):
+            assert review.count(fact) == 1, review
+        assert "just propose" not in review.lower(), review
     saved = get_session(idea_id)
     assert saved["state"] == "reviewing" and saved["turns"][-1]["kind"] == "proposal"
+    assert "just propose" not in json.dumps(saved["current_revision"]["structured"]).lower()
+    from app.idea.question_history import answered_questions
+    with db()() as session:
+        assert all(pair["answer"] != "just propose" for pair in answered_questions(session, idea_id))
     assert any(turn["role"] == "founder" and turn["text"] == answer for turn in saved["turns"])
     assert any(turn["role"] == "founder" and turn["text"] == evidence for turn in saved["turns"])
 

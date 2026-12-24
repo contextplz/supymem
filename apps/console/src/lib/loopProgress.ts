@@ -39,8 +39,27 @@ export function productBuildStatus(watch?: ProductBuildWatch): "ready" | "runnin
     return !code && watch.task_verified === true && ["pass", "plan_ready"].includes(outcome || "") ? "finished" : "failed";
   }
   if (watch?.state === "cancelled") return "cancelled";
-  if (code) return "failed";
+  if (code || watch?.state === "failed") return "failed";
   return !watch || ["pending", "approved", "not_started", "waiting_for_device"].includes(watch.state) ? "ready" : "running";
+}
+
+/** Native events use Unix seconds, while saved entries may have ISO dates. */
+export function activityTimeMs(at: LoopEvent["at"]): number {
+  return Number.isFinite(Number(at)) ? Number(at) * 1000 : Date.parse(String(at));
+}
+
+/** The saved log, recent server events and live worker overlap and may arrive in any order. */
+export function buildActivity(...logs: Array<LoopEvent[] | null | undefined>): LoopEvent[] {
+  const seen = new Map<string, LoopEvent>();
+  for (const log of logs) {
+    if (!Array.isArray(log)) continue;
+    for (const event of log) {
+      if (typeof event?.text !== "string" || !["string", "number"].includes(typeof event.at)) continue;
+      const time = activityTimeMs(event.at);
+      if (Number.isFinite(time)) seen.set(time + "\n" + event.text, event);
+    }
+  }
+  return [...seen.values()].sort((a, b) => activityTimeMs(a.at) - activityTimeMs(b.at));
 }
 
 export function safeLoopText(value: unknown, maximum = 200): string {

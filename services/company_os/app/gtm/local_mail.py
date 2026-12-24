@@ -42,26 +42,8 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
+from app.core.local_capabilities import blocked_message, enabled
 from app.core.local_mode import is_local
-
-try:
-    from app.core.local_capabilities import enabled, blocked_message
-except ImportError:
-    # shortcut: owner switches arrive with the shared capability module, use saved settings until it is merged.
-    def enabled(name: str) -> bool:
-        if name == "connected_apps":
-            from app.core.local_secrets import get_secret, read_settings
-            return bool(get_secret("composio", "api_key") and read_settings("composio")["values"].get("auth_configs"))
-        try:
-            config = settings()
-        except ValueError:
-            return False
-        return bool(config.imap_host) if name == "read_replies" else name == "send_email" and bool(config.sender_name and config.postal_address)
-
-    def blocked_message(name: str) -> str:
-        if name == "read_replies":
-            return "Open Keys and connections > Email, add your IMAP server and port, and turn on Read replies, then ask me to check replies again."
-        return "Open Keys and connections > Email, add your SMTP server and port, mailbox address, app password, sender name and postal address, and turn on Send email, then try again."
 
 
 @dataclass(frozen=True, repr=False)
@@ -103,20 +85,22 @@ def _values() -> dict:
     return {key: value.strip() if isinstance(value, str) else value for key, value in values.items()}
 
 
+def _mailbox_saved(values: dict) -> bool:
+    # Either direction can identify an account. Each transport enforces its own permission.
+    return all(isinstance(value, str) and value for value in (
+        values["SMTP_USERNAME"], values["SMTP_PASSWORD"], values["SMTP_HOST"] or values["IMAP_HOST"]))
+
+
 def configured() -> bool:
-    if not is_local():
-        return False
-    values = _values()
-    return all(isinstance(values[key], str) and values[key] for key in (
-        "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"))
+    return is_local() and _mailbox_saved(_values())
 
 
 def settings() -> Settings:
     if not is_local():
         raise ValueError("Your local mailbox is disabled. Enable local mode before configuring it.")
-    if not configured():
-        raise ValueError(blocked_message("send_email"))
     values = _values()
+    if not _mailbox_saved(values):
+        raise ValueError(blocked_message("read_replies" if values["IMAP_HOST"] else "send_email"))
     smtp_port = values.pop("SMTP_PORT")
     imap_port = values.pop("IMAP_PORT")
     if any(not isinstance(value, str) or "\r" in value or "\n" in value for key, value in values.items()
@@ -223,6 +207,8 @@ def _smtp(config):
     from app.core.local_mode import is_test_mode
     if is_test_mode():
         raise DefiniteFailure("Sample mode never sends email. Review your saved draft instead.")
+    if not config.host:
+        raise DefiniteFailure("Open Your mail account and add the outgoing mail host to send email.")
     transport = smtplib.SMTP_SSL if config.port == 465 else smtplib.SMTP
     options = {"timeout": 45}
     if config.port == 465:

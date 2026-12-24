@@ -9,6 +9,14 @@ import pytest
 
 
 @pytest.fixture
+def standalone_gateway(monkeypatch):
+    """Route mock requests through the SDK. Desktop replay returns sample replies
+    before the transport and rejects the platform configs exercised here.
+    """
+    monkeypatch.delenv("SUPYMEM_MODE", raising=False)
+
+
+@pytest.fixture
 def private_coding_install(tmp_path, monkeypatch):
     """Simulate safe host ancestors; make fake installs private unless a test says otherwise."""
     from tests.coding_tool_fixtures import private_test_install

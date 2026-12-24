@@ -250,13 +250,21 @@ def test_saved_loopback_provider_full_workflow(loopback_server, tmp_path, monkey
             "understanding": understanding, "question": {"field": "current_workaround", "text": question,
                 "why": "Your design should fit their routine.", "options": ["A paper log", "A spreadsheet"]}}).model_dump()
         clarification = base + "/" + opened.json()["id"]
+
+        def required_fields():
+            request = loopback_server.requests[-1][1]
+            return set(request["response_format"]["json_schema"]["schema"]["required"])
+
         run_queued("idea.clarify_turn")
+        assert required_fields() == set(loopback_server.answer)
         assert any(turn["role"] == "agent" and turn["kind"] == "question" for turn in client.get(clarification).json()["turns"])
+        # Only the opening turn asks the model to pick a first-test method.
         loopback_server.answer = Clarification.model_validate({"case": "know", "action": "proposal", "message": f"Review your idea for {audience}.",
-            "understanding": understanding}).model_dump()
+            "understanding": understanding}).model_dump(exclude={"first_test_method"})
         proposed = client.post(clarification + "/propose")
         assert proposed.status_code == 200, proposed.text
         run_queued("idea.clarify_turn", through_job_id=proposed.json()["job_id"])
+        assert required_fields() == set(loopback_server.answer)
         idea_session = client.get(clarification).json()
         assert any(turn["role"] == "agent" and turn["text"] == loopback_server.answer["message"] for turn in idea_session["turns"]), idea_session
         confirmed = client.post(clarification + "/confirm", json={"revision_id": idea_session["current_revision"]["id"], "start_research": False})

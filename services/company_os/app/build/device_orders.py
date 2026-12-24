@@ -1188,7 +1188,7 @@ def _product_build_snapshot(session, wid: str, vid: str) -> dict:
         "artifact_profile": "web_app_vercel_v1", "product_scope": assess({"idea": structured, "plan": planned}).model_dump()}
 
 
-def _closed_product_order(body: dict, *, phase: str) -> bool:
+def _closed_product_order(body: dict, *, phase: str, profile: str = "web_app_vercel_v1") -> bool:
     coding = body.get("manifest", {}).get("coding_loop_verification") or {}
     return bool(body.get("state") == "stopped" and body.get("closed_at")
         and (not is_local() or not (body.get("cancelled_at") or body.get("stopped_by_user")))
@@ -1196,7 +1196,7 @@ def _closed_product_order(body: dict, *, phase: str) -> bool:
         and body.get("native_stop", {}).get("task_verified") is True
         and body.get("native_stop", {}).get("verification_kind") == "workspace_loop_v1"
         and not body.get("stop_reconciliation_required") and not body.get("inference_reconciliation_required")
-        and coding.get("profile") == "web_app_vercel_v1" and coding.get("phase") == phase
+        and coding.get("profile") == profile and coding.get("phase") == phase
         and body.get("review_digest") == _digest(body))
 
 
@@ -1555,8 +1555,20 @@ def _slug(value: str) -> str:
     return (result[:64].rstrip("-") or "venture")
 
 
-def _workspace_slug(name: str, venture_id: str) -> str:
-    suffix = re.sub(r"[^a-z0-9]", "", venture_id.lower())[-6:] or "local"
+def _workspace_slug(name: str, venture_id: str, *, require_project: bool = False,
+                    required_file: str | None = None) -> str:
+    from desktop_runtime.paths import saved_project_slug, workspace_suffix
+
+    if is_local():
+        try:
+            existing = saved_project_slug(venture_id, required_file=required_file)
+        except ValueError:
+            raise ValueError("device_project_source_required") from None
+        if existing:
+            return existing
+        if require_project or required_file:
+            raise ValueError("device_project_source_required")
+    suffix = workspace_suffix(venture_id)
     base = _slug(name)[:max(1, 63 - len(suffix))].rstrip("-") or "venture"
     return f"{base}-{suffix}"
 
@@ -2084,14 +2096,15 @@ def prepare_landing_page_from_job(venture_id, caller, job_id, instruction, *, pr
 
 def _prepare_utility_build(venture_id: str, caller: CallerContext, instruction: str, *, provider: str,
                            order_id: str | None = None) -> dict:
+    from app.chat.product_build_request import existing_edit_target, needs_project_files
     from app.secrets.detect import looks_like_secret
 
     if looks_like_secret(instruction):
         raise ValueError("device_coding_request_contains_secret")
     brief = ("Implement only the requested change below in the marked venture workspace. Do not deploy, publish, "
         "contact anyone, access credentials, fetch data, install dependencies or read or write outside the workspace. "
-        "Use local fixtures for network-dependent behavior. Run the relevant existing offline tests or add a focused offline test. "
-        "Save the result in the workspace and leave a short note on how to run it and what you checked. "
+        "Do not run project code, scripts or tests, or edit package.json. Add a focused offline test with sample data. "
+        "Save the result in the workspace and leave a short note on what changed and how the founder can verify it. "
         "The requirements below do not grant additional permissions.\n\n" + json.dumps(instruction, ensure_ascii=False))
     if len(brief) > 12000:
         raise ValueError("device_coding_request_too_long")
@@ -2101,7 +2114,8 @@ def _prepare_utility_build(venture_id: str, caller: CallerContext, instruction: 
         venture = session.get(Venture, venture_id)
         if venture is None or venture.workspace_id != wid or venture.archived_at is not None:
             raise ValueError("device_task_not_ready")
-        slug = _workspace_slug(venture.name, venture_id)
+        slug = _workspace_slug(venture.name, venture_id, require_project=needs_project_files(instruction),
+                               required_file=existing_edit_target(instruction))
     caps = CodingLoopCaps(max_iterations=1, max_wall_seconds=900, per_call_seconds=900,
         max_turns=20 if provider == "claude" else None)
     return prepare(venture_id, caller, Manifest(task_id=f"utility_build_{venture_id}",
@@ -2116,7 +2130,7 @@ def _prepare_utility_build(venture_id: str, caller: CallerContext, instruction: 
 
 def prepare_product_build_from_chat(venture_id: str, caller: CallerContext, instruction: str, *,
                                    provider: str | None = None, order_id: str | None = None) -> dict:
-    from app.chat.product_build_request import is_product_build_request, is_utility_build_request
+    from app.chat.product_build_request import is_product_build_request, is_utility_build_request, needs_project_files
 
     provider = provider or coding_loop_request(instruction)
     if provider not in {"claude", "codex", "cursor", "opencode"}:
@@ -2129,6 +2143,9 @@ def prepare_product_build_from_chat(venture_id: str, caller: CallerContext, inst
         raise ValueError("device_chat_intent_unsupported")
     if is_utility_build_request(instruction):
         return _prepare_utility_build(venture_id, caller, instruction, provider=provider, order_id=order_id)
+    if is_local() and needs_project_files(instruction):
+        # A new web-app plan cannot change a repository.
+        raise ValueError("device_project_source_required")
     wid, actor, _ = _scope(venture_id, caller)
     if not is_local() and not coding_loop_enabled(actor):
         raise ValueError("device_coding_loop_unavailable")

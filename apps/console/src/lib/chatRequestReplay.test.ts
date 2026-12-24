@@ -30,7 +30,7 @@ const sendHelpers = ["startRequestedToolBuild", "latestManagerName", "sendRefusa
 
 function harness(replies: Array<unknown | (() => Promise<unknown>)>, storage = new Map<string, string>(), actor = "usr_owned", cid = "cnv_owned",
   storageFailure?: "get" | "set" | "remove") {
-  let active = true, nonce = 0;
+  let active = true, nonce = 0, status = "unknown";
   let messages: Array<Record<string, unknown>> = [];
   const calls: Array<Record<string, unknown>> = [];
   const thinking: boolean[] = [];
@@ -46,7 +46,7 @@ function harness(replies: Array<unknown | (() => Promise<unknown>)>, storage = n
     crypto: {randomUUID: () => `${actor}-${cid}-nonce-${++nonce}`, subtle: webcrypto.subtle},
     setMessages: (update: (old: Array<Record<string, unknown>>) => Array<Record<string, unknown>>) => {if (active) messages = update(messages);},
     setThinking: (value: boolean) => {if (active) thinking.push(value);},
-    api: async (_path: string, init?: {body: string}) => {if (!init) return {ok: true, data: {state: "unknown"}}; calls.push(JSON.parse(init.body)); onCall(); const reply = replies.shift(); return typeof reply === "function" ? await reply() : reply;},
+    api: async (_path: string, init?: {body: string}) => {if (!init) return {ok: true, data: {state: status}}; calls.push(JSON.parse(init.body)); onCall(); const reply = replies.shift(); return typeof reply === "function" ? await reply() : reply;},
     conversationResponseMatches: (data: {conversation_id: string}) => data?.conversation_id === cid,
     withLocalMacTaskObservation: async (data: unknown) => data, mergeChat,
     parseEmployeeStamp: (text: string) => ({text}),
@@ -57,13 +57,43 @@ function harness(replies: Array<unknown | (() => Promise<unknown>)>, storage = n
     }}, load: async () => [], navigateOnResponse: false,
     startIdeaPoll: () => {},
   }) as (body: string, opts?: unknown) => Promise<boolean>;
-  return {send, calls, firstCall, thinking, ref: chatRequestRef, storage, messages: () => messages, retire: () => {active = false;}};
+  return {send, calls, firstCall, setStatus: (value: string) => {status = value;}, thinking, ref: chatRequestRef, storage, messages: () => messages, retire: () => {active = false;}};
 }
 const completed = {ok: true, status: 200, data: {id: "msg_saved", conversation_id: "cnv_owned", role: "assistant", body_md: "Whole saved answer."}};
 async function dispatched(h: ReturnType<typeof harness>) {
   await h.firstCall; // event-driven: async hashing duration varies with load
   assert.equal(h.calls.length, 1);
 }
+
+test("a timed out request that already completed is acknowledged without a second POST", async () => {
+  const h = harness([{ok: false, status: 0}, completed]);
+  const acknowledged: string[] = [];
+  const options = {onRequest: (id: string) => acknowledged.push(id)};
+  const body = "Build a SaaS renewal tracker";
+  assert.equal(await h.send(body, options), false);
+  h.setStatus("done");
+  assert.equal(await h.send(body, options), true);
+  assert.equal(h.calls.length, 1, "a second click after completion must not duplicate the work");
+  assert.deepEqual(acknowledged, [h.calls[0].idempotency_key]);
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.messages().filter(message => message.role === "founder").length, 1);
+  assert.equal(await h.send("A new request", options), true);
+  assert.equal(h.calls.length, 2);
+  assert.notEqual(acknowledged[1], acknowledged[0]);
+});
+
+test("retry while the server is working keeps the original request ID bound to the recovered draft", async () => {
+  const h = harness([{ok: false, status: 0}]);
+  const tracked: string[] = [], body = "Check the prototype";
+  const options = {onRequest: (id: string) => tracked.push(id)};
+  await h.send(body, options);
+  h.setStatus("pending");
+  assert.equal(await h.send(body, options), false);
+  assert.deepEqual(tracked, [h.calls[0].idempotency_key, h.calls[0].idempotency_key]);
+  assert.equal(await h.send("A separate task", options), false);
+  assert.equal(tracked.length, 2, "a different message must not inherit the old receipt");
+  assert.equal(h.calls.length, 1);
+});
 
 test("actual502 ambiguity preserves nonce for explicit same-message reconciliation", async () => {
   const h = harness([{ok: false, status: 502}, completed, completed]);
@@ -232,7 +262,7 @@ function composer(onSend: (body: string) => Promise<boolean>) {
 (${callback})`,
     {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText, {
     onSend, canStartSend, clearChatDraftIfMatches, draftAfterFailedSend, writeChatDraft,
-    draftRef, pendingRef, restoredDraftRef: {current: null}, sendEpoch: {current: 0}, previousKeyRef: {current: "owned"}, activeKeyRef: {current: "owned"}, draftKey: "owned", storage,
+    draftRef, pendingRef, restoredDraftRef: {current: null}, submitted: {current: null}, sendEpoch: {current: 0}, previousKeyRef: {current: "owned"}, activeKeyRef: {current: "owned"}, draftKey: "owned", storage,
     announceUsageControl: () => {}, setPending: () => {},
     setDraft: (value: string) => {draft = value;}, setError: (value: string) => {error = value;},
   }) as (body: string) => Promise<boolean>;

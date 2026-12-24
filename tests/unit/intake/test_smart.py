@@ -16,7 +16,9 @@ import pytest
 from pydantic import ValidationError
 
 from tests.company_os_harness import load_company_os_app
-from tests.integration.test_entry_chat_api import client as base_client
+from tests.integration import test_entry_chat_api
+
+base_client = test_entry_chat_api.client
 
 
 @pytest.mark.parametrize("idea,audience,activity", [
@@ -415,6 +417,11 @@ def test_discovery_display_strips_purpose_but_keeps_audience_qualifiers(smart, a
 ])
 @pytest.mark.parametrize("statement,expected", [
     ("We already have {count} paying customers.", True),
+    ("We already have {count} paying {audience} and need to test a new price.", True),
+    ("We hope to have {count} paying {audience}.", False),
+    ("We have {count} paying {audience} on a waitlist.", False),
+    ("We have {count} paying {audience} as a goal.", False),
+    ("We have {count} paying jobs to finish.", False),
     ("{count} {audience} have paid for it.", True),
     ("We hope to have {count} paying customers.", False),
     ("{count} {audience} have not paid for it.", False),
@@ -714,6 +721,19 @@ def test_growth_goal_is_not_a_customer_problem(smart, domain, name, offer, audie
     for revenue_goal in ("I need more revenue", "Help me get more revenue", "Help me grow revenue"):
         assert smart._prefill(revenue_goal)["desired_outcome"] == revenue_goal
         assert problem_prefill(revenue_goal, stated=True) == ""
+
+
+@pytest.mark.parametrize("starting_point", ["No customers or revenue yet.", "Zero users so far.", "Nobody is signing up."])
+def test_current_traction_does_not_replace_a_goal(smart, starting_point):
+    opening = f"A tool that sorts invoices for bookkeepers. {starting_point}"
+    for goal in ("", "Help me find more paying customers."):
+        text = f"{opening} {goal}".strip()
+        fallback = smart.classify_fallback(text)
+        assert fallback.prefill_answers.get("desired_outcome", "") == goal
+        model = fallback.to_dict()
+        model["prefill_answers"]["desired_outcome"] = starting_point
+        result = smart._validated_result(model, text, smart.PageContext(), fallback)
+        assert result.prefill_answers.get("desired_outcome", "") == goal
 
 
 def test_audience_choice_does_not_become_founder_customer_evidence(smart):
@@ -1487,6 +1507,10 @@ def test_explicit_research_and_feature_precedence(smart):
     ("Only research my internal tool https://synthetic.example", "research"),
     ("Only validate this internal invoicing tool for my team", "research"),
     ("Build an internal dashboard for my team", "personal_build"),
+    ("Build a private browser app just for me to manage my SaaS subscriptions", "personal_build"),
+    ("A SaaS for support teams. Start with a private browser app on my computer. "
+     "Group duplicate bug reports. Use sample tickets. No outreach or publication.", "startup"),
+    ("My startup serves payroll teams. Test the timesheet workflow locally before launch.", "startup"),
 ])
 async def test_explicit_research_wins_over_internal_build_and_model(smart, monkeypatch, text, path):
     context = {"pages": [page()]}
@@ -2167,3 +2191,14 @@ async def test_concrete_context_followup_keeps_accepted_setup_on_model_failure(s
     assert progress == {}
     background = f"Hello\nAudience: {audience}\nOffer: {offer}\nContext: I have worked in education for several years."
     assert smart._prefill(background)["offer"] == offer
+
+
+@pytest.mark.parametrize("audience,task", [
+    ("independent shops", "avoid missed orders"),
+    ("language teachers", "simplify scheduling"),
+    ("climbing gyms", "streamline check-ins"),
+])
+def test_repeated_paying_group_identifies_the_audience(smart, audience, task):
+    text = f"We help {audience} {task}. We have 9 paying {audience.split()[-1]} and want to test a new price."
+    assert smart._prefill(text, infer_offer=False)["customer"] == audience
+    assert smart.classify_fallback(text).path == "gtm"

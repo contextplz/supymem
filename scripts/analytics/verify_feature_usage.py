@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
 """Per-feature usage and error report. Read-only; aggregate rows only (no person ids, no props blobs).
 
-Two roles in one file so the payload can travel inside one ECS run-task override:
-
-* ``VERIFY_PAYLOAD=1``: runs inside the ``app`` container of the core-api task
-  (see ``verify_feature_usage.sh``), queries the database read-only and prints
-  ``VERIFY_ROW|{json}`` lines.
-* otherwise: ``verify_feature_usage.py --rows rows.txt [--cw cw.json] [--hours N]``
-  renders those rows (plus optional CloudWatch Logs Insights results) as tables.
+With VERIFY_PAYLOAD=1 the script queries PostgreSQL read-only and prints
+VERIFY_ROW lines. Use verify_feature_usage.py --rows rows.txt [--cw cw.json]
+[--hours N] to render saved rows with optional CloudWatch results.
 
 Uses the ``v_feature_usage_events`` / ``v_errors_unified`` views when the
 migration is deployed, else classifies ``analytics_events`` directly (coarse

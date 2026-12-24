@@ -99,7 +99,7 @@ export function inChatActions(actions: ChatAction[], chatFirst = true, ventureId
     const path = secure ? "" : link;
     const target = /^\/v\/([^/?#]+)/.exec(path)?.[1];
     if (arguments.length > 2 && target && target !== encodeURIComponent(ventureId || "")) { out.push(a); continue; }
-    if (isLocalWorkPage(path) && isLocalConsole() && !/^\/v\/[^/]+\/experiments\/?\?(?:[^#]*&)?experiment_id=/.test(path)) { out.push(a); continue; }
+    if (isLocalWorkPage(path) && isLocalConsole()) { out.push(a); continue; }
     const officeTab = /^\/v\/[^/?#]+\/?(?:[?#]|$)/.test(path)
       && ["archives", "toolkit", "departments"].includes(new URL(path, "https://app.supymem.com").searchParams.get("office") || "");
     const swap = path && !officeTab ? IN_CHAT.find(([pattern, target, homeOnly]) => (chatFirst || !homeOnly && target.action !== "idea.review") && pattern.test(path))?.[1] : undefined;
@@ -128,7 +128,7 @@ export function homeRouteAction(href: string, ventureId?: string): { action?: st
   const action = inChatActions([{ label: "Open", href }])[0];
   const settings = /^(?:\/v\/[^/]+\/settings|\/account|\/ops\/settings)\/?$/.test(url.pathname);
   const connections = /^(?:\/v\/[^/]+\/connections|\/connections)\/?$/.test(url.pathname);
-  const localView = isLocalWorkPage(url.pathname) && isLocalConsole() && action?.action !== "experiment.list";
+  const localView = isLocalWorkPage(url.pathname) && isLocalConsole();
   const view = localView || /^\/v\/[^/]+\/(?:device-work-orders\/[^/]+|idea\/current|linkedin|leads)\/?$/.test(url.pathname);
   if (!settings && !connections && !view && !action?.action) return null;
   const requested = target ? decodeURIComponent(target) : url.searchParams.get("venture") || ventureId;

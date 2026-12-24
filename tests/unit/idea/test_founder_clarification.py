@@ -5,7 +5,10 @@ import os
 import pytest
 from sqlalchemy import select
 
-from tests.integration.test_intake_chat_api import client as base_client, confirm, preview, stub
+from tests.integration import test_intake_chat_api
+from tests.integration.test_intake_chat_api import confirm, preview, stub
+
+base_client = test_intake_chat_api.client
 
 
 GYM_IDEA = "something for gym owners idk, members keep leaving"
@@ -166,7 +169,11 @@ def test_business_stage_selects_questions_and_accepts_unflagged_text(client, mon
     assert ("improve" in question["text"].lower()) is live
     answer = "I spend most of my week on device maintenance and support." if live else "It should record one measurement and display it on a screen."
     calls = install_provider(monkeypatch, lambda *_: completion(understanding={"offer": offer, "customer": audience}))
-    response = client.post(f"/ventures/{venture_id}/chat", json={"message": answer})
+    # This fallback has no originating private job. Answer it in the shared thread that received it.
+    catalog = client.get(f"/ventures/{venture_id}/chat/conversations")
+    assert catalog.status_code == 200
+    response = client.post(f"/ventures/{venture_id}/chat", json={
+        "message": answer, "conversation_id": catalog.json()["legacy_conversation_id"]})
     assert response.status_code == 200, response.text
     run_queued("idea.clarify_turn")
     assert len(calls) == 1
@@ -384,18 +391,24 @@ def test_rejected_followup_recovers_saved_answers_without_a_second_call(client, 
 
 @pytest.mark.parametrize("description", ["marketplace", "meals", "invoices"])
 def test_earlier_description_is_saved_shown_and_editable(client, monkeypatch, description):
+    from app.core import local_secrets
     from app.core.local_mode import is_local
-    from app.idea.question_history import question_field
     from app.db.supymem_models import ClarifierTurn, IdeaSession
     from app.idea.agent import Clarification, Question, Understanding
+    from app.idea.question_history import question_field
     from app.idea.runner import _known_fields
     from app.idea.service import _next_turn_number, get_session, patch_revision, post_message
     from app.intake.smart import classify_fallback
     from app.state import db
+    from tests.company_os_harness import founder_chat
     from tests.idea_fixtures import completion, install_provider
     from tests.security.test_durable_journey_boundary import run_queued
     from tests.unit.idea.test_answered_fields import INVOICES, MARKETPLACE, MEALS
 
+    if is_local():
+        monkeypatch.setattr(local_secrets, "_native_material", lambda **_: None)
+    else:
+        client.headers["X-Subject"] = "founder"
     text = {"marketplace": MARKETPLACE + "\nAudience: Developers publishing reusable AI agents",
             "meals": MEALS, "invoices": INVOICES}[description]
     stub(monkeypatch, classify_fallback(text).to_dict())
@@ -423,9 +436,17 @@ def test_earlier_description_is_saved_shown_and_editable(client, monkeypatch, de
                     role="founder", kind="answer", text=text if index == 0 else "Keep the first version small.",
                     created_at=utcnow()))
             session.commit()
-    post_message(session_id, "The first version should work on mobile.", reply_in_chat=True)
+    path = f"/ventures/{receipt['venture_id']}/chat"
+    catalog_response = client.get(path + "/conversations")
+    assert catalog_response.status_code == 200, catalog_response.text
+    catalog = catalog_response.json()
+    followup = "The first version should work on mobile."
+    with founder_chat(catalog) as scope:
+        assert scope.visibility == ("private" if is_local() else "legacy_shared")
+        post_message(session_id, followup, actor_subject=scope.actor_id, reply_in_chat=True)
     run_queued("idea.clarify_turn")
-    assert snapshots and any(turn["text"] == text for turn in snapshots[-1]["conversation"] if turn["role"] == "founder")
+    founder_turns = [turn["text"] for turn in snapshots[-1]["conversation"] if turn["role"] == "founder"]
+    assert text in founder_turns and followup in founder_turns
     saved = get_session(session_id)
     structured = saved["current_revision"]["structured"]
     for field in ("offer", "customer", "workflow", "pricing_hypothesis"):
@@ -436,10 +457,16 @@ def test_earlier_description_is_saved_shown_and_editable(client, monkeypatch, de
         assert question_field({**latest["options"], "text": latest["text"]}) not in {"offer", "audience", "workflow", "pricing_hypothesis"}
     else:
         assert latest["kind"] == "proposal"
-    from app.chat.store import list_messages
-    bodies = "\n".join(message["body_md"] for message in list_messages(receipt["venture_id"]))
+    history = client.get(path).json()
+    assert history["conversation_id"] == scope.id
+    assert any(message["kind"] == "idea_clarification_ready" for message in history["items"])
+    bodies = "\n".join(message["body_md"] for message in history["items"])
     assert structured["workflow"] in bodies
     assert structured["pricing_hypothesis"] in bodies
+    if is_local():
+        shared = client.get(path, params={"conversation_id": catalog["legacy_conversation_id"]}).json()
+        assert shared["conversation_id"] == catalog["legacy_conversation_id"]
+        assert not shared["items"]
     correction = "Choose a plan, review it, then save it."
     patch_revision(session_id, {"workflow": correction})
     edited = get_session(session_id)["current_revision"]["structured"]
@@ -797,3 +824,459 @@ def test_unknown_detail_tags_are_dropped_not_fatal(tag):
     pick = oh.Picked(id="Q2", question="What do they use today?", options=["A spreadsheet", "Paper", "Nothing yet"],
                 requires_detail=[tag], detail_prompt="")
     assert pick.requires_detail == []
+
+
+@pytest.mark.parametrize("proposal", [False, True])
+def test_local_first_private_test_uses_one_call_and_keeps_the_real_question(client, monkeypatch, proposal):
+    from app.db.models import ChatMessage
+    from app.db.supymem_models import ClarifierTurn, IdeaRevision, IdeaSession
+    from app.idea.agent import Clarification, Question, Understanding
+    from app.intake.smart import classify_fallback
+    from app.state import db
+    from tests.idea_fixtures import completion, install_provider
+    from tests.security.test_durable_journey_boundary import run_queued
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    offer, audience = "A tool that flags duplicate freight invoices", "independent freight brokers"
+    text = f"Offer: {offer}\nAudience: {audience}"
+    stub(monkeypatch, classify_fallback(text).to_dict())
+    test = "Proposed private test: Hide one duplicate in five mock freight invoices and compare the flags with the answer key. Stop if any duplicate slips through."
+    question = Question(text="How do freight brokers spot duplicates today?", field="current_workaround",
+                        why="Choose a baseline.", options=[])
+    response = completion()
+    response.choices[0].message.content = Clarification(case="know", action="proposal" if proposal else "question",
+        message=test, understanding=Understanding(offer=offer, customer=audience), confidence=0.9 if proposal else 0.5,
+        question=None if proposal else question).model_dump_json(exclude_unset=True)
+    calls = install_provider(monkeypatch, lambda *_: response)
+    venture = confirm(client, preview(client, text)["proposal"])["venture_id"]
+    run_queued("idea.clarify_turn")
+    with db()() as session:
+        row = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == venture))
+        turn = session.scalar(select(ClarifierTurn).where(ClarifierTurn.session_id == row.id,
+            ClarifierTurn.role == "agent").order_by(ClarifierTurn.turn.desc()))
+        reply = session.scalars(select(ChatMessage).where(ChatMessage.venture_id == venture,
+            ChatMessage.kind == "idea_clarification_ready")).one()
+        assert reply.body_md.count(test) == 1
+        fields = json.loads(session.get(IdeaRevision, row.current_revision_id).structured)
+        assert fields["_selected_test"] == test
+        assert "_test_requested" not in fields and "_first_test_method" not in fields
+        assert not session.scalar(select(ChatMessage.id).where(ChatMessage.venture_id == venture,
+            ChatMessage.kind == "entry_pending"))
+        actions = json.loads(reply.actions_json)
+        if proposal:
+            assert row.state == "reviewing" and row.questions_asked == 0
+            assert actions[0]["action"] == "idea.proposal.approve"
+        else:
+            assert turn.kind == "question" and turn.text in reply.body_md and test not in turn.text
+            assert actions and all(action["payload"]["question_id"] == turn.id for action in actions)
+    assert len(calls) == 1
+    prompt = calls[0][0][0]["content"]
+    assert "ask at least two questions" not in prompt and "Proposed private test:" in prompt
+
+
+def test_model_build_readiness_follows_the_exact_first_test_only(monkeypatch):
+    from app.chat import actions, navigation_map, next_moves
+    from app.core import local_capabilities
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    cli = "In Settings > Keys and connections > Coding tools, connect your coding tool."
+    monkeypatch.setattr(actions, "disabled_reason", lambda name: cli if name == "build.tool.start" else None)
+    monkeypatch.setattr(next_moves, "experiments_autopilot_enabled", lambda: False)
+    button = {"label": "Build and test with my model", "action": "build.tool.start",
+              "payload": {"first_test_revision": "idv_private"}}
+    old = {"id": "saved", "role": "assistant", "actions": [{**button, "disabled_reason": cli}]}
+    monkeypatch.setattr(local_capabilities, "_model_missing", lambda: [("providers", "model")])
+    [setup] = navigation_map.in_chat([button])
+    assert "Choose a model" in setup["disabled_reason"] and "Coding tools" not in setup["disabled_reason"]
+    assert navigation_map.in_chat_reply(old)["actions"] == [setup]
+    monkeypatch.setattr(local_capabilities, "_model_missing", lambda: [])
+    assert navigation_map.in_chat([button, setup]) == [button, button]
+    assert navigation_map.in_chat_reply(old)["actions"] == [button]
+    card, choices = {"state_hash": "rev", "actions": [button]}, []
+    assert next_moves.align_reply(card, "Choose Build and test with my model.", choices)
+    assert choices[0]["payload"] == button["payload"]
+    other = {**button, "disabled_reason": "Your venture is paused."}
+    assert navigation_map.in_chat([other]) == [other]
+    for payload in ({"text": "Build with Cursor"}, {"first_test_revision": " "},
+                    {**button["payload"], "text": "Build with Cursor"}):
+        [tool] = navigation_map.in_chat([{**button, "payload": payload}])
+        assert tool["disabled_reason"] == cli
+
+
+@pytest.mark.parametrize("source", ["chat", "review", "edit", "legacy"])
+def test_personal_proposal_saves_only_the_draft_and_offers_a_private_build(client, monkeypatch, source):
+    from app.api import model_apps
+    from app.db.models import Job
+    from app.db.supymem_models import IdeaSession
+    from app.intake.smart import classify_fallback
+    from app.state import db
+    from tests.idea_fixtures import completion, install_provider
+    from tests.security.test_durable_journey_boundary import run_queued
+    from tests.unit.chat.test_founder_intake_progress import _click
+
+    builds = []
+
+    async def build(venture, brief, *, request_id):
+        builds.append((venture, brief.prompt, request_id))
+        return {}
+
+    monkeypatch.setattr(model_apps, "_build", build)
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    text = "Build a private browser app for my own use. I paste invoice numbers and it flags duplicates."
+    intake = classify_fallback(text)
+    assert intake.path == "personal_build"
+    stub(monkeypatch, intake.to_dict())
+    calls = install_provider(monkeypatch, lambda *_: completion(message="Review your invoice checker.",
+        understanding={"offer": "Build a private browser app for my own use",
+                       "workflow": "I paste invoice numbers and it flags duplicates.",
+                       "customer": "Just me", "pricing_hypothesis": "Not for sale"}))
+    vid = confirm(client, preview(client, text)["proposal"])["venture_id"]
+    run_queued("idea.clarify_turn")
+    prompt = calls[0][0][0]["content"]
+    assert "understanding.workflow" in prompt and "quote the exact words" in prompt
+    assert "person who decides to pay" not in prompt and "starting segments" not in prompt
+    card = client.get(f"/ventures/{vid}/chat").json()["items"][-1]
+    if source == "legacy":
+        # Some older builds sent personal projects through startup office hours.
+        from app.gstack import office_hours
+        from core.clock import utcnow
+
+        with db()() as session:
+            idea = session.get(IdeaSession, card["actions"][0]["payload"]["session_id"])
+            idea.state = "validating"
+            office_hours.add_question_turn(session, idea, {"gstack_id": "Q1", "gstack_name": "Evidence",
+                "text": "Which customers asked for this?", "why": "Assess demand", "options": []},
+                [], 1, 1, utcnow())
+            session.commit()
+    if source in {"review", "legacy"}:
+        response = client.post(f"/ventures/{vid}/chat/confirm", json={"action": "idea.review", "payload": {}})
+        assert response.status_code == 200, response.text
+        card = response.json()
+    approval = "idea.confirm" if source == "legacy" else "idea.proposal.approve"
+    expected = [approval] if source == "legacy" else [approval, "idea.proposal.edit"]
+    assert [action.get("action") for action in card["actions"]][:2] == expected
+    assert card["actions"][0]["label"] == "Looks right"
+    assert not any(word in card["body_md"].lower() for word in ("validate", "pricing", "customer"))
+    if source == "edit":
+        editing = _click(client, vid, card, "idea.proposal.edit")
+        assert "customer" not in editing["body_md"].lower()
+        _click(client, vid, card, "idea.proposal.approve")
+        with db()() as session:
+            assert session.get(IdeaSession, card["actions"][0]["payload"]["session_id"]).state == "reviewing"
+        card = editing
+    before = len(calls)
+    saved = _click(client, vid, card, approval)
+    assert saved["actions"][0]["label"] == "Build and test with my model", saved
+    revision = card["actions"][0]["payload"]["revision_id"]
+    assert saved["approved_revision_id"] == revision
+    assert saved["actions"][0]["payload"] == {"first_test_revision": revision}
+    assert not saved["actions"][0].get("disabled_reason"), saved["actions"][0]
+    restored = next(item for item in client.get(f"/ventures/{vid}/chat").json()["items"] if item["id"] == saved["id"])
+    assert restored["actions"] == saved["actions"]
+    assert restored["approved_revision_id"] == revision
+    again = client.post(f"/ventures/{vid}/chat/confirm", json={"action": "whats_next", "payload": {}}).json()
+    assert again["actions"] == saved["actions"]
+    assert "landing page" not in saved["body_md"].lower()
+    _click(client, vid, card, approval)
+    with db()() as session:
+        idea = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == vid))
+        assert idea.state == "confirmed" and idea.confirmed_revision_id == revision and idea.confirmed_by_person_id
+        assert list(session.scalars(select(Job.kind).where(Job.venture_id == vid))) == ["idea.clarify_turn"]
+    assert len(calls) == before
+    assert not builds
+    if source == "chat":
+        built = _click(client, vid, restored, "build.tool.start")
+        assert "private, single-user app" in built["body_md"], built
+        [(venture, prompt, request_id)] = builds
+        assert venture == vid and "flags duplicates" in prompt and request_id == "first-test:" + revision
+
+
+@pytest.mark.parametrize("offer,audience,workflow,baseline", [
+    ("BuildQueue is a SaaS for engineering managers who need to spot wasted CI spending.",
+     "engineering managers",
+     "Paste monthly rows of job name, failed runs, minutes per run and dollars per minute. "
+     "Rank jobs by wasted cost. Show the monthly total, the savings if reruns fall by half and which rows need fixing.",
+     "No customers or revenue yet."),
+    ("StockMap is a SaaS for pharmacy owners who lose money when medicines expire.",
+     "pharmacy owners",
+     "Paste rows of medication, quantity, expiry date and price. Sort the stock by expiry date. "
+     "Show the value at risk and which records need fixing.",
+     "Zero users so far."),
+], ids=["ci-spending", "pharmacy-inventory"])
+def test_private_build_brief_keeps_starting_point_distinct_from_goal(client, monkeypatch, offer, audience, workflow, baseline):
+    from app.db.supymem_models import IdeaRevision, IdeaSession
+    from app.idea import service
+    from app.idea.agent import Clarification, Understanding
+    from app.intake.smart import classify_fallback
+    from app.state import db
+    from tests.company_os_harness import founder_messages
+    from tests.idea_fixtures import completion, install_provider
+    from tests.security.test_durable_journey_boundary import run_queued
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    constraint = "Do not publish or contact anyone."
+    requirements = ["Start with a private browser app.", "Save the last batch.", "Use sample data."]
+    source = " ".join([offer, requirements[0], workflow, *requirements[1:], baseline, constraint])
+    intake = classify_fallback(source)
+    stub(monkeypatch, intake.to_dict())
+    trial = f"Proposed private test: Check {offer.split()[0]} with six fictional rows. Stop if the total is wrong."
+    model = Clarification(case="know", action="proposal", message=trial, confidence=0.95, first_test_method="private_app",
+        understanding=Understanding(summary=offer, customer=audience, offer=offer, workflow=workflow,
+            requirements=requirements, constraints=[constraint], evidence=f"You report {baseline.lower()}"))
+    response = completion()
+    response.choices[0].message.content = model.model_dump_json()
+    install_provider(monkeypatch, lambda *_: response)
+    vid = confirm(client, preview(client, source)["proposal"])["venture_id"]
+    run_queued("idea.clarify_turn")
+    with db()() as session:
+        row = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == vid))
+        sid = row.id
+        revisions = [json.loads(revision.structured) for revision in session.scalars(
+            select(IdeaRevision).where(IdeaRevision.session_id == sid).order_by(IdeaRevision.rev))]
+    proposal, = [message for message in founder_messages(client, vid) if message["kind"] == "idea_clarification_ready"]
+    body = proposal["body_md"]
+    for fields in revisions:
+        for facts in (fields, fields.get("_answered_fields", {})):
+            assert not facts.get("desired_outcome")
+            assert "need fixing" not in facts.get("problem", "")
+    assert "**Goal:**" not in body
+    for detail in (offer, workflow, *requirements, baseline, constraint):
+        assert body.casefold().count(detail.casefold()) == 1, body
+    assert revisions[-1]["constraints"] == [constraint]
+    assert revisions[-1]["_first_test_method"] == "private_app"
+    assert proposal["actions"][0]["action"] == "idea.proposal.approve"
+    correction = "Two teams complete a pilot."
+    service.patch_revision(sid, {"desired_outcome": correction})
+    edited = service.get_session(sid)["current_revision"]["structured"]
+    assert edited["desired_outcome"] == edited["_answered_fields"]["desired_outcome"] == correction
+
+
+@pytest.mark.parametrize("proposed", [False, True], ids=["founder-brief", "decimal-check"])
+def test_confirmed_startup_keeps_the_private_build_request_outside_the_offer(client, monkeypatch, proposed):
+    from app.api import model_apps
+    from app.chat.build_moves import first_example
+    from app.idea.agent import Clarification, Understanding
+    from app.intake.smart import classify_fallback
+    from tests.idea_fixtures import completion, install_provider
+    from tests.security.test_durable_journey_boundary import run_queued
+    from tests.unit.chat.test_founder_intake_progress import _click
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    offer = "IncidentMeter is an uptime reporting tool for SaaS teams."
+    goal = "Show merged intervals, uptime percent to two decimals and whether downtime exceeds a daily budget in minutes that I enter."
+    brief = (f"{offer} Build a private app where I paste rows of outage name,start minute,end minute within one 1440-minute day. "
+             f"Compute unique downtime in minutes by merging overlapping intervals; an end minute is excluded. {goal} "
+             "Flag malformed or reversed intervals, leaving them out. Include an example. Save the last report so it "
+             "still works after reopening. No external services.")
+    workflow = ("Paste outage names, start minutes and exclusive end minutes for one 1440-minute day. Merge overlapping "
+                "intervals, exclude malformed or reversed intervals and compare unique downtime against an entered budget.")
+    trial = "Proposed private test: Merge two mock outages and calculate daily uptime. Stop if 50 minutes down does not give 96.53%."
+    intake = classify_fallback(brief).to_dict()
+    intake["prefill_answers"].update(offer=offer, customer="SaaS teams", workflow=workflow, desired_outcome=goal)
+    intake["prefill_facts"]["workflow"] = {"value": workflow, "source": "founder message",
+                                            "quote": brief[len(offer) + 1:], "confidence": 0.95}
+    stub(monkeypatch, intake)
+    model = Clarification(case="know", action="proposal", message=trial if proposed else "Review your uptime reporting tool.",
+        first_test_method="private_app" if proposed else "other", confidence=0.95,
+        understanding=Understanding(customer="SaaS teams", offer=offer, workflow=workflow, desired_outcome=goal))
+    response = completion()
+    response.choices[0].message.content = model.model_dump_json()
+    calls = install_provider(monkeypatch, lambda *_: response)
+    builds = []
+
+    async def build(venture, request, *, request_id):
+        builds.append((venture, request.prompt, request_id))
+        return {}
+
+    monkeypatch.setattr(model_apps, "_build", build)
+    vid = confirm(client, preview(client, brief)["proposal"])["venture_id"]
+    run_queued("idea.clarify_turn")
+    chat = f"/ventures/{vid}/chat"
+    card = client.get(chat).json()["items"][-1]
+    assert card["body_md"].count("Build a private app") == 1, card["body_md"]
+    assert card["actions"][0]["label"] == "Save and skip questions", card
+    assert first_example(vid) is None
+    saved = _click(client, vid, card, "idea.proposal.approve")
+    example = first_example(vid)
+    assert example and example.brief == brief, saved
+    assert (trial if proposed else workflow) in example.test
+    step = saved["actions"][0]
+    assert step["label"] == "Build and test with my model" and not step.get("disabled_reason")
+    assert step["payload"] == {"first_test_revision": example.revision}
+    assert "may charge" in saved["body_md"] and not builds and len(calls) == 1
+    reopened = next(item for item in client.get(chat).json()["items"] if item["id"] == saved["id"])
+    assert reopened["actions"] == saved["actions"]
+    _click(client, vid, reopened, "build.tool.start")
+    [(venture, prompt, key)] = builds
+    assert venture == vid and brief in prompt and key == "first-test:" + example.revision
+
+
+@pytest.mark.parametrize("path", ["confirm", "edit", "decline", "decline_in_review", "bad_test"])
+def test_private_app_test_is_a_suggestion_bound_to_the_confirmed_idea(client, monkeypatch, path):
+    from app.chat import idea_proposal
+    from app.chat.build_moves import first_example
+    from app.db.models import ChatMessage, Job, Venture, VentureDocument
+    from app.db.supymem_models import Experiment, IdeaSession
+    from app.idea import service
+    from app.idea.agent import Clarification, Understanding
+    from app.intake.smart import classify_fallback
+    from app.state import db
+    from app.ventures.current_idea import current_revision, revision_fields
+    from tests.idea_fixtures import completion, install_provider
+    from tests.security.test_durable_journey_boundary import run_queued
+    from tests.unit.chat.test_founder_intake_progress import _click, _send
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    offer = "RouteProof checks API quickstart examples against an API specification"
+    customer = "developer relations teams"
+    source = f"Offer: {offer}\nAudience: {customer}"
+    if path == "decline":
+        source += "\nDon't build anything yet."
+    trial = ("Proposed private test: Paste a mock API spec alongside five quickstart examples with one incorrect endpoint. "
+             "Stop if the mismatch is missed or any valid endpoint is flagged.")
+    if path == "bad_test":
+        trial = trial.replace("Paste a mock", "Publish a mock")
+    stub(monkeypatch, classify_fallback(source).to_dict())
+    response = completion()
+    model = Clarification(case="know", action="proposal", message=trial, confidence=0.95, first_test_method="private_app",
+                          understanding=Understanding(offer=offer, customer=customer, problem="Examples drift from API specs"))
+    response.choices[0].message.content = model.model_dump_json()
+
+    def provider(messages, _):
+        if "short GStack office-hours session" not in messages[0]["content"]:
+            return response
+        review = completion()
+        review.choices[0].message.content = json.dumps({"questions": [
+            {"id": "Q1", "question": "Have developer teams asked for help checking examples?",
+             "options": ["No one yet", "A few people"]},
+            {"id": "Q2", "question": "How do teams check API examples today?",
+             "options": ["Manual review", "Automated tests"]}]})
+        return review
+
+    calls = install_provider(monkeypatch, provider)
+    vid = confirm(client, preview(client, source)["proposal"])["venture_id"]
+    run_queued("idea.clarify_turn")
+    with db()() as session:
+        row = session.scalar(select(IdeaSession).where(IdeaSession.venture_id == vid))
+        sid, rid = row.id, row.current_revision_id
+        reply = session.scalars(select(ChatMessage).where(ChatMessage.venture_id == vid,
+            ChatMessage.kind == "idea_clarification_ready")).one()
+        card = {"id": reply.id, "actions": json.loads(reply.actions_json)}
+        assert card["actions"][0]["action"] == "idea.proposal.approve"
+        assert (trial in reply.body_md) == (path != "bad_test")
+    fields = service.get_session(sid)["current_revision"]["structured"]
+    assert len(calls) == 1
+    assert "first_test_method" in calls[0][0][0]["content"]
+    assert "_test_requested" not in fields
+    if path == "bad_test":
+        assert "_selected_test" not in fields and "_first_test_method" not in fields
+        return
+    assert fields["_selected_test"] == trial
+    if path == "decline":
+        assert "_first_test_method" not in fields
+        return
+    assert fields["_first_test_method"] == "private_app"
+    if path == "edit":
+        for changed_test in ("", "A different private test"):
+            with db()() as session:
+                amended = service.append_revision(session, session.get(IdeaSession, sid),
+                    {**fields, "_selected_test": changed_test}, source="founder")
+                assert "_first_test_method" not in revision_fields(amended)
+                session.rollback()
+        changed = service.patch_revision(sid, {"offer": "A contract renewal calculator"})
+        assert not {"_selected_test", "_first_test_method", "_test_requested"}.intersection(changed["structured"])
+        assert "_first_test_revision" not in idea_proposal.approve(vid, card["actions"][0]["payload"])
+        assert fields == next(r["structured"] for r in service.list_revisions(sid) if r["id"] == rid)
+        return
+    assert [a["label"] for a in card["actions"]] == ["Save and skip questions", "Edit", "Review questions"]
+    if path == "decline_in_review":
+        approval = _click(client, vid, {**card, "actions": card["actions"][2:]}, "idea.proposal.approve")
+        assert approval["kind"] == "idea_clarification_pending"
+        run_queued("idea.validate")
+        question = service.get_session(sid)["turns"][-1]
+        assert question["options"]["phase"] == "gstack"
+        answer = "No one has asked yet. Please don't build anything."
+        _send(client, vid, answer, question_id=question["id"], reply_to_question=True)
+        assert any(t["role"] == "founder" and t["text"] == answer for t in service.get_session(sid)["turns"])
+        skipped = _send(client, vid, "Skip the questions")
+        started = _click(client, vid, skipped, "idea.confirm")
+    else:
+        started = _click(client, vid, card, "idea.proposal.approve")
+        assert not service.get_session(sid)["validation_runs"]
+        assert "first_test_revision" not in str(_click(client, vid, card, "idea.proposal.approve").get("actions"))
+    with db()() as session:
+        row = session.get(IdeaSession, sid)
+        revision = current_revision(session.get(Venture, vid), session)
+        fields = revision_fields(revision)
+        assert revision.id == row.confirmed_revision_id == row.current_revision_id != rid
+        assert fields["_questions_skipped"] and fields["_selected_test"] == trial
+        assert "_test_requested" not in fields
+        builds = [action for action in started["actions"] if action.get("action") == "build.tool.start"]
+        if path == "decline_in_review":
+            assert not builds and first_example(vid) is None
+        else:
+            assert fields["_first_test_method"] == "private_app"
+            [build] = builds
+            assert build["label"] == "Build and test with my model"
+            assert build["payload"] == {"first_test_revision": revision.id}
+        assert not session.scalar(select(Experiment.id).where(Experiment.venture_id == vid))
+        assert not session.scalar(select(VentureDocument.id).where(VentureDocument.venture_id == vid,
+            VentureDocument.kind == "browser_app"))
+        assert not session.scalar(select(Job.id).where(Job.venture_id == vid,
+            Job.kind.in_(("research.sample", "experiment.run", "pagebuilder.build", "pilot.revise"))))
+    assert len(calls) == (2 if path == "decline_in_review" else 1)
+
+
+def test_first_test_method_schema_is_only_for_new_private_startups(client, monkeypatch):
+    from app.idea.agent import messages_for, response_schema
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    startup = {"project_intent": "startup", "original_idea": "An invoice checker"}
+    schema = response_schema(startup)
+    assert schema["properties"]["first_test_method"]["enum"] == ["private_app", "other"]
+    assert "first_test_method" in schema["required"]
+    for override in [{"project_intent": "personal"}, {"questions_asked": 1}, {"force_propose": True},
+                     {"selected_test": "A saved public sample"}]:
+        snapshot = {**startup, **override}
+        assert "first_test_method" not in response_schema(snapshot)["properties"]
+        assert "first_test_method" not in messages_for(snapshot)[0]["content"]
+    monkeypatch.setenv("SUPYMEM_MODE", "hosted")
+    assert "first_test_method" not in response_schema(startup)["properties"]
+    assert "first_test_method" not in messages_for(startup)[0]["content"]
+
+
+def test_private_app_test_never_overrules_the_founder_or_requires_external_work(client):
+    from app.idea.agent import private_app_allowed
+
+    trial = "Proposed private test: Compare two mock renewal dates. Stop if the later one comes first."
+    assert private_app_allowed(trial, ["I want a renewal calculator for brokers."])
+    sources = ("Don't build it.", "Do not code anything yet.", "Just brainstorming.", "Research only.",
+               "I don't want you to build anything yet.", "Validate demand first.", "Use Coder.",
+               "Use my Cursor subscription.", "Build it with Claude Code.", "Use Codex.", "Use OpenCode.",
+               "I already have an app for this.", "We have an existing product.")
+    assert not [s for s in sources if private_app_allowed(trial, [s])]
+    actions = ("Interview two brokers", "Compare a mock website", "Survey real customers",
+               "Measure demand", "Check a public site", "Validate demand", "Scrape public records")
+    assert not [a for a in actions if private_app_allowed(trial.replace("Compare two mock renewal dates", a), [])]
+
+
+def test_first_private_test_rejects_unfounded_results_and_missing_context(client):
+    from app.idea.agent import first_private_test
+
+    known = {"offer": "A service for turning lease clauses into renewal reminders", "customer": "property managers"}
+
+    def draft(action):
+        return f"Proposed private test: {action}. Stop if a reminder misses a renewal date."
+
+    safe = draft("Compare reminder dates against three mock lease clauses")
+    assert first_private_test(safe, known) == safe
+    decimal = draft("Compare mock lease costs of $123.45 and $345.67")
+    assert first_private_test(decimal, known) == decimal
+    assert not first_private_test(safe, {"offer": known["offer"]})
+    assert not first_private_test(safe.split(" Stop if")[0], known)
+    for action in ("I sent three mock lease reminders", "Compare mock leases because 15 customers already paid",
+                   "Compare mock lease dates because 15 property managers bought the service",
+                   "The lease trial succeeded", "Use the lease data from 18 new customers",
+                   "Publish your mock lease reminder for feedback", "Compare three mock cycling routes", "Open https://example.test/lease",
+                   "Check mock leases at example.com", "Compare mock leases. Do something else"):
+        assert not first_private_test(draft(action), known)

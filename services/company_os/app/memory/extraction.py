@@ -205,7 +205,7 @@ def private_chat_source(session, source_message_id: str, *, include_ineligible: 
     """Admit only your bound, owned private turn, regardless of chat/voice surface."""
     from app.chat.conversations import actor_id, current_conversation
     from app.chat.memory_commands import parse
-    from app.chat.new_venture import idea_of
+    from app.chat.new_venture import SEPARATE_TURNS, idea_of
     from app.db.models import ChatConversation, ChatMessage
     from app.secrets.detect import looks_like_secret
     from app.tenancy import current_or_none
@@ -225,7 +225,7 @@ def private_chat_source(session, source_message_id: str, *, include_ineligible: 
             or (live.workspace_id, live.venture_id, live.visibility)
             != (scope.workspace_id, scope.venture_id, chat.visibility)
             or live.visibility == "private" and live.creator_person_id != person
-            or row.kind == "new_venture" or idea_of(row.body_md) is not None
+            or row.kind in SEPARATE_TURNS or idea_of(row.body_md) is not None
             or not include_ineligible and (row.kind in {"memory_command", "voice_summary"}
                 or parse(row.body_md) is not None or looks_like_secret(row.body_md))):
         return None

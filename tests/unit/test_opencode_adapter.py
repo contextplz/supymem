@@ -27,7 +27,10 @@ async def test_local_tools_share_the_owned_supervisor_and_callbacks(tmp_path, mo
     received = []
     async def receive(event):
         received.append(event)
-    stop = lambda: False
+
+    def stop():
+        return False
+
     transcript = tmp_path / "stream.ndjson"
     expected = CodingResult(ok=True, changed_files=["index.html"])
     async def owned(**options):
@@ -222,3 +225,72 @@ async def test_connected_tools_stop_only_their_owned_processes(tmp_path, monkeyp
     finally:
         unrelated.terminate()
         unrelated.wait(timeout=5)
+
+
+@pytest.mark.parametrize("connection,ready", [
+    ({"type": "credential", "method": "oauth"}, True),
+    ({"type": "credential", "method": "oauth", "status": {"status": "needs_auth"}}, False),
+    ({"type": "credential", "method": "key"}, False),
+    ({"type": "env"}, False),
+])
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "github-copilot"])
+def test_opencode_versioned_connection_metadata(monkeypatch, connection, ready, provider):
+    from desktop_runtime import agent_status, owned_coding
+
+    def probe(binary, args, **kwargs):
+        assert kwargs["opencode"]
+        if args == ["--version"]:
+            return 0, b"opencode v2.2.5\n"
+        assert args == ["--standalone", "auth", "list", "--format", "json"]
+        return 0, json.dumps([{"id": provider, "connections": [
+            {"type": "credential", "method": "oauth"}, connection]}]).encode()
+
+    monkeypatch.setattr(agent_status, "_probe", probe)
+    result = agent_status._status("opencode", expected=("fixture",), include_version=True)
+    assert result["available"] is ready
+    if ready:
+        assert result["version"] == "2.2.5"
+    coding = owned_coding.OwnedCoding(venture_id="ven_fixture", workspace_slug="fixture",
+        provider="opencode", tracker=None, authorize=lambda: True)
+    assert coding._provider_version("fixture") == "opencode 2.2.5"
+
+
+@pytest.mark.parametrize("change", ["none", "extra_source", "allow_shell", "order", "provider"])
+def test_opencode_structured_sources_require_exact_isolation(tmp_path, monkeypatch, change):
+    from contextlib import ExitStack
+    from desktop_runtime import agent_status, owned_coding
+
+    (tmp_path / ".tmp").mkdir(mode=0o700)
+    coding = owned_coding.OwnedCoding(venture_id="ven_fixture", workspace_slug="fixture",
+        provider="opencode", tracker=None, authorize=lambda: True)
+    coding._opencode_structured = True
+
+    def probe(binary, args, tracker, cwd, env, expected):
+        if args == ["--standalone", "auth", "list", "--format", "json"]:
+            return 0, b'[{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]'
+        assert args == ["--standalone", "debug", "config"]
+        config = Path(env["OPENCODE_CONFIG"])
+        sources = owned_coding._opencode_sources(config.parent, json.loads(config.read_bytes()))
+        info = sources[1]["info"]
+        permissions = info["agents"]["supymem-build"]["permissions"]
+        assert len(permissions) == 181
+        assert permissions[2] == {"action": "shell", "resource": "*", "effect": "deny"}
+        assert permissions[-1]["effect"] == "deny"
+        if change == "extra_source":
+            sources.append({"type": "document", "path": "project.json", "info": {}})
+        elif change == "allow_shell":
+            permissions[2]["effect"] = "allow"
+        elif change == "order":
+            permissions.reverse()
+        elif change == "provider":
+            info["policies"][1]["resource"] = "*"
+        return 0, json.dumps(sources).encode()
+
+    monkeypatch.setattr(agent_status, "_run_probe", probe)
+    with ExitStack() as resources:
+        if change == "none":
+            env = coding._opencode_environment("fixture", tmp_path, {}, resources)
+            assert Path(env["OPENCODE_CONFIG"]).is_relative_to(tmp_path / ".tmp")
+        else:
+            with pytest.raises(ValueError, match="coding_sandbox_denied"):
+                coding._opencode_environment("fixture", tmp_path, {}, resources)

@@ -211,6 +211,36 @@
 
 .msgText p { margin: 0 0 6px; }
 .msgText p:last-child { margin-bottom: 0; }
+.msgText > :is(h1, h2, h3, h4, h5, h6) { margin: .8em 0 .3em; font: inherit; font-weight: 650; text-wrap: balance; }
+.msgText > ul { margin: .45em 0; padding-inline-start: 1.25em; }
+.msgText > ul li + li { margin-top: .2em; }
+.msgText [data-chat-table] {
+  margin: .55em 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid #80808047;
+  border-radius: 8px;
+}
+.msgText table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .94em;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.msgText :is(th, td) {
+  min-width: 5em;
+  padding: .4em 7px;
+  text-align: start;
+  text-wrap: balance;
+  vertical-align: top;
+}
+.msgText th { background: #8080801a; font-weight: 600; }
+.msgText td { border-top: 1px solid #80808038; }
+.msgText [data-align="right"] { text-align: right; overflow-wrap: break-word; word-break: normal; }
+.msgText [data-align="center"] { text-align: center; }
+.msgText > :is(h1, h2, h3, h4, h5, h6, ul, [data-chat-table]):first-child { margin-top: 0; }
+.msgText > :is(h1, h2, h3, h4, h5, h6, ul, [data-chat-table]):last-child { margin-bottom: 0; }
 
 .msgSystem {
   align-self: stretch;
@@ -238,6 +268,10 @@
   gap: var(--s-2);
   margin-top: 8px;
 }
+
+.macDocument { margin-top: 12px; font: var(--t-body); }
+.macDocument textarea { display: block; box-sizing: border-box; width: 100%; margin: 6px 0; padding: 8px; resize: vertical; font: inherit; }
+.macDocument > span { color: var(--fg-2); font: var(--t-meta); }
 
 .actionLink,
 .actionForm button {
@@ -524,7 +558,7 @@
 
 .homePanel .messages {
   background: #fff;
-  padding: var(--im-header-pad, 4px) 10px 8px;
+  padding: 4px 10px 8px;
   gap: 10px;
 }
 
@@ -552,6 +586,7 @@
   min-width: 0;
 }
 
+.homePanel .imStack:has(.msgText table),
 .homePanel .imStack:has(.codeBlock) { width: 100%; max-width: 100%; }
 .homePanel .codeBlock pre { padding: 40px 12px 12px; }
 

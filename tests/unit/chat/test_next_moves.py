@@ -6,10 +6,11 @@ import pytest
 from sqlalchemy import select
 
 from tests.company_os_harness import append_idea_revision, local_chat as local_chat
-from tests.unit.chat.test_proactive import NOON, _messages, _user_said, env as env_fixture
+from tests.unit.chat.test_proactive import NOON, _messages, _user_said, env as env_fixture  # noqa: F401 - pytest fixture
+
 
 @pytest.fixture
-def env(env_fixture, monkeypatch):
+def env(env_fixture, monkeypatch):  # noqa: F811 - injected by pytest
     from app.core.local_mode import is_local
     from tests.idea_fixtures import install_provider
 
@@ -39,7 +40,7 @@ def _finish_intake(venture_id):
 
 
 @pytest.mark.parametrize("idea", DOMAINS)
-def test_first_landing_recommendation_starts_from_current_saved_idea(env, monkeypatch, idea):
+def test_confirmed_idea_alone_needs_no_page_but_a_failed_page_can_retry(env, monkeypatch, idea):
     from fastapi import HTTPException
     from app.builder import ctl
     from app.chat import build_moves, execute, product_build_request, site_actions
@@ -52,8 +53,10 @@ def test_first_landing_recommendation_starts_from_current_saved_idea(env, monkey
     monkeypatch.setattr(site_actions, "_local_page_setup", lambda _: None)
     monkeypatch.setattr(api, "estimate", lambda *_: {"ready": True, "quote_fingerprint": "before-refresh"})
     monkeypatch.setattr(api, "profile", lambda *_: {"current": None})
-    move = build_moves.recommendation(venture_id, {**_saved_state(idea), "idea": {"confirmed": True}, "page": False})
-    assert move["title"] == "Build your landing page with Codex"
+    state = {**_saved_state(idea), "idea": {"confirmed": True}, "page": False}
+    assert build_moves.recommendation(venture_id, state) is None
+    move = build_moves.recommendation(venture_id, {**state, "page_build": "failed"})
+    assert move["title"] == "Retry your landing page with Codex"
 
     def admit(venture, actor, *, expected_quote=None, provider, instruction, **_):
         assert venture == venture_id and provider == "codex" and instruction == move["payload"]["query"]
@@ -263,7 +266,11 @@ def test_local_build_timing_uses_saved_signals_and_allowed_tool(env, monkeypatch
     card = next_moves.compose(venture_id, requested=True)
     move = card["actions"][0]
     assert not started
-    if not connected:
+    if signal in {"confirmed", "research"}:
+        assert "coding tool" not in json.dumps(card).lower()
+        assert "landing page" not in move["label"].lower()
+        assert move["label"] in {"Review your plan", "Open Work"}
+    elif not connected:
         assert move["label"] == "Connect your coding tool"
         assert move["href"] == "/settings/local#coding-tools"
         assert "Keys and connections > Coding tools" in card["body_md"]
@@ -271,7 +278,7 @@ def test_local_build_timing_uses_saved_signals_and_allowed_tool(env, monkeypatch
         label = ("Fix this" if signal == "bug" else "Build a first version" if signal in {"demand", "demo"}
                  else "Build your landing page")
         assert move["label"] == label + " with Claude Code"
-        assert move["action"] == ("pagebuilder.build" if signal in {"confirmed", "research", "page"} else "build.tool.start")
+        assert move["action"] == ("pagebuilder.build" if signal == "page" else "build.tool.start")
         assert "claude" in json.dumps(move["payload"]).lower()
         assert move["payload"].get("repair", False) is (signal == "bug")
         if signal == "bug":
@@ -382,6 +389,23 @@ def test_local_build_timing_ignores_unsaved_stale_or_sample_demand(env, monkeypa
     assert build_moves.recommendation(venture_id, state) is None
     clock["now"] += timedelta(minutes=6)
     assert build_moves.recommendation(venture_id, state)["title"] == "Build a first version with Codex"
+
+
+def test_started_tool_returns_its_own_build_action_without_replanning(monkeypatch):
+    from types import SimpleNamespace
+    from tests.company_os_harness import load_company_os_app
+
+    load_company_os_app()
+    from app.chat import next_moves
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    monkeypatch.setattr(next_moves, "compose", lambda *_: pytest.fail("A build is already underway"))
+    action = {"label": "Watch your build", "href": "/v/ven_dispatch/device-work-orders/dwo_active",
+              "payload": {"order_id": "dwo_active"}, "style": "primary"}
+    row = SimpleNamespace(kind="build_tool_started", body_md="Your build is starting.",
+                          citations_json="[]", actions_json=json.dumps([action]))
+    assert next_moves.attach("ven_dispatch", row, request="Build a dispatch board with Codex") is False
+    assert json.loads(row.actions_json) == [action]
 
 
 @pytest.mark.parametrize("idea", DOMAINS)
@@ -872,9 +896,9 @@ def _saved_state(idea, *, later=False):
 def test_local_chat_posts_only_a_changed_idle_recommendation(env, monkeypatch, idea):
     from app.chat import next_moves
     from app.chat.milestones import post_milestone
-    from app.chat.store import append_message
+    from app.chat.store import append_message, list_messages
     from app.ventures.stage import confirm_stage, get_stage
-    from tests.company_os_harness import company_os_test_client
+    from tests.company_os_harness import company_os_test_client, founder_chat
 
     client, _, clock = env
     monkeypatch.setenv("SUPYMEM_MODE", "local")
@@ -882,6 +906,9 @@ def test_local_chat_posts_only_a_changed_idle_recommendation(env, monkeypatch, i
     venture = client.post("/ventures", json={"raw_idea": idea, "start": False})
     assert venture.status_code == 201
     venture_id = venture.json()["id"]
+    chat = f"/ventures/{venture_id}/chat"
+    catalog = client.get(chat + "/conversations").json()
+    default = catalog["default_conversation_id"]
     action, explanation = "research.prepare", "Check the demand."
     coaching = "Here's the one thing only you can do:"
 
@@ -895,17 +922,26 @@ def test_local_chat_posts_only_a_changed_idle_recommendation(env, monkeypatch, i
 
     def save(role, body, *, kind="text"):
         clock["now"] += timedelta(seconds=1)
-        return append_message(venture_id, role=role, body_md=body, kind=kind)
+        with founder_chat(catalog):
+            return append_message(venture_id, role=role, body_md=body, kind=kind)
 
     def load():
         clock["now"] += timedelta(seconds=1)
-        response = client.get(f"/ventures/{venture_id}/chat")
+        response = client.get(chat)
         assert response.status_code == 200
+        assert response.json()["conversation_id"] == default
 
     def recommendations():
-        return [body for body, _ in _messages(venture_id, "next_moves")]
+        with founder_chat(catalog):
+            return [row["body_md"] for row in list_messages(venture_id) if row["kind"] == "next_moves"]
 
     monkeypatch.setattr(next_moves, "compose", card)
+    save("assistant", "Hold the offer until the private test passes.", kind="founder_review")
+    load()
+    assert not recommendations()
+    save("assistant", "The test returned $20, but you expected $700.", kind="desktop_result")
+    load()
+    assert not recommendations()
     save("assistant", "Your idea is saved.")
     load()
     load()
@@ -924,9 +960,10 @@ def test_local_chat_posts_only_a_changed_idle_recommendation(env, monkeypatch, i
     assert "next_moves" not in reply
     assert "I recommend:" not in reply["body_md"]
     clock["now"] += timedelta(seconds=1)
-    assert post_milestone(venture_id, requested=True, key="customer-search-result", kind="gtm_search_results",
-                          body_md="Your customer search results are saved.")
-    assert "next_moves" not in client.get(f"/ventures/{venture_id}/chat").json()["items"][-1]
+    with founder_chat(catalog):
+        assert post_milestone(venture_id, requested=True, key="customer-search-result", kind="gtm_search_results",
+                              body_md="Your customer search results are saved.")
+    assert "next_moves" not in client.get(chat).json()["items"][-1]
     load()
     assert len(recommendations()) == 2
     assert "Outreach" in recommendations()[-1]
@@ -941,6 +978,7 @@ def test_local_chat_posts_only_a_changed_idle_recommendation(env, monkeypatch, i
     load()
     assert len(recommendations()) == 3
     assert coaching not in recommendations()[-1]
+    assert list_messages(venture_id) == []
 
 
 @pytest.mark.parametrize("idea", DOMAINS)
@@ -1341,7 +1379,6 @@ def test_delayed_capabilities_stay_on_their_request_without_repeating_after_anot
     client, _, clock = env
     vid = client.post("/ventures", json={"raw_idea": idea, "start": False}).json()["id"]
     monkeypatch.setattr(next_moves, "_snapshot", lambda _: _saved_state(idea))
-    heading = "Other steps you can ask me to take:"
 
     def save(role, body, nonce, *, preserve_exact=False):
         clock["now"] += timedelta(seconds=1)
@@ -1468,7 +1505,6 @@ def test_next_moves_differ_by_saved_state_and_keep_actions_executable(env, monke
 
 @pytest.mark.parametrize("idea", DOMAINS)
 def test_next_moves_keep_two_alternatives_and_only_one_primary(monkeypatch, idea):
-    from app.core.local_mode import is_local
     from app.experiments import autonomous
     monkeypatch.setattr(autonomous, "run_blocked_reason", lambda *_: None)  # saved state fixture has no saved test row
     from app.chat import next_moves
@@ -1754,3 +1790,150 @@ def test_capability_reply_only_offers_its_selected_next_step(env, monkeypatch, i
     failed = append_message(venture_id, role="assistant", kind="error",
         body_md="Your reply is unconfirmed. Review saved status before trying again.", actions=[retry])
     assert failed["actions"] == [retry]
+
+
+def test_explicit_next_step_chooses_from_evidence_without_accepting_model_actions(env, monkeypatch):
+    from app.chat import actions, execute, next_moves
+    from app.gtm.god import llm
+    from app.ventures import state_brief
+
+    _, vid, _ = env
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    state = _saved_state("Warehouse alerts")
+    state["idea"]["confirmed"] = True
+    monkeypatch.setattr(next_moves, "_snapshot", lambda _: state)
+    monkeypatch.setattr(actions, "disabled_reason", lambda _: None)
+    monkeypatch.setattr(next_moves, "_fresh_recommendation", lambda _: None)
+    monkeypatch.setattr(next_moves, "_customer_calls_offer", lambda *_: None)
+    monkeypatch.setattr(next_moves, "experiments_autopilot_enabled", lambda: True)
+    monkeypatch.setattr(llm, "llm_enabled", lambda: True)
+    brief = {"workspace_id": "ws", "idea": {"raw_idea": "Warehouse alerts"},
+             "memory": {"constraints": [{"statement": "No paid ads"}]},
+             "experiments": ["Three operators requested interviews"], "next_step": {"title": "Scripted choice"}}
+    monkeypatch.setattr(state_brief, "get_venture_state_brief", lambda _: brief)
+    calls = []
+    def choose(**kwargs):
+        calls.append(kwargs)
+        return selection
+
+    monkeypatch.setattr(llm, "json_chat", choose)
+    baseline = next_moves.compose(vid)
+    assert not calls
+    target = next(a for a in baseline["actions"] if a["action"] == "gtm.find")
+    assert target["style"] == "secondary"
+    from llm_gateway.routing import resolve_tier
+    assert resolve_tier("venture.next_step") == "flash"
+    selection = {"choice": target["label"], "why": "Interview the operators who asked to talk."}
+    result = execute._whats_next(vid)
+    assert len(calls) == 1 and calls[0]["workspace_id"] == "ws"
+    assert "No paid ads" in calls[0]["user"] and "Scripted choice" not in calls[0]["user"]
+    assert result["actions"] == [{**target, "style": "primary"}]
+    assert selection["why"] in result["body_md"] and target["label"] in result["body_md"]
+    valid = selection
+    for selection in ({**valid, "choice": "Send mail"}, {**valid, "choice": True}, {**valid, "why": ""},
+                      {**valid, "why": "I sent the emails."}, {**valid, "why": "https://example.org"}, {**valid, "payload": {"send": True}}, None):
+        assert execute._whats_next(vid)["actions"] == baseline["actions"]
+    state["paused"] = True
+    assert execute._whats_next(vid)["stage"] == "Paused"
+    assert len(calls) == 8
+
+
+def test_private_work_stays_last_until_founder_requests_next_step(env, monkeypatch):
+    from app.chat import conversations, next_moves
+    from app.chat.store import append_message, list_messages
+    from app.db.models import Venture, Workspace
+    from app.state import db
+    from app.tenancy import bind
+
+    _, vid, clock = env
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with db()() as session:
+        workspace_id = session.get(Venture, vid).workspace_id
+        actor = session.get(Workspace, workspace_id).owner_id
+    calls = []
+    action = {"label": "Research your audience", "action": "research.prepare"}
+
+    def compose(*args, **kwargs):
+        calls.append(vid)
+        return {"kind": "next_moves", "body_md": "Research your audience.", "stage": "Idea",
+                "actions": [action], "citations": []}
+
+    def save(role, text, **kwargs):
+        clock["now"] += timedelta(seconds=1)
+        return append_message(vid, role=role, body_md=text, **kwargs)
+
+    monkeypatch.setattr(next_moves, "compose", compose)
+    with bind(workspace_id=workspace_id, venture_id=vid, actor=actor):
+        conversation = conversations.create(vid, idempotency_key="private-review")
+        with conversations.bind_conversation(vid, conversation["id"]):
+            for request, reply, options in [
+                ("Produce the support decision cards here. No external action.",
+                 "Check each fictional refund against its status. Test six tickets privately.", {}),
+                ("How can I try this privately?", "Use fictional data.\n\nYour next step: Test six tickets privately.", {}),
+                ("What changed for refunds?", "The reference can be pending, available or unavailable.",
+                 {"citations": [{"label": "Changelog", "href": "https://example.org/changelog"}],
+                  "actions": [{"label": "Open changelog", "href": "https://example.org/changelog"}]}),
+                ("Every Monday at 9, run a founder review.",
+                 "Your routine is saved: Founder review (task_1).\nNext run: Monday.\nYou can pause it in your private chat.", {}),
+                (None, "Your routine: Private founder review\n\n**Private draft**\n\nTest the checklist.\n\nReview your saved work in Now.",
+                 {"actions": [{"label": "Review saved task", "href": f"/v/{vid}/tasks"}]}),
+                ("Run a demand scan.", "No first-person complaints qualified. The result is inconclusive.",
+                 {"kind": "experiment_result"}),
+                ("Pilot result: 1 of 10 matched.", "Hold the offer and check the mismatch.",
+                 {"kind": "founder_review"}),
+                ("Run the pricing scan.", "You tested this hypothesis in the last 14 days. Wait or change the inputs before repeating it.",
+                 {"kind": "experiment_blocked", "actions": [
+                     {"label": "Review your tests", "action": "experiment.list", "payload": {}},
+                     {"label": "Design an experiment", "action": "experiment.start", "payload": {}}]}),
+                ("Remind me tomorrow to review this.", "I will remind you tomorrow.", {"kind": "reminder"}),
+            ]:
+                if request:
+                    save("user", request)
+                saved = save("assistant", reply, **options)
+                if request is None:
+                    assert saved["actions"][0]["action"] == "status"  # The task link opens in chat.
+                if saved["kind"] == "experiment_blocked":
+                    assert saved["actions"] == options["actions"]
+                for _ in range(2):
+                    assert not next_moves.post(vid, conversation_id=conversation["id"])
+                assert list_messages(vid)[-1]["id"] == saved["id"]
+                assert not calls
+
+            save("user", "What should I do next?")
+            explicit = save("assistant", "Research your audience.")
+            assert explicit["actions"][0]["action"] == "research.prepare"
+            assert calls == [vid]
+
+
+def test_scan_follow_up_uses_this_chat_result_once(env, monkeypatch):
+    from app.chat import assistant, conversations, router
+    from app.chat.store import append_message
+    from app.db.models import Venture, Workspace
+    from app.state import db
+    from app.tenancy import bind
+
+    _, vid, clock = env
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    with db()() as session:
+        workspace_id = session.get(Venture, vid).workspace_id
+        actor = session.get(Workspace, workspace_id).owner_id
+
+    prompts = []
+    async def answer(messages, *_args, **_kwargs):
+        prompts.append(str(messages))
+        return "No complaints qualified. Ask five controllers to review a sample. Stop if none confirm the issue."
+
+    monkeypatch.setattr(assistant, "_answer_body", answer)
+    with bind(workspace_id=workspace_id, venture_id=vid, actor=actor):
+        conversation = conversations.create(vid, idempotency_key="result-follow-up")
+        with conversations.bind_conversation(vid, conversation["id"]):
+            append_message(vid, role="assistant", kind="experiment_result", body_md="No complaints qualified across 17 public pages.")
+            clock["now"] += timedelta(seconds=1)
+            reply = asyncio.run(router.handle_message(vid,
+                "What does this result mean? Suggest one private test with a clear pass or stop rule. Use only the saved evidence.",
+                actor_subject=actor))
+            assert len(prompts) == 1, reply
+            assert "No complaints qualified across 17 public pages" in prompts[0]
+            assert "exactly one next step" in prompts[0]
+            assert "five controllers" in reply["body_md"]
+            assert not reply["actions"]

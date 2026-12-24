@@ -137,7 +137,7 @@ def test_consequential_action_builds_confirmation_card():
     ("background_work", "autopilot.god_on"),
     ("computer_use", "mac.task.prepare"),
     ("build_with_my_tool", "build.tool.start"),
-    ("run_for_me_experiments", "experiment.beliefs.approve"), ("routines", "routines.create"),
+    ("run_for_me_experiments", "experiment.beliefs.approve"), ("routines", "routines.create"), ("routines", "routines.resume"),
     ("social_posting", "social_connect"), ("content", "content.drafts"),
 ])
 def test_local_registry_uses_owner_capabilities(monkeypatch, venture_id, capability_name, action_name):
@@ -179,10 +179,15 @@ def test_local_unshipped_actions_give_the_same_next_step_on_every_gate(monkeypat
         assert get_action(action_name).endpoint and get_action(action_name).required_permission
         return
     assert reply and reply["actions"] == []
-    assert reply["body_md"] == disabled_reason(action_name)
-    assert "not in this version yet; " in reply["body_md"]
-    assert "coming soon" not in reply["body_md"] and "\u2014" not in reply["body_md"]
-    assert "ask me" in reply["body_md"].lower()
+    message = reply["body_md"]
+    assert message == disabled_reason(action_name)
+    assert "not in this version yet" in message
+    assert "coming soon" not in message and "\u2014" not in message
+    if action_name == "mac.task.prepare":
+        assert "Test my app" in message and "Chrome" in message
+        assert "Put this in Pages" in message and "on Mac" in message
+    else:
+        assert "ask me" in message.lower()
 
 
 @pytest.mark.parametrize("venture_id", ["ven_procurement", "ven_weekend_cooking"])

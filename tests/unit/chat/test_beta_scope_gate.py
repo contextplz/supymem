@@ -69,7 +69,11 @@ def test_local_execute_blocks_unshipped_or_switched_off_work_before_any_side_eff
     else:
         assert reply == beta_blocked(name, venture_id) and not started
         if name == "mac.task.prepare":
-            assert "not in this version yet" in reply["body_md"] and "coding tool" in reply["body_md"]
-            assert not reply["actions"]
+            from app.core.local_capabilities import capability
+
+            control = capability("computer_use")
+            assert control["state"] == "not_in_this_version"
+            assert reply["body_md"] == control["next_step"]
+            assert reply["kind"] == "text" and not reply["actions"]
         else:
             assert "not in this version yet; " in reply["body_md"]

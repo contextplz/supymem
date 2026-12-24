@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 import { desktopInvokeOrThrow, isDesktopShell } from "@/lib/desktop";
+import { isInstalledExport, MAX_NATIVE_EXPORT_BYTES, saveBlob } from "@/lib/saveBlob";
 import styles from "./local.module.css";
 
 const STAGED_RESTORE = "Your restore is already ready. Quit and reopen your app to finish it.";
@@ -104,18 +105,25 @@ export function DataSettings() {
       });
       if (!response.ok) throw new Error(await maintenanceMessage(response));
       if (action === "export") {
+        if (!active.current) return;
+        const installed = isInstalledExport();
+        const tooLarge = () => {
+          setNote("");
+          setTransferError("This ZIP exceeds the 64 MiB desktop export limit. Choose Create backup to keep a full local copy, including encrypted settings.");
+        };
+        if (installed && Number(response.headers.get("Content-Length")) > MAX_NATIVE_EXPORT_BYTES) {
+          await response.body?.cancel().catch(() => {});
+          if (active.current) tooLarge();
+          return;
+        }
         const archive = await response.blob();
         if (!active.current) return;
-        const url = URL.createObjectURL(archive);
-        try {
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = "my-data.zip";
-          link.click();
-          setNote(omissionNotice(response, "data export") || "Your data export is ready. Keep it private. To bring it back, choose the ZIP under Your data and recovery, then choose Replace workspace with this ZIP.");
-        } finally {
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-        }
+        if (installed && archive.size > MAX_NATIVE_EXPORT_BYTES) return tooLarge();
+        const saved = await saveBlob(archive, "my-data.zip", () => active.current);
+        if (!active.current) return;
+        if (!saved) throw new Error();
+        const result = installed ? "Saved in Supymem Exports in your home folder." : "Your download has started.";
+        setNote(result + " " + (omissionNotice(response, "data export") || "Keep it private. To bring it back, choose the ZIP under Your data and recovery, then choose Replace workspace with this ZIP."));
       } else if (action === "backup") {
         if (!active.current) return;
         setNote(omissionNotice(response, "backup") || "Your backup is ready. Keep it private. Choose Restore your backup to recover your data and encrypted settings. Keep your recovery key separate.");

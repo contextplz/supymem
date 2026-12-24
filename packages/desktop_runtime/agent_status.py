@@ -35,7 +35,7 @@ _BREW_PACKAGES = {"codex": "codex", "claude": "claude-code", "cursor": "cursor-c
 _NATIVE_PACKAGES = {"claude": "claude", "cursor": "cursor-agent"}
 _NPM_PACKAGES = {"codex": "@openai/codex", "claude": "@anthropic-ai/claude-code"}
 _STATUS_PROVIDERS = ("claude", "codex", "cursor", "opencode")
-_STATUS_RULE_VERSION = 2
+_STATUS_RULE_VERSION = 3
 _STATUS_LOCK = threading.Lock()
 _STATUS_POOL = ThreadPoolExecutor(max_workers=1)
 _STATUS_KEY = None
@@ -74,8 +74,9 @@ def stop_probes() -> None:
     global _PROBES_CLOSED
     with _PROBE_LOCK:
         _PROBES_CLOSED = True
-        for process in _PROBES:
+        for process in tuple(_PROBES):
             _stop_probe(process)
+            _PROBES.remove(process)
 
 
 atexit.register(stop_probes)
@@ -107,7 +108,7 @@ def provider_binary(provider: str, path_env: str | None = None) -> str | None:
     if provider not in _PROVIDER_BINARIES:
         return None
     binary = provider_which(_PROVIDER_BINARIES[provider], path_env, launcher=True)
-    if binary:
+    if binary or path_env is not None:
         return binary
     return next(filter(None, (_executable(path, launcher=True) for path in _provider_fallbacks(provider))), None)
 
@@ -345,6 +346,8 @@ def _run_probe(binary, arguments, tracker, cwd, env, expected) -> tuple[int, byt
             process = psutil.Popen(argv, env=env, cwd=str(cwd), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=sys.platform != "win32", **launch)
         _PROBES.add(process)
+    # OpenCode 2 expands the file rules into ~25 KB of ordered permission records.
+    limit = 65536 if arguments == ["--standalone", "debug", "config"] else 8192
     output, deadline = bytearray(), time.monotonic() + _PROBE_TIMEOUT_SECONDS
     try:
         if tracker is not None:
@@ -358,7 +361,7 @@ def _run_probe(binary, arguments, tracker, cwd, env, expected) -> tuple[int, byt
                 event = reader.read(min(.05, remaining))
                 if event is not None:
                     _destination, chunk = event
-                    if len(chunk) + len(output) > 8192:
+                    if len(chunk) + len(output) > limit:
                         raise ValueError("coding_status_unavailable")
                     output.extend(chunk)
         code = process.wait(timeout=max(.01, deadline - time.monotonic()))
@@ -368,18 +371,40 @@ def _run_probe(binary, arguments, tracker, cwd, env, expected) -> tuple[int, byt
     finally:
         with _PROBE_LOCK:
             try:
-                _stop_probe(process)
+                # App shutdown may already have stopped this process group.
+                if process in _PROBES:
+                    _stop_probe(process)
+                    _PROBES.remove(process)
                 process.wait(timeout=.5)
-                _PROBES.discard(process)
             finally:
                 process.stdout.close()
 
 
-def opencode_logins(output: bytes) -> tuple[list[str], list[str]]:
+def opencode_login_args(structured: bool) -> list[str]:
+    return ["--standalone", "auth", "list", "--format", "json"] if structured else ["auth", "list"]
+
+
+def opencode_logins(output: bytes, *, structured=False) -> tuple[list[str], list[str]]:
     login = re.sub(rb"\x1b\[[0-9;]*m", b"", output).decode("utf-8", "strict")
     rows = re.findall(r"^[│┃●•\s]*([^\r\n]+?)\s+(oauth|api)[ \t]*$", login, re.MULTILINE)
     # shortcut: only built-in OAuth providers are admitted; extend when a new built-in login can be verified.
     known = {"openai": "openai", "anthropic": "anthropic", "github copilot": "github-copilot"}
+    if structured:
+        integrations = json.loads(login)
+        methods, providers = [], []
+        if not isinstance(integrations, list):
+            return [], []
+        for integration in integrations:
+            if not isinstance(integration, dict) or not isinstance(integration.get("connections"), list):
+                return [], []
+            for connection in integration["connections"]:
+                if not isinstance(connection, dict) or connection.get("status") is not None:
+                    return [], []
+                oauth = connection.get("type") == "credential" and connection.get("method") == "oauth"
+                methods.append("oauth" if oauth else "api")
+                if oauth and integration.get("id") in known.values():
+                    providers.append(integration["id"])
+        return methods, providers
     return [method for _, method in rows], [known[label] for name, method in rows
         if method == "oauth" and (label := name.strip().lower()) in known]
 
@@ -445,7 +470,7 @@ def _status(provider: str, binary: str | None = None, *, expected: tuple | None 
         patterns = {"claude": rb"^(\d+)\.(\d+)\.(\d+)\b",
                     "codex": rb"^codex-cli (\d+)\.(\d+)\.(\d+)\b",
                     "cursor": rb"^(?:cursor-agent )?(\d{4})\.(\d{2})\.(\d{2})\b",
-                    "opencode": rb"^(?:opencode )?(\d+)\.(\d+)\.(\d+)[ \t]*\r?$"}
+                    "opencode": rb"^(?:opencode v?)?(\d+)\.(\d+)\.(\d+)[ \t]*\r?$"}
         pattern = patterns[provider]
         versions = re.findall(pattern, output, re.MULTILINE)
         if code != 0 or len(versions) != 1:
@@ -454,7 +479,8 @@ def _status(provider: str, binary: str | None = None, *, expected: tuple | None 
                 _CLAUDE_MIN_VERSION if provider == "claude" else _CODEX_LOOP_MIN_VERSION):
             return status
         if provider in _TOOLS:
-            arguments = ["status"] if provider == "cursor" else ["auth", "list"]
+            structured = output.strip().startswith(b"opencode v")
+            arguments = ["status"] if provider == "cursor" else opencode_login_args(structured)
             code, output = probe(arguments)
             if code != 0:
                 return status
@@ -474,7 +500,7 @@ def _status(provider: str, binary: str | None = None, *, expected: tuple | None 
                         and all(line == "Cursor Agent Status" or line in logins for line in lines))
                     status["signed_in"] = status["subscription_login"]
             else:
-                methods, oauth_providers = opencode_logins(output)
+                methods, oauth_providers = opencode_logins(output, structured=structured)
                 status["signed_in"] = bool(methods)
                 status["subscription_login"] = bool(methods) and all(method == "oauth" for method in methods)
         elif provider == "codex":

@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.credits._txn import naive_utc
 from app.core.local_mode import is_local
 from app.core.local_capabilities import enabled as capability_enabled, blocked_message
-from app.db.models import Job, VentureDocument
+from app.db.models import ChatConversation, Job, VentureDocument
 from app.db.task_models import Task, TaskRun, TaskStep
 from app.state import db
 from app.tasks import planner, service
@@ -30,6 +30,7 @@ SAFE_ACTIONS = {
     "outreach.draft": ("outreach.draft",),
     "tasks.reply_draft": ("outreach.draft",),
     "tasks.waitlist_summary": ("documents.read",),
+    "tasks.founder_review": ("documents.read",),
 }
 LOCAL_CAPABILITIES = {
     "research.deep": ("research",),
@@ -38,6 +39,7 @@ LOCAL_CAPABILITIES = {
     "outreach.draft": ("content",),
     "tasks.reply_draft": ("content",),
     "tasks.waitlist_summary": (),
+    "tasks.founder_review": ("background_work", "content"),
 }
 
 
@@ -106,9 +108,19 @@ def work_text(text):
     return prefix[1].strip() if prefix else planner.work_goal(text)
 
 
-def view(task):
+def _private_chat(session, task):
+    identifier = json.loads(task.scope_json).get("routine_conversation_id")
+    chat = session.get(ChatConversation, identifier) if identifier else None
+    if (chat and chat.visibility == "private" and chat.archived_at is None
+            and (chat.workspace_id, chat.venture_id, chat.creator_person_id) ==
+            (task.workspace_id, task.venture_id, task.owner_person_id)):
+        return chat.id
+
+
+def view(task, session=None):
     trigger = json.loads(task.trigger_json)
     return {"id": task.id, "title": task.title, "goal": task.goal, "state": task.state,
+            **({"conversation_id": _private_chat(session, task)} if session and is_local() else {}),
             "timezone": trigger["tz"], "quiet_hours": trigger["quiet_hours"],
             "schedule": trigger["rrule"], "approval_digest": approval_digest(task),
             "next_fire_at": as_utc(task.next_fire_at).isoformat() if task.next_fire_at else None}
@@ -118,6 +130,10 @@ def approval_digest(task):
     definition = {"title": task.title, "goal": task.goal, "steps": json.loads(task.scope_json)["steps"],
                   "budget": json.loads(task.budget_json)}
     return hashlib.sha256(json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+class RoutineBlocked(ValueError):
+    """A safe, actionable explanation for a schedule we cannot run."""
 
 
 def local_blocker(task, parent=None):
@@ -170,10 +186,16 @@ def schedule(session, task):
             task.venture_id, json.loads(task.scope_json)["routine_conversation_id"], session=session):
         identifier = service.enqueue_owned(session, task, "routines.fire", {
             "routine_id": task.id, "due_at": as_utc(task.next_fire_at).isoformat(),
-            "generation": trigger["generation"],
+            "generation": trigger["generation"], "resume_id": trigger.get("resume_id"),
         }, run_after=task.next_fire_at, dedupe_key=f"routine-fire:{task.id}:{trigger['generation']}:{task.next_fire_at.isoformat()}")
     trigger["fire_job_id"] = identifier
     task.trigger_json = json.dumps(trigger)
+
+
+def _require_live_workspace(workspace_id):
+    from app.core.local_mode import is_sample_workspace
+    if is_sample_workspace(workspace_id):
+        raise RoutineBlocked("Open your own venture to schedule a routine. Sample ventures cannot run background work.")
 
 
 async def create_from_settings(venture_id, goal, *, timezone=None, quiet=None):
@@ -184,6 +206,7 @@ async def create_from_settings(venture_id, goal, *, timezone=None, quiet=None):
     with db()() as session:
         workspace, person = service.handoff_owner(session, venture_id)
         workspace_id, actor = workspace.id, person.id
+    _require_live_workspace(workspace_id)
     with bind(workspace_id=workspace_id, venture_id=venture_id, actor=actor):
         active = conversations.current_conversation()
         conversation_id = active.id if active else conversations.create(
@@ -204,6 +227,7 @@ async def create(venture_id, goal, *, timezone=None, quiet=None):
         workspace, person = _owner(session, venture_id)
         zone = timezone_name(timezone or person.timezone)
         wid, actor = workspace.id, person.id
+    _require_live_workspace(wid)
     conversation = resolve(venture_id)
     if conversation.visibility != "private" or conversation.actor_id != actor:
         raise PermissionError("routine_private_conversation_required")
@@ -216,12 +240,35 @@ async def create(venture_id, goal, *, timezone=None, quiet=None):
     work = work_text(goal)
     if not work:
         raise ValueError("What should your routine do?")
+    from app.tasks import founder_review
+    review = founder_review.requested(work)
     with timezone_context(zone):
-        contract = await planner.preview(work, timezone=zone, now=moment, workspace_id=wid, venture_id=venture_id)
+        if review:
+            contract = founder_review.contract(work)
+        else:
+            contract = await planner.preview(work, timezone=zone, now=moment, workspace_id=wid, venture_id=venture_id, routine=is_local())
     contract.kind, contract.trigger = "one_time", {"tz": zone}
     with db()() as session:
+        if review:
+            from app.db.session import serialize_writes
+            serialize_writes(session, key="review-schedule:" + conversation.id)
         _owner(session, venture_id)
         require_enabled()
+        if review:
+            chat = session.get(ChatConversation, conversation.id)
+            if not chat or chat.archived_at:
+                raise RoutineBlocked("Restore your archived routine chat before scheduling a review.")
+            saved = session.scalars(select(Task).where(Task.workspace_id == wid, Task.venture_id == venture_id,
+                Task.owner_person_id == actor, Task.create_key.startswith(PREFIX), Task.state != "canceled"))
+            for existing in saved:
+                prior = json.loads(existing.trigger_json)
+                scope = json.loads(existing.scope_json)
+                if (scope.get("routine_conversation_id") == conversation.id
+                        and scope["steps"][0]["skill"] == founder_review.SKILL
+                        and all(prior[k] == trigger[k] for k in ("rrule", "tz", "quiet_hours"))):
+                    if existing.state != "submitted":
+                        raise RoutineBlocked("This review is paused. Open Routines and choose Resume.")
+                    return view(existing, session)
         task = service.create(session, workspace_id=wid, venture_id=venture_id, owner_person_id=actor,
                               contract=contract, start=False, create_key=PREFIX + new_id("rtc"))
         task.kind, task.trigger_json, task.deadline_is_estimate = "scheduled", json.dumps(trigger), True
@@ -230,11 +277,11 @@ async def create(venture_id, goal, *, timezone=None, quiet=None):
         task.scope_json = json.dumps(scope)
         task.goal = work
         if is_local() and (reason := local_blocker(task)):
-            raise ValueError(reason)
+            raise RoutineBlocked(reason)
         task.next_fire_at = upcoming(trigger, moment)
         schedule(session, task)
         session.commit()
-        return view(task)
+        return view(task, session)
 
 
 def list_routines(venture_id):
@@ -246,7 +293,7 @@ def list_routines(venture_id):
         rows = session.scalars(select(Task).where(Task.workspace_id == workspace.id, Task.venture_id == venture_id,
             Task.owner_person_id == person.id, Task.create_key.startswith(PREFIX), Task.state != "canceled")
             .order_by(Task.created_at)).all()
-        return [view(task) for task in rows]
+        return [view(task, session) for task in rows]
 
 
 def change(venture_id, identifier, *, delete=False):
@@ -268,7 +315,31 @@ def change(venture_id, identifier, *, delete=False):
         for job in jobs:
             request_cancel(session, job.id)
         session.commit()
-        return view(task)
+        return view(task, session)
+
+
+def resume(venture_id, identifier):
+    require_enabled()
+    with db()() as session:
+        task = owned(session, venture_id, identifier)
+        _require_live_workspace(task.workspace_id)
+        if task.state == "submitted":
+            return view(task, session)
+        if task.state != "paused":
+            raise RoutineBlocked("Choose a paused routine to resume.")
+        if not _private_chat(session, task):
+            raise RoutineBlocked("Restore the routine's original private chat before resuming.")
+        if is_local() and (reason := local_blocker(task)):
+            raise RoutineBlocked(reason)
+        trigger = json.loads(task.trigger_json)
+        trigger["generation"] = trigger["resume_id"] = new_id("rtg")
+        task.trigger_json = json.dumps(trigger)
+        task.state = "submitted"
+        task.next_fire_at = upcoming(trigger, naive_utc())
+        service.event(session, task, "resumed", "Resumed for the next scheduled time.")
+        schedule(session, task)
+        session.commit()
+        return view(task, session)
 
 
 def settings(venture_id, identifier, *, timezone, quiet):
@@ -287,7 +358,7 @@ def settings(venture_id, identifier, *, timezone, quiet):
             schedule(session, task)
         task.updated_at = naive_utc()
         session.commit()
-        return view(task)
+        return view(task, session)
 
 
 def action_for(task, skill, action_type):
@@ -353,6 +424,10 @@ def hold_step(session, task, run):
 def admit_step(session, task, run, step):
     scope = json.loads(task.scope_json)
     identifier = scope.get("routine_id")
+    if not identifier and step.skill == "tasks.founder_review":
+        return (is_local() and enabled() and (task.create_key or "").startswith("review-now:")
+                and bool(scope.get("routine_conversation_id")) and service.active_scope(session, task)
+                and local_blocker(task) is None)
     if not identifier:
         return True
     if not enabled():
@@ -469,6 +544,15 @@ async def fire(payload):
             session.commit()
             post(payload, reason, f"routine-blocked:{identifier}:{due.isoformat()}", conversation)
             return
+        review_digest = None
+        if scope["steps"][0]["skill"] == "tasks.founder_review":
+            from app.tasks import founder_review, reports
+            facts = founder_review.evidence(session, task)
+            review_digest = reports.payload_digest(facts)
+            if (not facts or review_digest == trigger.get("review_digest")
+                    or founder_review.matching_review(session, wid, vid, actor, conversation, review_digest)):
+                session.commit()
+                return
         try:
             contract = Contract.model_validate(definition)
             if not enabled() or not service.active_scope(session, task):
@@ -478,10 +562,12 @@ async def fire(payload):
                 contract=contract, start=False, create_key=f"routine-run:{identifier}:{due.isoformat()}")
             scope = json.loads(child.scope_json)
             scope.update(routine_id=identifier, routine_conversation_id=conversation)
+            if review_digest:
+                scope["review_digest"] = review_digest
             child.scope_json = json.dumps(scope)
             service.start_run(session, child, "initial")
             service.enqueue_owned(session, task, "routines.report", {"routine_id": identifier, "task_id": child.id,
-                "conversation_id": conversation}, run_after=moment + timedelta(seconds=30),
+                "conversation_id": conversation, "resume_id": trigger.get("resume_id")}, run_after=moment + timedelta(seconds=30),
                 dedupe_key=f"routine-report:{identifier}:{child.id}:initial")
             session.commit()
         except Exception:
@@ -491,19 +577,25 @@ async def fire(payload):
             raise
 
 
-def post(payload, body, key, conversation, actions=None):
+def _output_active(session, parent, payload):
+    # A report leased before a pause cannot publish after a later resume.
+    return (enabled() and parent.state == "submitted" and service.active_scope(session, parent)
+            and payload.get("resume_id") == json.loads(parent.trigger_json).get("resume_id"))
+
+
+def post(payload, body, key, conversation, actions=None, *, kind="text"):
     from app.chat.store import append_message
     with db()() as session:
         parent = _parent(session, payload)
-        if not enabled() or parent.state != "submitted" or not service.active_scope(session, parent):
+        if not _output_active(session, parent, payload):
             return
     def authority(session, scope):
         parent = _parent(session, payload)
-        if (not enabled() or parent.state != "submitted" or not service.active_scope(session, parent)
+        if (not _output_active(session, parent, payload)
                 or scope.visibility != "private" or scope.id != conversation or scope.actor_id != parent.owner_person_id):
             raise ValueError("routine_output_stopped")
     try:
-        append_message(payload["venture_id"], role="assistant", body_md=body, idempotency_key=key,
+        append_message(payload["venture_id"], role="assistant", body_md=body, kind=kind, idempotency_key=key,
                        conversation_id=conversation, output_authority=authority, actions=actions or [])
     except ValueError as exc:
         if str(exc) != "routine_output_stopped":
@@ -515,13 +607,13 @@ def report(payload):
         return
     with db()() as session:
         parent = _parent(session, payload)
-        if parent.state != "submitted" or not service.active_scope(session, parent):
+        if not _output_active(session, parent, payload):
             return
         moment = naive_utc()
         held = outside_quiet(moment, json.loads(parent.trigger_json))
         if held > moment:
-            service.enqueue_owned(session, parent, "routines.report", {key: payload[key] for key in
-                ("routine_id", "task_id", "conversation_id")}, run_after=held,
+            service.enqueue_owned(session, parent, "routines.report", {key: payload.get(key) for key in
+                ("routine_id", "task_id", "conversation_id", "resume_id")}, run_after=held,
                 dedupe_key=f"routine-report:{parent.id}:{payload['task_id']}:{held.isoformat()}")
             session.commit()
             return
@@ -530,34 +622,60 @@ def report(payload):
                 or (child.workspace_id, child.venture_id, child.owner_person_id) !=
                 (parent.workspace_id, parent.venture_id, parent.owner_person_id)):
             raise PermissionError("routine_result_scope_mismatch")
+        if json.loads(child.scope_json).get("review_digest"):
+            from app.ventures.lifecycle import is_paused
+            if child.state == "canceled" or is_paused(child.venture_id):
+                return
         if child.state not in service.TERMINAL | service.WAITING:
             moment = naive_utc() + timedelta(seconds=30)
-            service.enqueue_owned(session, parent, "routines.report", {key: payload[key] for key in
-                ("routine_id", "task_id", "conversation_id")}, run_after=moment,
+            service.enqueue_owned(session, parent, "routines.report", {key: payload.get(key) for key in
+                ("routine_id", "task_id", "conversation_id", "resume_id")}, run_after=moment,
                 dedupe_key=f"routine-report:{parent.id}:{child.id}:{moment.isoformat()}")
             session.commit()
             return
         run = session.scalar(select(TaskRun).where(TaskRun.task_id == child.id))
         artifact = (session.get(VentureDocument, "task-report:" + run.id)
                     or session.get(VentureDocument, "task-draft:" + run.id)) if run else None
+        is_review = artifact and json.loads(child.scope_json).get("review_digest")
+        if is_review:
+            from app.tasks.reports import verify_report
+            if not verify_report(session, task_id=child.id, run_id=run.id, workspace_id=child.workspace_id,
+                                 venture_id=child.venture_id)["verified"]:
+                return
         reason = json.loads(child.blocker_json) if child.blocker_json else None
         body = artifact.body_md if artifact and artifact.venture_id == child.venture_id else (
             " ".join(filter(None, (reason["reason"], reason.get("unblock_action")))) if reason else (
                 run.summary if run else "Your work did not start. Retry your routine in your private chat."))
-        body = f"Your routine: {child.title}\n\n{body}\n\nReview your saved work in Now."
+        if not is_review:
+            body = f"Your routine: {child.title}\n\n{body}"
         review = service.action(child, session=session)
         actions = [review]
         if child.state == "approval_required" and not is_local():
             actions.append(approval_card(view(parent)))
-    post(payload, body, f"routine-result:{child.id}", payload.get("conversation_id"), actions)
+    post(payload, body, f"routine-result:{child.id}", payload.get("conversation_id"), actions,
+         kind="founder_review" if is_review else "text")
+
+
+def _manual_review(text):
+    return is_local() and isinstance(text, str) and bool(re.fullmatch(
+        r"run (?:a |my )?founder review now[.!?]?", text.strip(), re.I))
 
 
 def command(text):
     if not enabled():
         return None
     phrase = text.strip()
+    if _manual_review(phrase):
+        return "routines.create", {"goal": phrase}
     if re.fullmatch(r"(?:show|list) (?:my |the )?routines[.!?]?|(?:my )?routines[.!?]?", phrase, re.I):
         return "routines.list", {}
+    if is_local():
+        review = re.fullmatch(r"(pause|resume) (?:my |the |our )?(?:daily |private )?founder reviews?[.!]?", phrase, re.I)
+        if review:
+            from app.tasks.founder_review import TITLE
+            return "routines." + review[1].lower(), {"routine_id": TITLE}
+        if resume_request := re.fullmatch(r"resume (?:my )?routine (.+)", phrase, re.I):
+            return "routines.resume", {"routine_id": resume_request[1]}
     match = re.fullmatch(r"(pause|delete|remove) (?:my )?routine\s+(.+)", phrase, re.I)
     if match:
         return "routines.pause" if match[1].lower() == "pause" else "routines.delete", {"routine_id": match[2]}
@@ -566,23 +684,52 @@ def command(text):
     return None
 
 
+def _next_run(item):
+    if not item["next_fire_at"]:
+        return "not scheduled"
+    zone = item["timezone"]
+    when = datetime.fromisoformat(item["next_fire_at"]).astimezone(ZoneInfo(zone))
+    return f"{when:%d %b %Y, %H:%M} ({zone})"
+
+
 async def action(venture_id, name, payload):
     require_enabled()
     from app.chat.conversations import resolve
     if resolve(venture_id).visibility != "private":
         raise HTTPException(403, "Manage your routines in your private chat.")
     if name == "routines.create":
-        item = await create(venture_id, payload["goal"], timezone=payload.get("timezone"), quiet=payload.get("quiet_hours"))
+        if _manual_review(payload.get("goal")):
+            from app.tasks.founder_review import run_now
+            return await run_now(venture_id)
+        try:
+            item = await create(venture_id, payload["goal"], timezone=payload.get("timezone"), quiet=payload.get("quiet_hours"))
+        except RoutineBlocked as exc:
+            return {"kind": "text", "body_md": f"No routine was saved. {exc}", "actions": []}
         if is_local():
-            return {"kind": "text", "body_md": f"Your routine is saved: {item['title']} ({item['id']}).\nNext run: {item['next_fire_at']} ({item['timezone']}).\nYou can pause it in your private chat.", "actions": []}
+            return {"kind": "routine_changed", "body_md": f"Your routine is saved: {item['title']}.\nNext run: {_next_run(item)}.\nOpen Company controls to change the schedule or pause it.", "actions": []}
         return {"kind": "text", "body_md": f"Your routine is saved: {item['title']} ({item['id']}).\nNext run: {item['next_fire_at']} ({item['timezone']}).\nYou will be asked before work without a standing approval.", "actions": [approval_card(item)]}
     if name == "routines.list":
         items = list_routines(venture_id)
-        body = "\n".join(f"- {item['title']} ({item['id']}): {item['state']}, {item['next_fire_at'] or 'not scheduled'}" for item in items) or "You have no saved routines."
+        body = "\n".join(f"- {item['title']} ({item['id']}): {item['state']}, {_next_run(item)}" for item in items) or "You have no saved routines."
         return {"kind": "text", "body_md": body, "actions": [] if is_local() else [approval_card(item) for item in items if item["state"] == "submitted"]}
     elif name == "routines.approve":
         body = approve(venture_id, payload["routine_id"], payload.get("approval_digest"))
+    elif name in {"routines.pause", "routines.delete", "routines.resume"}:
+        try:
+            if name == "routines.resume":
+                item = resume(venture_id, payload["routine_id"])
+                body = f"Your routine is active. Next run: {_next_run(item)}."
+            else:
+                change(venture_id, payload["routine_id"], delete=name == "routines.delete")
+                body = "Your routine is deleted." if name == "routines.delete" else "Your routine is paused. No further steps will start."
+            if is_local():
+                return {"kind": "routine_changed", "body_md": body, "actions": []}
+        except RoutineBlocked as exc:
+            body = str(exc)
+        except HTTPException as exc:
+            if not is_local() or exc.status_code != 404:
+                raise
+            body = "I couldn’t identify one schedule. Ask “List my routines” and use the ID beside the one you want."
     else:
-        change(venture_id, payload["routine_id"], delete=name == "routines.delete")
-        body = "Your routine is deleted." if name == "routines.delete" else "Your routine is paused. No further steps will start."
+        raise ValueError("Unknown routine action")
     return {"kind": "text", "body_md": body, "actions": []}

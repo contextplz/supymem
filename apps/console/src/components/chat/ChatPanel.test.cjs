@@ -77,7 +77,10 @@ test('message selection survives unchanged Markdown polls and pointer handlers l
       removeEventListener: (name, handler) => {assert.equal(windowListeners.get(name), handler); windowListeners.delete(name);},
     }, require: name => {
       if (name === 'react') return {
-        useMemo: (create, deps) => {if (!memo || !Object.is(memo.text, deps[0])) memo = {text: deps[0], value: create()}; return memo.value;},
+        useMemo: (create, deps) => {
+          if (!memo || deps.some((value, i) => !Object.is(value, memo.deps[i]))) memo = {deps, value: create()};
+          return memo.value;
+        },
         useRef: value => ref ||= {current: value}, useEffect: effect => {cleanup = effect();}, useCallback: callback => callback,
       };
       if (name === 'react/jsx-runtime') return {jsx: (type, props) => ({type, props})};
@@ -97,6 +100,17 @@ test('message selection survives unchanged Markdown polls and pointer handlers l
       assert.equal(next.props.dangerouslySetInnerHTML, first.props.dangerouslySetInnerHTML, 'no innerHTML write can replace the selected text nodes');
       assert.equal(selection.anchorNode, selectedNode);
     }
+    const worksheet = `## ${text}\n| Task | Progress |\n|---|---:|\n|Review|80%|`;
+    const quoted = ChatMessageText({text: worksheet}).props.dangerouslySetInnerHTML;
+    const reply = ChatMessageText({text: worksheet, assistant: true}).props.dangerouslySetInnerHTML;
+    assert.match(quoted.__html, /^## /);
+    assert.doesNotMatch(quoted.__html, /<table>/);
+    assert.match(reply.__html, /<table>/);
+    assert.equal(ChatMessageText({text: worksheet, assistant: true}).props.dangerouslySetInnerHTML, reply);
+    // A native accessibility preview can end at 512 characters within the last text node.
+    const draft = Array.from({length: 36}, (_, i) => `Case ${i + 1}. Check the saved result before recommending a next step.`).join('\n');
+    const review = ChatMessageText({text: `${text}\n\n**Private draft**\n${draft}`});
+    assert.ok(review.props.dangerouslySetInnerHTML.__html.endsWith(`<strong>Private draft</strong>\n${draft}`));
     const changed = ChatMessageText({text: text + ' <script>alert(1)</script>'});
     assert.notEqual(changed.props.dangerouslySetInnerHTML, first.props.dangerouslySetInnerHTML);
     assert.match(changed.props.dangerouslySetInnerHTML.__html, /&lt;script&gt;/);
@@ -175,13 +189,11 @@ test('the real mascot listens, speaks and falls back safely for business and con
     }
   }
   const dock = readFileSync(__dirname + '/ChatDock.tsx', 'utf8');
-  assert.doesNotMatch(dock, /charlie-mark\.png|CharlieFace/);
-  assert.match(dock, /<CharlieMascot active=\{visible\}/);
+  assert.match(dock, /<CharlieFace /);
   assert.match(dock, /setCharlieMascot\(streaming\?\.text/);
   const component = readFileSync(__dirname + '/CharlieDock.tsx', 'utf8');
-  assert.match(component, /export function CharlieMascot/);
-  assert.match(component, /src="\/charlie\/poster\.png"/);
-  assert.match(component, /local \? <CharlieMascot \/> : <CharlieFace \/>/);
+  assert.match(component, /src="\/charlie\/charlie-mark\.png"/);
+  assert.doesNotMatch(component, /mountMascot|<canvas/);
   const posterPath = __dirname + '/../../../public/charlie/poster.png';
   const modelPath = __dirname + '/../../../public/charlie/mascot_animations.glb';
   assert.equal(existsSync(posterPath), existsSync(modelPath));

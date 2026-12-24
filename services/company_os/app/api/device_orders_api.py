@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.admin.authn import verify_caller as _verify_caller
+from app.chat.product_build_request import PROJECT_SOURCE_HELP
 from app.core.local_mode import is_local
 from app.build import (
     coding_source_intake,
@@ -120,6 +121,7 @@ CONFLICTS = {
 
 
 _LOCAL_BUILD_MESSAGES = {
+    "device_project_source_required": PROJECT_SOURCE_HELP,
     "device_coding_request_contains_secret": "Remove credentials from your build request. Save your keys in Settings > Keys and connections, then resend the request without secrets.",
     "device_coding_request_too_long": "In your venture chat, shorten your request to the code changes you want made, then send it again. Nothing was started.",
     "device_coding_focus_too_long": "Shorten your request or the saved task on Plan, then retry. Your complete coding instructions must fit within 12000 characters. No coding task was prepared or started.",

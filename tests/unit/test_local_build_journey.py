@@ -286,7 +286,7 @@ def test_opencode_requires_a_pin_and_verified_permissions_before_launch(tmp_path
         assert Path(env["XDG_CONFIG_HOME"]).is_relative_to(cwd / ".tmp")
         config = json.loads(path.read_bytes())
         policy = config["agent"]["supymem-build"]["permission"]
-        assert config["enabled_providers"] == ["openai"] and config["plugin"] == [] and config["mcp"] == {}
+        assert config["enabled_providers"] == ["github-copilot"] and config["plugin"] == [] and config["mcp"] == {}
         assert all(policy[name] == "deny" for name in ("external_directory", "bash", "webfetch", "websearch"))
         assert config["permission"]["external_directory"] == "deny"
         for name in ("read", "edit", "write", "apply_patch"):
@@ -330,23 +330,177 @@ def test_opencode_requires_a_pin_and_verified_permissions_before_launch(tmp_path
         tracker.close()
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("provider", ["claude", "codex", "opencode", "cursor"])
+@pytest.mark.usefixtures("private_coding_install")
+def test_chat_repairs_existing_saas_report(tmp_path, monkeypatch, provider):
+    import zipfile
+
+    from tests.coding_tool_fixtures import private_test_install
+    from tests.unit.product.test_computer_use_jobs import _client
+    from desktop_runtime import agent_status, device_journal, source_receipt
+    from desktop_runtime.device_gateway import WorkOrderGateway
+    from desktop_runtime.device_worker import DeviceWorker
+
+    fake = tmp_path / "bin"
+    journey.install_fake_cli(fake, provider)
+    (fake / "mode").write_text("refunds")
+    private_test_install(monkeypatch, fake)
+    binary = agent_status.provider_binary
+    monkeypatch.setattr(agent_status, "provider_binary", lambda name, path_env=None: binary(name, str(fake)))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    data = tmp_path / "local"
+    data.mkdir()
+    core = _client(data, monkeypatch)
+    from app.ventures import desktop
+    from app.build.device_orders import _workspace_slug
+    from app.core.local_secrets import update_settings
+    from app.credits import metered
+    from app.workspaces.resolve import LOCAL_PERSON_ID
+
+    core.headers["X-Subject"] = LOCAL_PERSON_ID
+    monkeypatch.setattr(metered, "llm", lambda *_args, **_kwargs: pytest.fail("This repair must use only the chosen CLI"))
+    update_settings("spend", {"monthly_spend_cap": 0}, {})
+    update_settings("capabilities", {"background_work": False, "research": False}, {})
+
+    def request(method, path, payload=None):
+        response = core.request(method, path.removeprefix("/api"), json=payload)
+        assert response.is_success, (path, response.status_code, response.text[:240])
+        return response.json()
+
+    def connection():
+        tools = request("GET", "/local-tools/coding-agents?refresh=true")["tools"]
+        return next(tool for tool in tools if tool["name"] == provider)
+
+    tool = connection()
+    assert tool["installed"] and not tool["connected"], tool
+    request("POST", "/ui-config/coding-agents/consent", {"provider": provider, "allow": True, "candidate": tool["candidate"]})
+    assert connection()["connected"]
+    venture = request("POST", "/ventures", {"name": "LedgerNest", "start": False,
+        "raw_idea": "Subscription revenue reporting for SaaS finance teams."})
+    vid = venture["id"]
+    core.headers["X-Workspace-Id"] = venture["workspace_id"]
+    opened = []
+    monkeypatch.setattr(desktop, "open_folder", opened.append)
+    open_request = {"message": "Open my project folder", "idempotency_key": "first-folder"}
+    for _ in range(2):
+        receipt = request("POST", f"/ventures/{vid}/chat", open_request)
+        assert receipt["kind"] == "desktop_result" and "copy" in receipt["body_md"].lower()
+    folder, = opened
+    assert folder.name == _workspace_slug(venture["name"], vid)
+    assert (folder / ".supymem-venture").read_text().strip() == vid
+    assert not request("GET", f"/ventures/{vid}/device-work-orders")["orders"]
+    report = folder / "reports/revenue.sql"
+    report.parent.mkdir()
+    original = "SELECT COALESCE(SUM(cents),0) FROM invoices WHERE team=? AND month=? AND posted=1"
+    corrected = original.replace("SUM(cents)", "SUM(CASE WHEN kind = 'refund' THEN -cents ELSE cents END)")
+    report.write_text(original)
+    manifest = '{"name":"ledger-nest","private":true,"type":"module"}'
+    (folder / "package.json").write_text(manifest)
+    (folder / "notes.md").write_text("Keep this draft.")
+    request("PATCH", f"/ventures/{vid}", {"name": "Invoice Radar"})
+    request("POST", f"/ventures/{vid}/chat", {**open_request, "idempotency_key": "after-rename"})
+    assert opened == [folder, folder]
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE invoices(team, month, posted, kind, cents)")
+    db.executemany("INSERT INTO invoices VALUES (?,?,?,?,?)", [
+        ("Moss", 12, 1, "charge", 12000), ("Moss", 12, 1, "charge", 3000), ("Moss", 12, 1, "refund", 2100),
+        ("Moss", 12, 0, "refund", 700), ("Moss", 11, 1, "charge", 900),
+        ("Oak", 12, 1, "charge", 9500), ("Oak", 12, 1, "refund", 1200), ("Oak", 12, 1, "refund", 800)])
+    db.execute("PRAGMA query_only=ON")
+
+    def totals():
+        # Only these two fixture SELECTs can run. No arbitrary project commands.
+        statement = report.read_text()
+        assert statement in (original, corrected)
+        return [db.execute(statement, args).fetchone()[0] for args in (("Moss", 12), ("Oak", 12), ("Moss", 11), ("Oak", 11))]
+
+    before = totals()
+    assert before == [17100, 11500, 900, 0]
+    label = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "opencode": "OpenCode"}[provider]
+    message = f"Use {label} to fix reports/revenue.sql so refunds reduce monthly revenue. Keep teams separate."
+    payload = {"message": message, "idempotency_key": "existing-report-change"}
+    reply = request("POST", f"/ventures/{vid}/chat", payload)
+    assert reply["kind"] == "build_tool_started", reply["body_md"]
+    oid = reply["actions"][0]["payload"]["order_id"]
+    order = request("GET", f"/ventures/{vid}/device-work-orders/{oid}")
+    descriptor = order["manifest"]["coding_loop_verification"]
+    assert descriptor["provider"] == provider and descriptor["profile"] == "workspace_utility_v1"
+    assert descriptor["network"] == "none" and order["state"] == "approved"
+    gateway = WorkOrderGateway(venture_id=vid, order_id=oid, device_id=order["device_id"], account_id=LOCAL_PERSON_ID, request=request)
+    url = gateway.path.removeprefix("/api")
+    assert core.get(url + "/source-archive").status_code == 409
+    scope = (device_journal.LOCAL_BUILD_GATEWAY, LOCAL_PERSON_ID, order["device_id"])
+    device_journal.create(scope, vid, oid)
+    worker = DeviceWorker(gateway, lambda progress: device_journal.save(scope, vid, oid, progress))
+    worker.run()
+    receipt = device_journal.read(scope, vid, oid)
+    assert journey.completed_receipt(receipt), (receipt.get("failure_code"), receipt.get("message"))
+    assert "source_capture_error" not in receipt
+    assert receipt["source_receipt"]["qa_verified"] is False
+    assert receipt["source_receipt"]["device_id"] == order["device_id"]
+    with zipfile.ZipFile(io.BytesIO(source_receipt.load_archive(receipt["source_receipt"]))) as archive:
+        assert archive.read("reports/revenue.sql") == corrected.encode()
+    result = receipt["evidence"]["product_build"]
+    assert not result["task_acceptance_verified"]
+    assert [item["path"] for item in result["changed_files"]] == ["reports/revenue.sql"]
+    assert (folder / "notes.md").read_text() == "Keep this draft."
+    assert (folder / "package.json").read_text() == manifest
+    saved = request("GET", gateway.path)
+    assert saved["state"] == "stopped" and saved["native_stop"]["processes_stopped"]
+    iteration, = request("GET", gateway.path + "/iterations")["iterations"]
+    assert iteration["commit_sha"] == result["source_commit"]
+    assert request("GET", gateway.path + "/events")["events"]
+    replay = request("POST", f"/ventures/{vid}/chat", payload)
+    assert replay["actions"][0]["payload"]["order_id"] == oid
+    assert len(request("GET", f"/ventures/{vid}/device-work-orders")["orders"]) == 1
+    run, = journey.cli_runs(fake)
+    assert run["provider"] == provider and Path(run["workspace"]) == folder
+    assert not journey.process_alive(run["pid"])
+    after = totals()
+    assert after == [12000 + 3000 - 2100, 9500 - 1200 - 800, 900, 0]
+    from app.builder.artifact_store import S3ArtifactStore
+    monkeypatch.setattr(S3ArtifactStore, "configured", lambda: pytest.fail("Export must stay local"))
+    monkeypatch.setattr(source_receipt, "capture", lambda **kw: pytest.fail("Do not rebuild the archive on export"))
+    metadata = request("GET", url + "/source-receipt")
+    assert metadata["state"] == "stored" and metadata["order_id"] == oid and metadata["venture_id"] == vid
+    assert metadata["qa_verified"] is False and metadata["hosting_authorized"] is False
+    assert metadata["storage"] == "local" and metadata["sha256"] == receipt["source_receipt"]["sha256"]
+    assert "actor_sha256" not in metadata and "archive_name" not in metadata
+    exported = core.get(url + "/source-archive")
+    assert exported.status_code == 200 and exported.headers["content-type"] == "application/zip"
+    assert exported.headers["cache-control"] == "no-store"
+    assert exported.content == source_receipt.load_archive(receipt["source_receipt"])
+    from app.build.device_orders import _passed_product_source
+    with pytest.raises(ValueError, match="device_deploy_source_unavailable"):
+        _passed_product_source(saved)
+    db.close()
+    core.close()
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "opencode", "cursor"])
 @pytest.mark.parametrize("idea", DOMAINS)
 def test_subscription_cli_runs_in_given_folder_and_stops(tmp_path, provider, idea):
     binary = journey.install_fake_cli(tmp_path / "bin", provider)
     version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, check=True)
-    assert {"claude": "2.1.284", "codex": "codex-cli 0.163.0", "opencode": "2.2.5"}[provider] in version.stdout
-    arguments = {"claude": ["auth", "status"], "codex": ["login", "status"], "opencode": ["auth", "list"]}[provider]
+    assert {"claude": "2.1.284", "codex": "codex-cli 0.163.0", "opencode": "2.2.5", "cursor": "2026.04.17"}[provider] in version.stdout
+    arguments = {"claude": ["auth", "status"], "codex": ["login", "status"], "opencode": ["auth", "list"], "cursor": ["status"]}[provider]
     status = subprocess.run([str(binary), *arguments], capture_output=True, text=True, check=True)
     if provider == "claude":
         assert json.loads(status.stdout) == {"loggedIn": True, "authMethod": "claude.ai"}
     elif provider == "codex":
         assert status.stderr.strip() == "Logged in using ChatGPT"
+    elif provider == "cursor":
+        assert "Logged in as" in status.stdout
     else:
-        assert "OpenAI oauth" in status.stdout
+        assert "GitHub Copilot oauth" in status.stdout
     workspace = tmp_path / "result"
     workspace.mkdir()
     command = [str(binary), *{"claude": ["-p"], "codex": ["exec", "--cd", str(workspace)],
+                              "cursor": ["-p", "--output-format", "stream-json", "--sandbox", "enabled",
+                                         "--workspace", str(workspace), "--trust"],
                               "opencode": ["run", "--format", "json"]}[provider], idea]
     result = subprocess.run(command, cwd=workspace if provider != "codex" else tmp_path,
                             capture_output=True, text=True, check=True)
@@ -775,7 +929,7 @@ def test_local_build_with_your_coding_tool_live():
 
 
 @pytest.mark.parametrize("idea", DOMAINS)
-@pytest.mark.parametrize("provider", ["codex", "claude", "opencode"])
+@pytest.mark.parametrize("provider", ["codex", "claude", "opencode", "cursor"])
 @pytest.mark.parametrize("hanging,partial_plan", [(False, False), (True, False), (False, True)],
     ids=["preview", "stop", "spec-only-first"])
 @pytest.mark.usefixtures("private_coding_install")
@@ -864,7 +1018,8 @@ def test_product_build_http_journey(tmp_path, monkeypatch, idea, provider, hangi
             return result
 
         monkeypatch.setattr(client, "request", request)
-        check = journey.BuildJourney(client, report, data, fake, 30)
+        # The implementation runs sandboxed tests and HTTP checks with a 120 s budget.
+        check = journey.BuildJourney(client, report, data, fake, 120)
         created = client.request("POST", "/ventures", {"raw_idea": idea, "start": False})
         check.venture, check.provider = created["id"], provider
         client.headers["X-Workspace-Id"] = created["workspace_id"]
@@ -895,3 +1050,59 @@ def test_product_build_http_journey(tmp_path, monkeypatch, idea, provider, hangi
         thread.join(timeout=10)
         core.close()
         assert not thread.is_alive()
+
+
+@pytest.mark.usefixtures("private_coding_install")
+@pytest.mark.parametrize("held_open", [False, True])
+def test_opencode_keeps_buffered_completion_while_saving_progress(tmp_path, monkeypatch, held_open):
+    import time
+    from desktop_runtime import agent_status, owned_coding
+    from desktop_runtime.owned_processes import OwnedProcesses
+    from tests.coding_tool_fixtures import private_test_install
+
+    binary = journey.install_fake_cli(tmp_path / "bin", "opencode")
+    private_test_install(monkeypatch, binary.parent)
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(binary.parent))
+    agent_status.pin_provider("opencode", candidate=agent_status._status("opencode")["candidate"])
+    tracker = OwnedProcesses()
+    coding = owned_coding.OwnedCoding(venture_id="ven_delayed", workspace_slug="delayed", provider="opencode",
+        tracker=tracker, authorize=lambda: True)
+    coding.loop_mode = True
+    events = []
+
+    class Buffered(owned_coding.PipeReader):
+        def read(self, timeout):
+            # A fast tool exits before the first poll sees any of its stdout.
+            if not getattr(self, "exited", False):
+                tracker._values()[-1][1].wait(timeout=3)
+                self.exited = True
+                return None
+            if held_open:
+                time.sleep(timeout)
+                return None
+            return super().read(timeout)
+
+    def progress(line):
+        events.append(json.loads(line)["type"])
+        if events[-1] == "step_start":
+            time.sleep(1.1)  # Saving progress to the local service takes longer than the pipe grace period.
+
+    monkeypatch.setattr(owned_coding, "PipeReader", Buffered)
+    coding.line_callback = progress
+    try:
+        deadline = time.monotonic() + 15
+        if held_open:
+            with pytest.raises(ValueError, match="coding_provider_result_unconfirmed"):
+                coding.run("Build an invoice review app", deadline)
+            assert time.monotonic() < deadline
+        else:
+            result = coding.run("Build an invoice review app", deadline)
+            assert result["outcome"] == "pass"
+            assert events[-2:] == ["step_finish", "process.exited"]
+        assert tracker.stopped()
+    finally:
+        tracker.stop_all()
+        tracker.close()

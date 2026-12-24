@@ -162,7 +162,7 @@ async def maintain_campaigns(payload: dict) -> None:
             return
         try:
             with founder_scope(venture_id, autonomous=True) as scope:
-                if not await asyncio.to_thread(lambda: not is_paused(venture_id) and guard.get_settings(venture_id)["allow_send"]):
+                if not await asyncio.to_thread(lambda vid=venture_id: not is_paused(vid) and guard.get_settings(vid)["allow_send"]):
                     continue
                 await asyncio.to_thread(outreach.schedule_followups, venture_id)
                 await journey.auto_send(scope.workspace_id, venture_id, scope.actor)

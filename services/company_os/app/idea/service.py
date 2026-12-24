@@ -19,7 +19,7 @@ from app.core.jobs import ACTIVE_JOB_STATUSES, enqueue
 from app.core.local_mode import is_local
 from app.db.models import Job, Venture, VentureDocument, Workspace
 from app.db.supymem_models import ClarifierTurn, IdeaClarificationRun, IdeaRevision, IdeaSession, ValidationRun
-from app.idea.agent import founder_description, is_options_request, is_unsure_answer, safe_recommendation
+from app.idea.agent import direction_fields, founder_description, is_options_request, is_unsure_answer, safe_recommendation
 from app.intake.normalizer import question_budget, score_complexity, classify_deterministic
 from app.state import db
 from core.clock import utcnow
@@ -238,6 +238,7 @@ def serialize_session(
 
 def _founder_fields(structured: dict[str, Any]) -> dict[str, Any]:
     """Idea fields without the labels that join answers for the model; older revisions are cleaned on read."""
+    structured = direction_fields(structured)
     return {**structured, **{key: founder_description(structured[key]) for key in (*REQUIRED, "summary")
                              if isinstance(structured.get(key), str)}}
 
@@ -330,6 +331,7 @@ def open_session(
     onboarding: dict | None = None,
 ) -> dict[str, Any]:
     from app.intake.smart import condense_input
+    submitted = condense_input((intake_text if intake_text is not None else venture.raw_idea or "").strip())
     factory = db()
     now = utcnow()
     with factory() as session:
@@ -344,7 +346,6 @@ def open_session(
             # empty opening session. Backfill the durable raw idea exactly once
             # so they receive the same first clarification question as new
             # founders rather than being sent back to the generic greeting.
-            submitted = condense_input((intake_text if intake_text is not None else venture.raw_idea or "").strip())
             has_submitted_idea = session.scalar(
                 select(ClarifierTurn.id)
                 .where(
@@ -415,8 +416,9 @@ def open_session(
                     ))
                     should_submit = True
         else:
-            classification = classify_deterministic(current_idea(venture, session=session) or "")
-            complexity = score_complexity(current_idea(venture, session=session) or "", classification)
+            brief = submitted if intake_text is not None else current_idea(venture, session=session)
+            classification = classify_deterministic(brief)
+            complexity = score_complexity(brief, classification)
             budget, _reason = question_budget(
                 complexity.score, complexity.uncertainty, str(classification.get("regulatory_surface") or "none")
             )
@@ -434,7 +436,7 @@ def open_session(
             )
             session.add(row)
             session.flush()
-            should_submit = bool((current_idea(venture, session=session) or "").strip())
+            should_submit = bool(submitted)
             session.add(
                 ClarifierTurn(
                     id=new_id("ict"),
@@ -455,7 +457,6 @@ def open_session(
     # the generic greeting. Store that exact text as the first answer and queue
     # the ordinary clarification workflow, preserving the same audit trail as
     # an answer typed in the canvas.
-    submitted = condense_input((intake_text if intake_text is not None else venture.raw_idea or "").strip())
     intake_answers = {}
     if intake_text is not None:
         import re
@@ -511,6 +512,11 @@ def open_session(
                         if any(assumption.startswith(f"Assumed: {field} is unclarified;") for assumption in onboarding.get("assumptions", [])):
                             candidate[field] = ""
                     structured["_onboarding_completed"] = onboarding.get("completed", [])
+                    if onboarding.get("selected_test"):
+                        structured["_selected_test"] = onboarding["selected_test"]
+                        structured.pop("_test_requested", None)
+                        if onboarding.get("test_requested") is True:
+                            structured["_test_requested"] = True
                 if prefill_facts or structured.get("_prefill_facts"):
                     structured["_prefill_facts"] = {key: fact for key, fact in
                         {**structured.get("_prefill_facts", {}), **(prefill_facts or {})}.items()
@@ -816,6 +822,18 @@ def _append_revision(
         elif field in {"requirements", "constraints"} and isinstance(answer, list) and answer:
             structured[field] = answer
     structured, summary = _founder_fields(structured), founder_description(summary)
+    # Bind a test to the direction it was proposed for, after first-turn extraction.
+    scope = ("offer", "customer", "problem", "pricing_hypothesis")
+    if old.get("_first_test_method") == "private_app":
+        scope += ("workflow", "requirements", "constraints", "desired_outcome")
+    previous_test = old.get("_selected_test")
+    fresh_proposal = source == "agent" and not previous_test and not structured.get("_test_requested")
+    if (structured.get("_corrects_revision_id") or structured.get("_pivot")
+            or prev and not fresh_proposal and any(old.get(k) != structured.get(k) for k in scope)):
+        structured.pop("_selected_test", None)
+    if not structured.get("_selected_test") or previous_test and previous_test != structured["_selected_test"]:
+        structured.pop("_first_test_method", None)
+        structured.pop("_test_requested", None)
     # Answer bookkeeping is internal; it never makes a no-op edit look like a change.
     diff = {k: {"from": old.get(k), "to": structured.get(k)} for k in set(old) | set(structured)
             if old.get(k) != structured.get(k) and k not in {"_answered_fields", "_prefill_facts"}}
@@ -1079,6 +1097,10 @@ def _post_message(
             result = _skip_questions(session, row, now)
             session.commit()
             return {"turn": None, **result, "session": get_session(row.id)}
+        if force:
+            # Keep the proposal command in history as a control. It is neither
+            # an answer to the pending question nor evidence for a founder fact.
+            chip, latest = body, None
         if not initial_idea and latest and latest.role == "agent" and latest.kind == "question" and is_options_request(body):
             from app.gstack.office_hours import saved_snapshot
             options = serialize_turn(latest, saved_snapshot(session, row.venture_id, row.current_revision_id))["options"]
@@ -1112,7 +1134,7 @@ def _post_message(
         uncertain = bool(question_options) and is_unsure_answer(body)
         if uncertain and expected_question_id and question_options.get("phase") != "gstack":
             body = f"Assumed: {question_options.get('field') or 'This point'} is still open; you did not have an answer yet."
-        metadata = answer_metadata(body, question_options.get("detail_source_options") or question_options.get("options") or [])
+        metadata = answer_metadata("" if force else body, question_options.get("detail_source_options") or question_options.get("options") or [])
         original = {}
         if latest and latest.role == "agent" and latest.kind == "question":
             original = _loads(latest.options)
@@ -1213,6 +1235,7 @@ def _post_message(
             structured[field] = metadata["suggested_text"]
         from app.intake.website import changing_idea
         if changing_idea(body):
+            structured.pop("_selected_test", None)
             structured.pop("_answered_fields", None)
             structured.pop("_prefill_facts", None)
             for key in structured.pop("_website_answers", {}):
@@ -1224,7 +1247,7 @@ def _post_message(
         if body in CHIPS:
             row.case = "explore" if body == CHIPS[1] else "know"
             structured["_explicit_case"] = row.case
-        if correction_question_id is not None:
+        if correction_question_id is not None and not force:
             _record_answer_correction(structured, correction_question_id, body)
         if metadata["provenance"] == "suggested_choice":
             structured["assumptions"] = list(dict.fromkeys([
@@ -1233,9 +1256,13 @@ def _post_message(
         # silently invent customer, pricing, workflow or acquisition requirements.
         from app.chat.idea_proposal import EDIT_QUESTION
 
-        force = force or (
-            latest is not None and latest.role == "agent" and latest.kind == "question"
-            and latest.text == EDIT_QUESTION)
+        if latest is not None and latest.role == "agent" and latest.kind == "question" and latest.text == EDIT_QUESTION:
+            force = True
+            structured.pop("_selected_test", None)
+        if structured.get("_first_test_method") == "private_app":
+            from app.idea.agent import private_app_allowed
+            if not private_app_allowed(structured.get("_selected_test", ""), [body]):
+                structured.pop("_first_test_method")
         rev = _append_revision(session, row, structured, source="founder", summary=body[:200])
         founder_turn.revision_id = rev.id
         job_kind = "idea.clarify_turn"
@@ -1461,7 +1488,7 @@ def review_clarification_manually(session_id: str, patch: dict[str, Any], *, ven
     return get_session(session_id)
 
 
-def patch_locked(session: Session, row: IdeaSession, patch: dict[str, Any], *, answer_correction: dict[str, Any] | None = None) -> IdeaRevision:
+def patch_locked(session: Session, row: IdeaSession, patch: dict[str, Any], *, answer_correction: dict[str, Any] | None = None, pivot_reason: str | None = None) -> IdeaRevision:
     if row.state in {"confirmed", "abandoned"}:
         raise RuntimeError("session_closed")
     from app.db.session import serialize_writes
@@ -1526,18 +1553,22 @@ def patch_locked(session: Session, row: IdeaSession, patch: dict[str, Any], *, a
             # rewrite. Personal projects also avoid a stale market review.
             fsm_transition(session, row, "proposing")
             fsm_transition(session, row, "reviewing")
+    structured.pop("_pivot", None)
+    structured.pop("_change_reason", None)
+    if pivot_reason is not None:
+        structured.update(_pivot=True, _change_reason=pivot_reason)
     rev = _append_revision(session, row, structured, source="founder")
     return rev
 
 
 def patch_revision(session_id: str, patch: dict[str, Any], *, venture_id: str | None = None, workspace_id: str | None = None,
-                   answer_correction: dict[str, Any] | None = None) -> dict[str, Any]:
+                   answer_correction: dict[str, Any] | None = None, pivot_reason: str | None = None) -> dict[str, Any]:
     factory = db()
     with factory() as session:
         row = session.get(IdeaSession, session_id, with_for_update=True)
         if row is None or (venture_id is not None and row.venture_id != venture_id) or (workspace_id is not None and row.workspace_id != workspace_id):
             raise KeyError(session_id)
-        rev = patch_locked(session, row, patch, answer_correction=answer_correction)
+        rev = patch_locked(session, row, patch, answer_correction=answer_correction, pivot_reason=pivot_reason)
         session.commit()
         rid = rev.id
         vid = row.venture_id
@@ -1589,7 +1620,7 @@ def confirm(session_id: str, *, revision_id: str | None = None, name: str | None
             if not revision_id or revision_id != row.current_revision_id or revision_id != row.confirmed_revision_id:
                 raise RuntimeError("idea_review_conflict")
             saved = get_session(session_id)
-            return {"venture_id": row.venture_id, "dossier_job_id": None, "session": saved,
+            return {"venture_id": row.venture_id, "dossier_job_id": None, "session": saved, "already_confirmed": True,
                     **({"next_href": saved["next_href"]} if saved.get("next_href") else {})}
         rev = session.get(IdeaRevision, row.current_revision_id) if row.current_revision_id else None
         structured = _loads(rev.structured if rev else None)

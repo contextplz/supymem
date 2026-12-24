@@ -23,6 +23,7 @@ import httpx
 import pytest
 from sqlalchemy import MetaData, create_engine
 
+from tests.coding_tool_fixtures import private_test_install
 from tests.company_os_harness import local_owner_headers
 from tests.integration.test_local_coding_cli import chat, wait_for
 from tests.integration.test_postgres_auth_security import service_modules
@@ -138,17 +139,28 @@ def old_database(database, migrations, schema, name, idea, device):
                        "state": "failed", "stage": "failed", "progress": 0, "operations": {},
                        "calls_used": 0, "quote": {"ceiling_micro": 0, "payer": "byok"},
                        "error": "pagebuilder_interrupted"}}))
-            caps = {"max_iterations": 1, "max_wall_seconds": 900, "per_call_seconds": 900, "max_turns": None}
+            # 0.1.93 omitted null fields from the manifest and bound approvals to the full product snapshot.
+            caps = {"max_iterations": 2, "max_wall_seconds": 1440, "per_call_seconds": 720}
+            snapshot = {"kind": "product_build", "task_id": f"product_build_{VENTURE}", **scope,
+                "revision_id": REVISION, "revision_digest": hashlib.sha256(json.dumps({"idea": idea}).encode()).hexdigest(),
+                "idea_summary": idea, "confirmed_idea": {"idea": idea}, "execution_plan": None,
+                "artifact_profile": "web_app_vercel_v1", "product_scope": {
+                    "profile": "web_app_vercel_v1",
+                    "in_scope": ["A working web page and a small API, including /api/health.",
+                                 "Local tests and demo data, using Node with no installed dependencies.",
+                                 "A local preview; nothing is deployed or published."],
+                    "not_in_this_build": ["Data stays in this demo; it is not saved between devices."],
+                    "reasons": ["This local web build runs without package downloads or paid services."]}}
             for label, order_id in ORDERS.items():
                 manifest = {"task_id": f"product_build_{VENTURE}", "title": "Plan your product with Codex",
                     "instruction": instruction, "applications": ["com.companyos.app"], "origins": [],
                     "actions": ["editor.edit", "terminal.execute"], "credit_ceiling_micro": 0,
-                    "duration_seconds": 900, "coding_loop_verification": {"operation": "workspace_loop_v1",
+                    "duration_seconds": caps["max_wall_seconds"], "coding_loop_verification": {"operation": "workspace_loop_v1",
                         "provider": "codex", "workspace_slug": slug, "profile": "web_app_vercel_v1",
                         "check_recipe": "web_app_vercel_checks_v1", "phase": "plan", "network": "none",
                         "read_scope": "venture_workspace", "write_scope": "venture_workspace", **caps}}
                 review = {"id": order_id, **scope, "actor_id": OWNER, "device_id": device, "manifest": manifest,
-                    "task_snapshot": {"idea_summary": idea}, "requested_build": {
+                    "task_snapshot": snapshot, "requested_build": {
                         "request_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
                         "caps": {"max_iterations": 6, "max_wall_seconds": 2700, "per_call_seconds": 720, "max_turns": None}},
                     "expires_at": (old + timedelta(days=1)).replace(tzinfo=timezone.utc).isoformat()}
@@ -219,6 +231,7 @@ def installation(tmp_path, monkeypatch, request, historical_schema):
     binary = home / "codex"
     binary.write_text(f"#!{sys.executable}\n" + FAKE_CODEX)
     binary.chmod(0o700)
+    private_test_install(monkeypatch, home)
     for key, value in {"SUPYMEM_MODE": "local", "APP_ROLE": "api", "SUPYMEM_SINGLE_PROCESS": "1",
         "SUPYMEM_DESKTOP_INSTANCE_ID": "upgrade-test", "COMPANY_OS_WORKING_MEMORY_PATH": str(root / "memory.sqlite3"),
         "COMPANY_OS_DATA_DIR": str(root), "COMPANY_OS_DB_URL": f"sqlite:///{database}", "HOME": str(home),
@@ -235,10 +248,12 @@ def installation(tmp_path, monkeypatch, request, historical_schema):
     monkeypatch.setattr(socket, "getaddrinfo", no_network)
     monkeypatch.setattr(socket.socket, "connect", no_network)
     with service_modules("company_os"):
-        from app.core import local_env_import
+        from app.core import local_env_import, local_secrets
         from app.db import local_sqlite
         from desktop_runtime import agent_status, bridge, maintenance
 
+        # The historical installation used a file key. Never migrate it into the host keychain.
+        monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
         monkeypatch.setattr(local_env_import, "repo_root", lambda: root)
         monkeypatch.setattr(agent_status, "provider_binary", lambda provider, path_env=None:
                             str(binary) if provider == "codex" else None)
@@ -249,6 +264,7 @@ def installation(tmp_path, monkeypatch, request, historical_schema):
         old_bridge_receipts(idea, device)
         built = root / "workspaces" / slug / "index.html"
         built.parent.mkdir(parents=True)
+        private_file(built.parent / ".supymem-venture", f"{VENTURE}\n".encode())
         built.write_text(f"<title>{name}</title><h1>{idea}</h1>")
         log = root / "logs" / "core.log"
         log.parent.mkdir(exist_ok=True)
@@ -334,6 +350,22 @@ def test_upgraded_installation_opens_without_losing_saved_work(installation, tmp
             pytest.fail(f"The upgrade rewrote {path.name}")
 
 
+def approve_detected_codex(data):
+    # The old consent identifies a provider, not the executable at the current location.
+    assert not (data.root / "coding-tools/codex.json").exists()
+    assert rows(data.database, "SELECT id FROM coding_agent_consent") == [("old-consent",)]
+    tools = read(data.core, "/local-tools/coding-agents?refresh=true")["tools"]
+    candidate = next(tool["candidate"] for tool in tools if tool["name"] == "codex")
+    assert candidate
+    response = data.core.post("/ui-config/coding-agents/consent",
+        json={"provider": "codex", "allow": True, "candidate": candidate})
+    assert response.status_code == 200 and response.json()["consent"]["codex"], response.text
+    assert (data.root / "coding-tools/codex.json").is_file()
+    consent, = rows(data.database, "SELECT id FROM coding_agent_consent")
+    assert consent != ("old-consent",)
+    return consent
+
+
 def test_upgraded_orders_and_bridge_receipts_are_safe_to_open(installation):
     data = installation
     order_path = f"/ventures/{VENTURE}/device-work-orders"
@@ -356,16 +388,27 @@ def test_upgraded_orders_and_bridge_receipts_are_safe_to_open(installation):
         "SELECT idempotency_key, state, response_status, last_error FROM scoped_outbox ORDER BY idempotency_key")
     assert receipts == [("delivered", "delivered", 202, None), ("interrupted", "uncertain", None, "interrupted_delivery")]
     assert len(read(data.native, "/outbox")["items"]) == 1
+    refused = data.core.post(f"{order_path}/{ORDERS['approved']}/renew")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "coding_tool_not_connected"
+    approve_detected_codex(data)
     for label in ("approved", "stopped"):
         response = data.core.post(f"{order_path}/{ORDERS[label]}/renew")
         assert response.status_code == 200, response.text
         retry = response.json()
         assert retry["id"] not in ORDERS.values() and retry["state"] == "approved" and not retry.get("claimed_at")
+        cancelled = data.core.post(f"{order_path}/{retry['id']}/cancel",
+            json={"review_digest": retry["review_digest"]})
+        assert cancelled.status_code == 200 and cancelled.json()["state"] == "cancelled", cancelled.text
 
 
-def test_upgrade_build_uses_prior_consent_without_connecting_again(installation):
+def test_upgrade_build_requires_approval_of_the_detected_tool(installation):
     data = installation
-    result = chat(data.core, VENTURE, f"Build an export.py utility script with Codex for {data.name}.")
+    request = f"Build an export.py utility script with Codex for {data.name}."
+    refused = chat(data.core, VENTURE, request)
+    assert refused["kind"] == "text" and "Turn on Allow" in refused["body_md"], refused
+    assert not (data.built.parent / "export.py").exists()
+    consent = approve_detected_codex(data)
+    result = chat(data.core, VENTURE, request)
     assert result["kind"] == "build_tool_started", result["kind"]
     order = result["actions"][0]["payload"]["order_id"]
     control = f"/native/device-work-orders/{VENTURE}/{order}"
@@ -373,9 +416,7 @@ def test_upgrade_build_uses_prior_consent_without_connecting_again(installation)
     assert response.status_code == 200, response.text
     status = wait_for(lambda: read(data.native, control + "/status"),
                       lambda item: item.get("failure_code") or item["state"] in {"stopped", "reconciliation_required"})
-    if status.get("failure_code") == "coding_provider_not_installed" and not (data.root / "coding-tools").exists():
-        pytest.xfail(reason="needs pinmigrate")
-    assert status["task_verified"], status
+    assert status["task_verified"], (status.get("failure_code"), status.get("reason_code"), status.get("outcome"))
     assert (data.built.parent / "export.py").is_file()
     assert data.built.read_bytes() == data.preserved[data.built]
-    assert rows(data.database, "SELECT id FROM coding_agent_consent") == [("old-consent",)]
+    assert rows(data.database, "SELECT id FROM coding_agent_consent") == [consent]

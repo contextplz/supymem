@@ -3,15 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, verifiedSessionEpoch, verifiedSessionSubject } from "@/lib/client";
-import { useActivityRefresh, watchActivity } from "@/lib/activityRefresh";
+import { createActivityRefresh, useActivityRefresh, watchActivity } from "@/lib/activityRefresh";
 import { isLocalConsole } from "@/lib/localMode";
 import { delayedJobNotice, isDurableJob, jobFinished, jobSucceeded, jobWaitingLabel, unexpectedJobFailure, type DurableJob, type ResearchProgress } from "@/lib/durableJobs";
 import { desktopInvoke, desktopInvokeOrThrow, isDesktopShell } from "@/lib/desktop";
 import { deviceOrderStatus, type SavedDeviceOrderState } from "@/lib/deviceOrderStatus";
 import { isVerifiedMacTask } from "@/lib/macResult";
-import { buildStageLabel, productBuildStatus, safeChangedFiles, safeLoopText, type LoopEvent, type LoopIteration, type ProductBuildWatch, type ChangedFile } from "@/lib/loopProgress";
+import { buildActivity, buildStageLabel, productBuildStatus, safeChangedFiles, safeLoopText, type LoopEvent, type LoopIteration, type ProductBuildWatch, type ChangedFile } from "@/lib/loopProgress";
 import { LoopProgress } from "@/components/desktop/LoopProgress";
-import { ProductBuildReview, type ProductLoopReview, type ProductPreviewReceipt } from "@/components/desktop/ProductBuildReview";
+import { ProductBuildReview, type ProjectEditor, type ProductLoopReview, type ProductPreviewReceipt } from "@/components/desktop/ProductBuildReview";
 import { parseEmployeeStamp } from "@/components/office/avatars";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 import { ChatAnchor } from "./ChatLink";
@@ -41,6 +41,8 @@ type MacReceipt = { state: string; order_id?: string; message?: string; founder_
   evidence?: ProductBuildWatch["evidence"]; changed_files?: ChangedFile[]; product_preview?: ProductPreviewReceipt };
 
 const labels: Record<string, [string, string, string, string]> = {
+  "routines.report": ["◷", "Saving your routine result", "Routine result saved", "routine result"],
+  "routines.fire": ["◷", "Checking your routine", "Routine checked", "routine"],
   "browse.web": ["⌕", "Browsing public pages", "Browse notes ready", "web browse"],
   "research.deep": ["⌕", "Researching competitors", "Research ready", "research"],
   "idea.validate": ["⌕", "Researching your idea", "Research ready", "research"],
@@ -75,11 +77,13 @@ const searchStageLabels = new Map([
   ["judging", "Checking fit"], ["contacting", "Finding contact routes"], ["drafting", "Writing drafts"],
 ]);
 const pageAttemptId = (job?: AgentJob) => job?.kind === "pagebuilder.build" ? job.id : job?.build?.jobId;
+const scheduledTime = (job: AgentJob) =>
+  Math.max(...[job.wait?.until, job.scheduled_for].map(value => Date.parse(value || "")).filter(Number.isFinite));
 const trayWaitStatus = (job: AgentJob, now: number) => {
   if (!jobWaitingLabel(job)) return null;
   if (job.wait?.reason === "paused") return "Paused";
   if (job.wait?.reason === "cancel_requested") return "Stopping";
-  const due = Math.max(...[job.wait?.until, job.scheduled_for].map(value => Date.parse(value || "")).filter(Number.isFinite));
+  const due = scheduledTime(job);
   if (due > now) return `Scheduled for ${new Date(due).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"})}`;
   return delayedJobNotice(job, now) ? "Delayed" : "Queued";
 };
@@ -307,7 +311,9 @@ export function useAgentJobs(ventureId: string, visible: boolean, onFinished?: (
     }
     const publish = (jobs: AgentJob[], error = "") => {
       if (!current()) return;
-      const kept = jobs.filter(job => !dismissed.current.ids.has(job.id) && (!job.build?.orderId || !dismissed.current.ids.has(job.build.orderId)));
+      // A routine's timer and its delivery check are not separate completed tasks.
+      const kept = jobs.filter(job => !dismissed.current.ids.has(job.id) && (!job.build?.orderId || !dismissed.current.ids.has(job.build.orderId))
+        && !((job.kind === "routines.fire" || job.kind === "routines.report") && (jobSucceeded(job) || job.status === "cancelled")));
       tracked.current = { scope, jobs: kept };
       setSaved({ scope, jobs: kept, error, now: Date.now() });
       try { window.sessionStorage.setItem(storageKey, JSON.stringify(kept)); } catch {}
@@ -463,7 +469,7 @@ export function useAgentJobs(ventureId: string, visible: boolean, onFinished?: (
                 summary: safeLoopText(row.summary, 280), diagnosis: {failures: row.diagnosis?.failures?.map(failure =>
                   safeLoopText(typeof failure === "string" ? failure
                     : failure && typeof failure === "object" && "message" in failure ? failure.message : "A check needs a fix. Choose Watch your tool below to review it, then retry."))}})),
-              events: (order.events?.length ? order.events : receipt?.events || []).slice(-5)
+              events: buildActivity(order.events, receipt?.events).slice(-5)
                 .map(event => ({at: event.at, text: safeLoopText(event.text, 280)}))};
             const needsArchive = state === "done" && loop.phase !== "plan";
             if (needsArchive) {
@@ -520,8 +526,18 @@ export function useAgentJobs(ventureId: string, visible: boolean, onFinished?: (
     };
     refresh.current = () => void poll();
     if (isLocalConsole()) {
-      const stop = watchActivity(activity, poll);
-      return () => { live = false; stop(); };
+      // The new-venture view has no shared activity provider.
+      const feed = activity ?? createActivityRefresh(ventureId);
+      const stop = watchActivity(feed, poll);
+      const changed = (event: Event) => {
+        if ((event as CustomEvent).detail?.ventureId === ventureId) feed.changed();
+      };
+      if (!activity) window.addEventListener("supymem:routines-changed", changed);
+      return () => {
+        live = false;
+        stop();
+        if (!activity) window.removeEventListener("supymem:routines-changed", changed);
+      };
     }
     let timer: number | undefined;
     const stopTimer = () => { if (timer !== undefined) window.clearInterval(timer); timer = undefined; };
@@ -535,7 +551,19 @@ export function useAgentJobs(ventureId: string, visible: boolean, onFinished?: (
     document.addEventListener("visibilitychange", onVisibility);
     return () => { live = false; stopTimer(); window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", onVisibility); };
   }, [activity, ventureId, visible, scope, storageKey, dismissedStorageKey]);
-  return { jobs: saved.scope === scope ? saved.jobs : [], error: saved.scope === scope ? saved.error : "", now: saved.now, refresh: () => refresh.current(),
+  const jobs = saved.scope === scope ? saved.jobs : [];
+  // A connected stream can miss completion after the next day's timer is saved.
+  // Keep checking active work until settled, then sleep until the next due job.
+  const nextCheck = Math.min(...jobs.filter(job => !jobFinished(job) && job.wait?.reason !== "paused").map(job =>
+    jobWaitingLabel(job) && job.wait?.reason !== "cancel_requested" ? Math.max(0, scheduledTime(job)) : 0));
+  useEffect(() => {
+    if (!visible || !activity || !isLocalConsole() || !Number.isFinite(nextCheck)) return;
+    // A clock deadline can pass without a live event. Disconnected feeds already poll.
+    return watchActivity(null, async () => {
+      if (activity.connected() && Date.now() >= nextCheck) activity.changed();
+    }, false);
+  }, [activity, visible, nextCheck]);
+  return { jobs, error: saved.scope === scope ? saved.error : "", now: saved.now, refresh: () => refresh.current(),
     dismiss: (id: string) => {
       if (currentScope.current !== scope || !tracked.current.jobs.some(job => job.id === id && jobFinished(job))) return;
       const selected = tracked.current.jobs.find(job => job.id === id)!;
@@ -556,6 +584,10 @@ export function AgentsTray({ jobs, now, error, onDismiss, onAction, progress = [
   onAction?: (action: string, payload?: unknown) => void | boolean | Promise<void | boolean>;
   progress?: (ResearchProgress & { job_id: string })[];
 }) {
+  // Routine delivery checks are internal timers. Keep delays and failures visible.
+  const visibleJobs = jobs.filter(job => job.kind !== "routines.report" || !jobWaitingLabel(job)
+    || job.wait?.reason === "paused" || job.wait?.reason === "cancel_requested" || delayedJobNotice(job, now));
+  if (visibleJobs.length !== jobs.length) jobs = visibleJobs;
   const attempts = latestCodingAttempts(jobs);
   const superseded = jobs.filter(job => jobFinished(job) && !jobSucceeded(job) && job.status !== "cancelled" && attempts.some(later =>
     later.venture_id === job.venture_id && later.workspace_id === job.workspace_id && later.kind === job.kind && jobSucceeded(later)
@@ -599,7 +631,7 @@ export function AgentsTray({ jobs, now, error, onDismiss, onAction, progress = [
     });
     return () => timers.forEach(timer => window.clearTimeout(timer));
   }, [jobs, header, onDismiss, showInline]);
-  async function buildAction(job: AgentJob, action: "stop" | "folder") {
+  async function buildAction(job: AgentJob, action: "stop" | "folder" | ProjectEditor) {
     if (!job.build?.orderId || buildFlight.current) return;
     const captured = owner;
     const current = () => buildOwner.current === captured && captured === JSON.stringify([verifiedSessionSubject(), verifiedSessionEpoch(), job.venture_id]);
@@ -612,15 +644,13 @@ export function AgentsTray({ jobs, now, error, onDismiss, onAction, progress = [
         if (!current()) return;
         if (receipt?.order_id !== job.build.orderId || receipt.state !== "stopped" || receipt.evidence?.processes_stopped !== true)
           throw new Error("stop_unconfirmed");
-      } else {
-        const folder = await desktopInvokeOrThrow<string>("venture_workspace_path", {ventureId: job.venture_id, folderName: job.build.loop?.workspace_slug});
-        if (!current()) return;
-        if (typeof folder !== "string" || !folder) throw new Error("folder_unconfirmed");
-        await desktopInvokeOrThrow("reveal_in_file_manager", {path: folder});
+      } else if (job.build.loop?.workspace_slug) {
+        await desktopInvokeOrThrow("open_coding_ide", {ventureId: job.venture_id, folderName: job.build.loop.workspace_slug, target: action});
       }
     } catch {
       if (current()) setBuildError(action === "stop"
         ? "Your tool has not confirmed Stop. Choose Watch your tool below, then Refresh build and Check Stop or Stop again."
+        : action !== "folder" ? "Couldn’t open your editor. Choose Open folder and open that folder in your preferred editor."
         : "Your folder could not be opened. Choose Watch your tool below, then Refresh build and Open result folder again.");
     } finally {
       buildFlight.current = false;
@@ -716,6 +746,7 @@ export function AgentsTray({ jobs, now, error, onDismiss, onAction, progress = [
       <ErrorNotice error={trayText(error || buildError)} source="chat.build_activity" />
       {jobs.filter(job => job.build || job.kind === "pagebuilder.build").map(job => {
         const retryJobId = pageAttemptId(job);
+        const workspace = isDesktopShell() && job.build?.orderId && job.build.loop?.workspace_slug && productBuildStatus(job.build.watch) !== "ready";
         return <div key={job.id}>
         {job.build?.loop ? <ProductBuildReview local loop={job.build.loop} watch={jobFinished(job)
           ? {...job.build.watch, state: jobSucceeded(job) ? "stopped" : job.status === "cancelled" ? "cancelled" : "failed",
@@ -723,7 +754,8 @@ export function AgentsTray({ jobs, now, error, onDismiss, onAction, progress = [
           inlineStage={buildStageLabel(job.progress?.step_label || "", job.build.loop.provider, job.status)}
           preview={job.build.preview} previewHref={job.build.previewHref} exportHref={job.build.exportHref} reviewHref={job.reviewHref}
           onStopBuild={isDesktopShell() && job.build.orderId ? () => buildAction(job, "stop") : undefined}
-          onRevealFolder={isDesktopShell() && job.build.loop.workspace_slug ? () => buildAction(job, "folder") : undefined} />
+          onRevealFolder={workspace ? () => buildAction(job, "folder") : undefined}
+          onOpenEditor={workspace ? editor => buildAction(job, editor) : undefined} />
           : <p role="status">{buildStageLabel(job.progress?.step_label || "", "", job.status)}. Keep this card open to watch your tool.</p>}
         {job.reviewHref && <ChatAnchor href={job.reviewHref}>Watch your tool</ChatAnchor>}
         {!job.build?.loop && job.build?.previewHref && jobSucceeded(job) && <PageResultLink href={job.build.previewHref} />}

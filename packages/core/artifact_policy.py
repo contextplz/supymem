@@ -5,13 +5,22 @@ import hashlib
 import io
 import os
 import stat
+import sys
 import unicodedata
 import zipfile
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 from .redact import redact_string
+
+
+class ManifestEntry(TypedDict):
+    path: str
+    size_bytes: int
+    sha256: str
 
 
 class ArtifactRejected(ValueError):
@@ -27,7 +36,7 @@ class ArtifactLimits:
     max_ratio: int = 100
     max_depth: int = 20
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for value in self.__dict__.values():
             if type(value) is not int or value <= 0:
                 raise ValueError("invalid_artifact_limits")
@@ -99,13 +108,7 @@ def _system_real(path: str) -> str:
     import tempfile
 
     aliases = [tempfile.gettempdir(), "/tmp", "/var"]
-    try:
-        from app.core.local_mode import is_local
-    except ImportError:
-        local = os.environ.get("SUPYMEM_MODE", "").strip().lower() == "local"
-    else:
-        local = is_local()
-    if local:
+    if os.environ.get("SUPYMEM_MODE", "").strip().lower() == "local":
         aliases.extend(os.environ[name] for name in ("HOME", "COMPANY_OS_DATA_DIR") if os.environ.get(name))
     for alias in sorted({os.path.abspath(alias) for alias in aliases}, key=len, reverse=True):
         real = os.path.realpath(alias)
@@ -114,11 +117,14 @@ def _system_real(path: str) -> str:
     return path
 
 
+_Directory = Path | int
+
+
 @contextmanager
-def directory_fd(path: Path):
+def directory_fd(path: Path) -> Iterator[_Directory]:
     """Resolve configured roots, then refuse every symlink below them."""
     path = Path(_system_real(os.path.abspath(path)))
-    if os.name == "nt":
+    if sys.platform == "win32" or os.name == "nt":
         with _windows_directory(path) as directory:
             yield directory
         return
@@ -135,10 +141,12 @@ def directory_fd(path: Path):
         os.close(fd)
 
 
-def _windows_handle(path: Path, flags: int, *, directory: bool = False):
+def _windows_handle(path: Path, flags: int, *, directory: bool = False) -> tuple[int, Callable[[int], int]]:
     import ctypes
 
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not hasattr(ctypes, "WinDLL"):
+        raise OSError("Windows file handles are unavailable")
+    kernel: ctypes.CDLL = ctypes.WinDLL("kernel32", use_last_error=True)
     create = kernel.CreateFileW
     create.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
@@ -147,7 +155,9 @@ def _windows_handle(path: Path, flags: int, *, directory: bool = False):
     handle = create(str(path), access, 3 if directory else 1, None,
         1 if flags & os.O_EXCL else 3, 0x200000 | (0x2000000 if directory else 0x80), None)
     if handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+        if sys.platform == "win32":
+            raise ctypes.WinError(ctypes.get_last_error())
+        raise OSError("CreateFileW failed")
     information = (ctypes.c_uint32 * 13)()
     query = kernel.GetFileInformationByHandle
     query.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -163,7 +173,7 @@ def _windows_handle(path: Path, flags: int, *, directory: bool = False):
 
 
 @contextmanager
-def _windows_directory(path: Path, *, create: bool = False):
+def _windows_directory(path: Path, *, create: bool = False) -> Iterator[Path]:
     handles = []
     path = Path(os.path.abspath(path))
     try:
@@ -183,6 +193,8 @@ def _windows_directory(path: Path, *, create: bool = False):
 
 
 def _windows_file(path: Path, flags: int) -> int:
+    if sys.platform != "win32":
+        raise OSError("Windows file handles are unavailable")
     import msvcrt
 
     handle, close = _windows_handle(path, flags)
@@ -193,20 +205,24 @@ def _windows_file(path: Path, flags: int) -> int:
         raise
 
 
-def _open_at(parent, leaf: str, flags: int) -> int:
-    if os.name == "nt":
+def _open_at(parent: _Directory, leaf: str, flags: int) -> int:
+    if isinstance(parent, Path):
         return _windows_file(parent / leaf, flags)
+    if sys.platform == "win32":
+        raise ArtifactRejected("artifact_directory_unsafe")
     return os.open(leaf, flags | os.O_NOFOLLOW, 0o600, dir_fd=parent)
 
 
 @contextmanager
-def _parent(root: Path, name: str, *, create: bool = False):
+def _parent(root: Path, name: str, *, create: bool = False) -> Iterator[tuple[_Directory, str]]:
     safe_name(name)
-    if os.name == "nt":
+    if sys.platform == "win32" or os.name == "nt":
         with directory_fd(root), _windows_directory(root.joinpath(*name.split("/")[:-1]), create=create) as parent:
             yield parent, name.split("/")[-1]
         return
     with directory_fd(root) as root_fd:
+        if isinstance(root_fd, Path):
+            raise ArtifactRejected("artifact_directory_unsafe")
         fd = os.dup(root_fd)
         try:
             for part in name.split("/")[:-1]:
@@ -256,7 +272,7 @@ def write_file(root: Path, name: str, blob: bytes, *, limits: ArtifactLimits = D
             with os.fdopen(fd, "wb") as stream:
                 stream.write(blob)
         except BaseException:
-            if os.name == "nt":
+            if isinstance(parent_fd, Path):
                 os.unlink(parent_fd / leaf)
             else:
                 os.unlink(leaf, dir_fd=parent_fd)
@@ -271,7 +287,7 @@ def replace_file(root: Path, name: str, blob: bytes, *, limits: ArtifactLimits =
     inspect_blob(blob, limits=limits, exact_secrets=exact_secrets)
     with _parent(root, name, create=True) as (parent_fd, leaf):
         try:
-            old = os.stat(parent_fd / leaf, follow_symlinks=False) if os.name == "nt" else os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+            old = os.stat(parent_fd / leaf, follow_symlinks=False) if isinstance(parent_fd, Path) else os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
             if not stat.S_ISREG(old.st_mode) or old.st_nlink != 1 or getattr(old, "st_file_attributes", 0) & 0x400:
                 raise ArtifactRejected("artifact_file_type_unsafe")
         except FileNotFoundError:
@@ -281,13 +297,13 @@ def replace_file(root: Path, name: str, blob: bytes, *, limits: ArtifactLimits =
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(blob)
-            if os.name == "nt":
+            if isinstance(parent_fd, Path):
                 os.replace(parent_fd / temp, parent_fd / leaf)
             else:
                 os.rename(temp, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         finally:
             try:
-                if os.name == "nt":
+                if isinstance(parent_fd, Path):
                     os.unlink(parent_fd / temp)
                 else:
                     os.unlink(temp, dir_fd=parent_fd)
@@ -297,10 +313,12 @@ def replace_file(root: Path, name: str, blob: bytes, *, limits: ArtifactLimits =
 
 def tree_manifest(root: Path, *, skip_dirs: frozenset[str] = frozenset(),
                   limits: ArtifactLimits = DEFAULT_LIMITS, exact_secrets: tuple[str, ...] = (),
-                  omit_credential_paths: bool = False) -> list[dict]:
+                  omit_credential_paths: bool = False) -> list[ManifestEntry]:
     with directory_fd(root):
         pass
-    items, names, total, components, entries = [], set(), 0, {}, 0
+    items: list[ManifestEntry] = []
+    components: dict[str, str] = {}
+    names, total, entries = set(), 0, 0
     for base, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not (
             omit_credential_paths and is_credential_path((Path(base) / d).relative_to(root).as_posix())))
@@ -334,11 +352,12 @@ def tree_manifest(root: Path, *, skip_dirs: frozenset[str] = frozenset(),
 
 
 def extract_zip(blob: bytes, destination: Path, *, limits: ArtifactLimits = DEFAULT_LIMITS,
-                exact_secrets: tuple[str, ...] = ()) -> list[dict]:
+                exact_secrets: tuple[str, ...] = ()) -> list[ManifestEntry]:
     """Validate all bytes before creating a new destination. No partial success."""
     if len(blob) > limits.max_archive_bytes:
         raise ArtifactRejected("artifact_archive_too_large")
-    pending, names, file_names, total, components = [], set(), set(), 0, {}
+    components: dict[str, str] = {}
+    pending, names, file_names, total = [], set(), set(), 0
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
             entries = archive.infolist()
@@ -379,7 +398,7 @@ def extract_zip(blob: bytes, destination: Path, *, limits: ArtifactLimits = DEFA
         raise ArtifactRejected("artifact_archive_invalid") from exc
     with directory_fd(destination.parent) as parent_fd:
         try:
-            if os.name == "nt":
+            if isinstance(parent_fd, Path):
                 os.mkdir(parent_fd / destination.name, 0o700)
             else:
                 os.mkdir(destination.name, 0o700, dir_fd=parent_fd)

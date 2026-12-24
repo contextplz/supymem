@@ -41,6 +41,7 @@ async def test_cloud_provider_ignores_desktop_update_snapshot(update_env, monkey
     from llm_gateway.boundary import Decision
 
     persist_update_status(evaluate_manifest("0.1.0", DEFAULT_UPDATE_ENDPOINT, FORCE_JSON))
+    monkeypatch.setenv("SUPYMEM_MODE", "hosted")
     called = []
 
     async def complete(**kwargs):

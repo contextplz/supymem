@@ -73,15 +73,22 @@ def test_win32_probe_and_runner_do_not_import_selectors(monkeypatch, tmp_path, d
     install.mkdir()
     workspace.mkdir()
     binary = install / "codex.exe"
-    shutil.copy2(sys.executable, binary)
-    shutil.copy2("/usr/bin/git", install / "git.exe")
+    shutil.copy(sys.executable, binary)
     monkeypatch.setenv("PATH", str(install))
-    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.delattr(os, "killpg", raising=False)
     with monkeypatch.context() as scoped:
+        scoped.setattr(sys, "platform", "win32")
         scoped.setattr(builtins, "__import__", import_without_selectors)
         runtime = runpy.run_path(owned_coding.__file__)
         probe = runpy.run_path(agent_status.__file__)
+    # Windows pipe and launch behavior, with Git and file handles on the real host.
+    windows = SimpleNamespace(platform="win32")
+    monkeypatch.setitem(runtime["launch_identity"].__globals__, "sys", windows)
+    monkeypatch.setitem(probe["_probe"].__globals__, "sys", windows)
+    # run_path loads the probe separately. Its imports would otherwise use host OS launch rules.
+    for name in ("launch_identity", "verified_launch"):
+        monkeypatch.setitem(probe["_probe"].__globals__, name, runtime[name])
+    monkeypatch.setitem(runtime["launch_identity"].__globals__, "_trusted_git", owned_coding._trusted_git)
     agent_status.atexit.unregister(probe["stop_probes"])
     monkeypatch.setattr(owned_coding, "_windows_acl_safe", lambda _: True)
     monkeypatch.setitem(runtime["launch_identity"].__globals__, "_windows_acl_safe", lambda _: True)
@@ -105,7 +112,8 @@ def test_win32_probe_and_runner_do_not_import_selectors(monkeypatch, tmp_path, d
 
     def first_read_times_out_after_tool_exit(reader, timeout):
         monkeypatch.setattr(runtime["PipeReader"], "read", read_pipe)
-        (_, process), = tracker._values()
+        # The workspace watcher can also observe short-lived Git helpers.
+        process, = (child for _, child in tracker._values() if isinstance(child, owned_coding.psutil.Popen))
         process.wait(timeout=2)
         return None
 
@@ -290,7 +298,9 @@ def test_coding_temp_is_private_ignored_and_not_source(monkeypatch, tmp_path, do
 
 @pytest.mark.parametrize("domain", DOMAINS)
 @pytest.mark.parametrize("provider", ["codex", "claude"])
-def test_tool_refusal_finishes_fast_with_saved_messages_commands_and_exit_code(monkeypatch, tmp_path, domain, provider):
+@pytest.mark.parametrize("deadline_during_save", [False, True])
+def test_tool_refusal_finishes_fast_with_saved_messages_commands_and_exit_code(
+        monkeypatch, tmp_path, domain, provider, deadline_during_save):
     from desktop_runtime import coding_loop, device_journal, loop_diagnose
 
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(tmp_path.parent / (tmp_path.name + "-journal")))
@@ -340,8 +350,15 @@ def test_tool_refusal_finishes_fast_with_saved_messages_commands_and_exit_code(m
         device_journal.save(scope, "ven_fixture", "dwo_fixture", worker.last)
         saved.append(json.loads(json.dumps(worker.last)))
     worker.progress = save
-    coding.line_callback = lambda line: coding_loop._event(worker, text, tmp_path) if (
-        text := loop_diagnose.stream_text(line, provider, tmp_path)) else None
+
+    def record(line):
+        if text := loop_diagnose.stream_text(line, provider, tmp_path):
+            coding_loop._event(worker, text, tmp_path)
+        if deadline_during_save and refusal.encode() in line:
+            monkeypatch.setattr(owned_coding, "time", SimpleNamespace(
+                monotonic=lambda: time.monotonic() + 5, sleep=time.sleep))
+
+    coding.line_callback = record
     try:
         result = coding.run(domain, time.monotonic() + 4)
         assert result["outcome"] == "cli_error"
@@ -694,8 +711,11 @@ def test_detection_uses_guarded_cli_fallback_without_claiming_subscription(monke
     monkeypatch.setenv("SUPYMEM_MODE", "local")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(agent_status, "_probe", lambda *args, **kwargs: pytest.fail("Unapproved probe"))
-    found = detect(path_env="/missing")
-    row = next(item for item in found if item.name == "codex")
+    monkeypatch.setenv("PATH", "/missing")
+    monkeypatch.setattr(agent_status, "_provider_fallbacks", lambda provider:
+        owned_coding._provider_fallbacks(provider, applications=tmp_path / "Applications"))
+    assert not any(item.name == "codex" for item in detect(path_env="/missing"))
+    row = next(item for item in detect() if item.name == "codex")
     assert row.binary == str(binary) and row.version == "unknown", domain
     assert row.auth_mode == "unknown"
 
@@ -774,7 +794,9 @@ def test_local_adapter_uses_verified_guarded_session_without_live_flag(
         assert "--bare" not in adapter.build_argv(CodingRequest(prompt=domain, workdir=workspace))
 
 
-def test_claude_uses_only_strict_sandboxed_bash_and_subscription_env(monkeypatch, tmp_path):
+@pytest.mark.parametrize("toolchain", [[], ["/Library/Developer", "/opt/homebrew"]])
+def test_claude_uses_only_strict_sandboxed_bash_and_subscription_env(monkeypatch, tmp_path, toolchain):
+    monkeypatch.setattr(owned_coding, "_toolchain_reads", lambda: toolchain)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "platform-key-must-not-reach-provider")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "must-not-reach-provider")
     monkeypatch.setenv("USER", "qa-founder")
@@ -800,7 +822,7 @@ def test_claude_uses_only_strict_sandboxed_bash_and_subscription_env(monkeypatch
                         str(tmp_path / ".aws"), str(tmp_path / ".ssh"),
                         str(tmp_path / ".codex"), str(tmp_path / ".claude"),
                         str(tmp_path / ".cursor"), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
-                       "allowRead": [str(tmp_path)], "allowWrite": [str(tmp_path / ".tmp")],
+                       "allowRead": [str(tmp_path), *toolchain], "allowWrite": [str(tmp_path / ".tmp")],
                        "denyWrite": ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders", str(tmp_path / ".reference")]},
         "network": {"allowedDomains": [], "deniedDomains": ["*"],
                     "allowLocalBinding": False, "allowAllUnixSockets": False}}

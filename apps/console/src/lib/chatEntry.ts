@@ -64,8 +64,9 @@ export function committedEntryHref(commit: EntryCommit): string {
   const kind = commit.route === "gtm" ? "gtm_review" : commit.route === "personal_build" ? "build_review" : "idea";
   if (commit.next_step !== next || commit.action.kind !== kind) throw new Error("The saved conversation could not be verified.");
   const venture = encodeURIComponent(commit.venture_id);
+  const experiments = `/v/${venture}/experiments`;
   const expected = commit.action.kind === "gtm_review"
-    ? `/gtm?venture=${venture}`
+    ? (commit.action.href === experiments ? experiments : `/gtm?venture=${venture}`)
     : `/v/${venture}/idea`;
   if (commit.action.venture_id !== commit.venture_id || commit.action.href !== expected) {
     throw new Error("The saved next action does not match this venture.");
@@ -80,6 +81,7 @@ export function committedChatHref(commit: EntryCommit): string {
 }
 
 export function entryReviewLabel(commit: EntryCommit): string {
+  if (commit.action.href.endsWith("/experiments")) return "Open experiments";
   if (commit.action.kind === "gtm_review") return "Review go-to-market details";
   if (commit.action.kind === "build_review") return "Review the build direction";
   return "Review idea details";

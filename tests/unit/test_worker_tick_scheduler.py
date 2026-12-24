@@ -107,14 +107,19 @@ def test_scheduled_fanout_is_bounded_durable_and_founder_scoped(tick_scheduler, 
         with pytest.raises(PermissionError, match="scheduled_founder_scope_mismatch"):
             scheduled.authorize_founder(first)
     first_claim = scheduled.claim_founder(kind, first)
-    with pytest.raises(RateLimitedJob):
+    with pytest.raises(RateLimitedJob) as busy:
         scheduled.claim_founder(kind, first)
+    assert 890 <= busy.value.retry_after_s <= 900
     second_claim = scheduled.claim_founder(kind, second)
     scheduled.finish_founder(first_claim, succeeded=False)
     retried = scheduled.claim_founder(kind, first)
     scheduled.finish_founder(retried, succeeded=True)
     scheduled.finish_founder(second_claim, succeeded=True)
     assert scheduled.claim_founder(kind, first) is None
+    # A delayed older pass is already covered, even if a newer one has begun.
+    pending = scheduled.claim_founder(kind, {**first, "window": "scale-window-2"})
+    assert scheduled.claim_founder(kind, first) is None
+    scheduled.finish_founder(pending, succeeded=True)
 
 
 @pytest.fixture()

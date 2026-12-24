@@ -68,8 +68,8 @@ function renderer(history: EntryHistoryItem[] = [{text: "My product", proposal: 
     return {ok: true, data: {status: "cancelled"}};
   };
   const context = vm.createContext({IDEA_MAX_CHARS: 200000, TOO_LONG: "too long", JSON, URLSearchParams, crypto: requestCrypto, encodeURIComponent, apiErrorCode, checkedEntryCommit, committedChatHref, committedEntryHref,
-    useContext: () => "home", FounderUIContext: {}, DesktopNoticeBanner: "notice",
-    CharlieMascot: "CharlieMascot", setCharlieMascot() {}, WorkspaceSwitcher: "WorkspaceSwitcher", forgetAppRoute,
+    useContext: () => "home", useLocalMode: () => true, LocalCompanyControls: "LocalCompanyControls", FounderUIContext: {}, DesktopNoticeBanner: "notice",
+    CharlieFace: "CharlieFace", setCharlieMascot() {}, WorkspaceSwitcher: "WorkspaceSwitcher", forgetAppRoute,
     continueSavedEntry, entryConfirmationError, entryConfirmationFailure, entryDraftKey, entryDraftResumeKey, entryError, entryOwnerKey, readEntryDraft, resumableEntry, splitEntryHistory, writeEntryDraft, clearUnsentEntryDraft, composeIdeaAnswer, savedIdeaChoiceAnswer,
     shouldSendOnKey, founderWords, guidePromptById, draftStorage: () => storage, readChatDraft, writeChatDraft, clearChatDraftIfMatches, draftAfterFailedSend,
     setTimeout: (run: () => void) => { deadlines.add(run); return run; }, clearTimeout: (run: () => void) => deadlines.delete(run),
@@ -137,6 +137,18 @@ test("a missing saved proposal offers a safe resume without discarding your draf
     assert.equal(state.draft, venture.idea);
     assert.equal(posts(ui).length, 0);
   }
+});
+
+test("the model app starter can be edited and keeps an existing founder draft", async () => {
+  const ui = renderer([]);
+  ui.location.search = "?guide_prompt=model-build";
+  ui.render(); await flush();
+  assert.match(ui.render().draft, /^Use my model to build an app/);
+  const edit = "Check duplicate invoices in a CSV before approving a payment.";
+  ui.drafts.set(entryDraftKey(ui.owner.actor, ui.location)!, edit);
+  ui.remount(); await flush();
+  assert.equal(ui.render().draft, edit);
+  assert.equal(posts(ui).length, 0);
 });
 
 test("session/history restoration never replaces a founder's non-empty composer", async () => {
@@ -1265,6 +1277,7 @@ test("handoff waits for authoritative direction before mounting the editable con
     const history = deferred<any>(); ui.setResponse(() => history.promise); ui.location.search = "?venture=venture1";
     const immediate = ui.remount("venture1");
     assert.ok(immediate.activeReceipt);
+    assert.equal(immediate.view.props.bottomBar, undefined);
     assert.equal(findElement(immediate.view, "ConfirmedConversation"), undefined, "do not mount editable child with absent saved props");
     const latestReceipt = {...committed(), route: "personal_build" as const, next_step: "build",
       action: {kind: "build_review" as const, venture_id: "venture1", href: "/v/venture1/idea"}};
@@ -1272,6 +1285,12 @@ test("handoff waits for authoritative direction before mounting the editable con
     history.resolve({ok: true, data: {items: [originalCommit(), latest]}}); await flush();
     const settled = ui.render("venture1"), mounted = findElement(settled.view, "ConfirmedConversation");
     assert.ok(mounted);
+    const controls = settled.view.props.bottomBar;
+    assert.equal(controls?.type, "LocalCompanyControls");
+    assert.equal(controls.props.ventureId, mounted.props.receipt.venture_id);
+    assert.equal(controls.props.workspaceId, mounted.props.receipt.workspace_id);
+    ui.owner.epoch++;
+    assert.equal(ui.render("venture1").view.props.bottomBar, undefined);
     if (state === "committed") {
       assert.equal(mounted.props.receipt.route, "personal_build");
       assert.equal(mounted.props.initialDirection, null);
@@ -1287,6 +1306,7 @@ test("failed handoff history cannot open an editable conversation from an unveri
   ui.setResponse(async () => ({ok: false})); ui.remount("venture1"); await flush();
   const failed = ui.render("venture1");
   assert.ok(failed.activeReceipt);
+  assert.equal(failed.view.props.bottomBar, undefined);
   assert.equal(findElement(failed.view, "ConfirmedConversation"), undefined);
   assert.ok(findElement(failed.view, "section", "Opening saved conversation"));
 });

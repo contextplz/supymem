@@ -561,8 +561,16 @@ async def post_chat(venture_id: str, payload: ChatBody, request: Request,
         input_token = INPUT_KIND.set(origin)
         try:
             with bind_caller(caller):
-                reply = await _generic_reply(venture_id, payload, text, actor_subject, workspace_id,
-                                             request_id=admission.id if admission else None)
+                from app.core.local_mode import is_local as local_mode
+                if local_mode():
+                    from app.chat.form_draft import practice_request
+                    reply = await practice_request(request, venture_id, text)
+                    if reply is None:
+                        from app.chat.local_desktop import maybe_local_desktop
+                        reply = await maybe_local_desktop(request, venture_id, text)
+                if reply is None:
+                    reply = await _generic_reply(venture_id, payload, text, actor_subject, workspace_id,
+                                                 request_id=admission.id if admission else None)
         finally:
             CLIENT_REQUEST_ID.reset(token)
             INPUT_KIND.reset(input_token)

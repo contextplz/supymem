@@ -11,6 +11,16 @@ export function scrollDecision({ newMessage, following, selecting, own = false, 
   return following || own ? "follow" : "pill";
 }
 
+/** A pending row can grow into its answer without changing IDs. */
+export function alignLongReply(el: HTMLElement, replyId: string): boolean {
+  const row = el.querySelector<HTMLElement>("[data-latest-message]");
+  if (row?.dataset.messageId !== replyId || !el.clientHeight) return false;
+  const bounds = row.getBoundingClientRect();
+  if (bounds.height <= el.clientHeight) return false;
+  el.scrollTop += bounds.top - el.getBoundingClientRect().top;
+  return true;
+}
+
 export function readScrollAnchor(el: HTMLElement): {id: string; offset: number} | null {
   const top = el.getBoundingClientRect().top;
   const row = Array.from(el.querySelectorAll<HTMLElement>("[data-message-id]"))

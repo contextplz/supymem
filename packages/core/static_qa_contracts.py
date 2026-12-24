@@ -1,14 +1,22 @@
 """The controller supplies expectations; generated files are never test authority."""
 from __future__ import annotations
 
-from html.parser import HTMLParser
 import os
 import re
-from typing import Annotated, Literal
+from html.parser import HTMLParser
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from core.artifact_policy import safe_name
 from core.artifact_snapshot import canonical, manifest_digest, validate_manifest
@@ -76,7 +84,7 @@ class Action(Strict):
     depends_on: list[Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[a-z][a-z0-9_]{0,39}$")]] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
-    def supported(self):
+    def supported(self) -> Self:
         safe_name(self.page)
         if not self.page.endswith(".html"):
             raise ValueError("action_page_invalid")
@@ -110,22 +118,31 @@ class Visual(Strict):
     name: Annotated[str, Field(min_length=12, max_length=160)]
 
 
+class _FormParser(HTMLParser):
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self.elements: list[tuple[str, list[tuple[str, str | None]]]] = []
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.elements.append((tag, attrs))
+
+    def handle_endtag(self, tag: str) -> None:
+        self.elements.append(("/" + tag, []))
+
+
 class ManagedRequestForm(Strict):
     html: Annotated[str, Field(min_length=1, max_length=16000)]
     target: Annotated[str, Field(min_length=1, max_length=2048)]
 
     @property
-    def controls(self):
-        controls = []
-        parser = HTMLParser()
-        parser.handle_starttag = lambda tag, attrs: controls.append(dict(attrs)) if tag == "textarea" or (
-            tag == "input" and dict(attrs).get("type") not in {"hidden", "submit", "button"}) else None
-        parser.feed(self.html)
-        parser.close()
-        return controls
+    def controls(self) -> list[dict[str, str | None]]:
+        return [dict(attrs) for tag, attrs in _FormParser(self.html).elements
+                if tag == "textarea" or tag == "input" and dict(attrs).get("type") not in {"hidden", "submit", "button"}]
 
     @model_validator(mode="after")
-    def safe_form(self):
+    def safe_form(self) -> Self:
         target = urlsplit(self.target)
         local_waitlist = (os.environ.get("SUPYMEM_MODE", "").strip().lower() == "local"
             and target.scheme == "http" and target.hostname in {"127.0.0.1", "localhost", "::1"})
@@ -133,15 +150,10 @@ class ManagedRequestForm(Strict):
                 or target.query or target.fragment or any(ord(character) < 32 for character in self.target)
                 or not re.fullmatch(r"/public/waitlists/[A-Za-z0-9_-]{1,128}", target.path)):
             raise ValueError("managed_request_target_invalid")
-        elements = []
-        parser = HTMLParser()
-        parser.handle_starttag = lambda tag, attrs: elements.append((tag, attrs))
-        parser.handle_endtag = lambda tag: elements.append(("/" + tag, []))
-        parser.feed(self.html)
-        parser.close()
-        stack, forms, consent = [], 0, False
+        stack: list[str] = []
+        forms, consent = 0, False
         allowed = {"id", "style", "name", "type", "value", "required", "maxlength", "autocomplete", "for"}
-        for tag, attributes in elements:
+        for tag, attributes in _FormParser(self.html).elements:
             if tag.startswith("/"):
                 if not stack or stack.pop() != tag[1:]:
                     raise ValueError("managed_request_form_invalid")
@@ -176,12 +188,12 @@ class Contract(Strict):
     managed_request_form: ManagedRequestForm | None = None
 
     @property
-    def case_contract_version(self):
+    def case_contract_version(self) -> int:
         return 4 if self.managed_request_form is not None else 3
 
     @model_serializer(mode="wrap")
-    def legacy_wire(self, handler):
-        data = handler(self)
+    def legacy_wire(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data: dict[str, object] = handler(self)
         if not self.visuals:
             data.pop("visuals", None)
         if self.managed_request_form is None:
@@ -189,8 +201,8 @@ class Contract(Strict):
         return data
 
     @model_validator(mode="after")
-    def graph(self):
-        seen = {}
+    def graph(self) -> Self:
+        seen: dict[str, Action] = {}
         for action in self.actions:
             if action.id in seen or any(key not in seen or seen[key].page != action.page for key in action.depends_on):
                 raise ValueError("action_dependency_invalid")
@@ -202,7 +214,7 @@ class Contract(Strict):
         return self
 
     @property
-    def digest(self):
+    def digest(self) -> str:
         import hashlib
         return hashlib.sha256(canonical(self.model_dump(mode="json"))).hexdigest()
 
@@ -212,28 +224,29 @@ class Input(Strict):
     source_artifact_id: Name
     source_sha256: SHA
     size_bytes: Annotated[int, Field(gt=0, le=32 * 1024 * 1024)]
-    manifest: list[dict] = Field(min_length=1, max_length=2000)
+    manifest: list[dict[str, object]] = Field(min_length=1, max_length=2000)
     contract: Contract
 
     @field_validator("command_id")
     @classmethod
-    def command_uuid(cls, value):
+    def command_uuid(cls, value: str) -> str:
         if str(UUID(value)) != value:
             raise ValueError("command_id_invalid")
         return value
 
     @field_validator("manifest")
     @classmethod
-    def manifest_valid(cls, value):
-        return validate_manifest(value)
+    def manifest_valid(cls, value: list[dict[str, object]]) -> list[dict[str, object]]:
+        validate_manifest(value)
+        return value
 
     @property
-    def digest(self):
+    def digest(self) -> str:
         import hashlib
         return hashlib.sha256(canonical(self.model_dump(mode="json"))).hexdigest()
 
     @property
-    def source_manifest_digest(self):
+    def source_manifest_digest(self) -> str:
         return manifest_digest(self.manifest)
 
 
@@ -283,7 +296,7 @@ class Report(Strict):
     exclusions: list[str]
 
     @model_validator(mode="after")
-    def honest_outcome(self):
+    def honest_outcome(self) -> Self:
         ids = [case.id for case in self.cases]
         evidence_ids = [item.id for item in self.evidence]
         if len(ids) != len(set(ids)) or len(evidence_ids) != len(set(evidence_ids)):

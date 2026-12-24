@@ -22,7 +22,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[2]
 MAC_TARGETS = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64"}
-APPLE_VARIABLES = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY", "APPLE_ID",
+APPLE_VARIABLES = ("APPLE_NOTARY_PROFILE", "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY", "APPLE_ID",
                    "APPLE_PASSWORD", "APPLE_TEAM_ID", "APPLE_API_KEY", "APPLE_API_ISSUER", "APPLE_API_KEY_PATH")
 ENTITLEMENTS = {name: True for name in (
     "com.apple.security.cs.allow-jit", "com.apple.security.cs.allow-unsigned-executable-memory",
@@ -99,13 +99,16 @@ def sign_mac(app: Path, dmg: Path, *, plan: bool = False) -> None:
     id_auth = ["--apple-id", os.environ.get("APPLE_ID", ""), "--password", os.environ.get("APPLE_PASSWORD", ""),
                "--team-id", os.environ.get("APPLE_TEAM_ID", "")]
     auth = api_auth if os.environ.get("APPLE_API_KEY") else id_auth
+    profile = os.environ.get("APPLE_NOTARY_PROFILE", "").strip()
+    if profile:
+        auth = ["--keychain-profile", "$APPLE_NOTARY_PROFILE" if plan else profile]
     if signed and not plan and (not identity.startswith("Developer ID Application:") or not all(auth[1::2])):
-        raise ValueError("Set APPLE_SIGNING_IDENTITY to your Developer ID Application identity and add APPLE_ID, "
+        raise ValueError("Set APPLE_SIGNING_IDENTITY and APPLE_NOTARY_PROFILE on your Mac. Alternatively, configure APPLE_ID, "
                          "APPLE_PASSWORD and APPLE_TEAM_ID or APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_PATH "
-                         "in your release secrets, then retry.")
+                         "locally for the release, then retry.")
     if not signed and any(os.environ.get(name) for name in APPLE_VARIABLES):
         raise ValueError("Add APPLE_SIGNING_IDENTITY to your release secrets, or remove your partial Apple credentials for an ad-hoc build, then retry.")
-    if plan and signed:
+    if plan and signed and not profile:
         variables = ("APPLE_API_KEY_PATH", "APPLE_API_KEY", "APPLE_API_ISSUER") if os.environ.get("APPLE_API_KEY") else (
             "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID")
         auth = [entry for flag, name in zip(auth[::2], variables) for entry in (flag, "$" + name)]
@@ -300,7 +303,7 @@ def main() -> None:
             raise SystemExit(str(error)) from None
         except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
             if args.action == "sign-mac":
-                message = "Your signing step failed. Check APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY and your notarization credentials in repository Settings > Secrets and variables > Actions, then rerun sign-mac. Credential output was withheld."
+                message = "Your signing step failed. Check the Developer ID identity and notarytool profile on your release Mac, then rerun sign-mac. Credential output was withheld."
             elif args.action == "installed-smoke":
                 data_name = json.loads((ROOT / "src-tauri/tauri.local.json").read_text())["productName"]
                 message = f"Your installed app check failed. Open {Path.home() / 'Library/Application Support' / data_name / 'logs'}, fix the startup error or your Search settings on Keys and connections, then rebuild and rerun installed-smoke."

@@ -31,14 +31,7 @@ struct ProcessRegistry {
 struct Session {
     stdin: ChildStdin,
     child: Child,
-    provider: String,
     stopped: bool,
-}
-
-#[derive(Clone, Serialize)]
-pub struct SessionInfo {
-    pub id: String,
-    pub provider: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -65,20 +58,6 @@ impl StdioHub {
         Self {
             inner: Arc::new(Mutex::new(ProcessRegistry::default())),
         }
-    }
-
-    pub fn list(&self) -> Vec<SessionInfo> {
-        self.inner
-            .lock()
-            .map(|g| {
-                g.sessions.iter()
-                    .map(|(id, s)| SessionInfo {
-                        id: id.clone(),
-                        provider: s.provider.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
@@ -123,7 +102,6 @@ impl StdioHub {
     pub fn spawn(
         &self,
         app: AppHandle,
-        provider: String,
         argv: Vec<String>,
         cwd: Option<String>,
         shell_path: Option<String>,
@@ -188,7 +166,6 @@ impl StdioHub {
                 Session {
                     stdin,
                     child,
-                    provider,
                     stopped: false,
                 },
             );
@@ -298,11 +275,19 @@ pub(crate) fn coding_process_finished(pid: u32) -> Result<bool, String> {
 pub(crate) fn stop_coding_tree(pid: u32) -> Result<(), String> {
     let retry = "Your coding tool has not stopped yet. Select Stop again in Builds. If it still runs, quit your coding tool before reopening your app.";
     #[cfg(unix)] {
-        if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0
-            && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
-            return Err(retry.into());
-        }
+        // A fork already in progress can finish after the first signal. The
+        // caller keeps the group leader unreaped until we verify the whole group.
         for _attempt in 0..100 {
+            if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0 {
+                match std::io::Error::last_os_error().raw_os_error() {
+                    Some(libc::ESRCH) => {}
+                    // macOS can deny a signal to an already exited, unreaped child.
+                    // Still require ps to confirm there are no live group members.
+                    #[cfg(target_os = "macos")]
+                    Some(libc::EPERM) if coding_process_finished(pid)? => {}
+                    _ => return Err(retry.into()),
+                }
+            }
             let output = Command::new("/bin/ps").args(["-axo", "pgid=,stat="])
                 .output().map_err(|_| retry.to_string())?;
             if !output.status.success() { return Err(retry.into()); }
@@ -344,7 +329,7 @@ mod process_tests {
         let mut child = command.spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take();
-        hub.inner.lock().unwrap().sessions.insert("test".into(), Session { stdin, child, provider: "test".into(), stopped: false });
+        hub.inner.lock().unwrap().sessions.insert("test".into(), Session { stdin, child, stopped: false });
         (hub, stdout)
     }
 
@@ -353,10 +338,10 @@ mod process_tests {
         let (hub, stdout) = child("exec 1>&-; read value");
         stdout.unwrap().read_to_end(&mut Vec::new()).unwrap();
         assert!(observe_process_exit(&hub.inner, "test").unwrap().is_none());
-        assert_eq!(hub.list().len(), 1);
+        assert_eq!(hub.inner.lock().unwrap().sessions.len(), 1);
         hub.kill("test").unwrap();
         assert!(observe_process_exit(&hub.inner, "test").unwrap().is_some());
-        assert!(hub.list().is_empty());
+        assert!(hub.inner.lock().unwrap().sessions.is_empty());
         assert!(observe_process_exit(&hub.inner, "test").is_err());
         assert!(hub.owns_session("test").unwrap());
         // Exact verified exit survives a late Stop click through the real command route.
@@ -378,7 +363,7 @@ mod process_tests {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(hub.list().is_empty());
+        assert!(hub.inner.lock().unwrap().sessions.is_empty());
     }
 
     #[test]
@@ -387,7 +372,7 @@ mod process_tests {
         hub.kill_all().unwrap();
         assert!(observe_process_exit(&hub.inner, "test").unwrap().is_some());
         hub.kill_all().unwrap();
-        assert!(hub.list().is_empty());
+        assert!(hub.inner.lock().unwrap().sessions.is_empty());
     }
 
     #[test]
@@ -411,7 +396,7 @@ mod process_tests {
             let mut line = String::new();
             BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
             let descendant: i32 = line.trim().parse().unwrap();
-            hub.inner.lock().unwrap().sessions.insert("test".into(), Session { stdin, child, provider: "test".into(), stopped: false });
+            hub.inner.lock().unwrap().sessions.insert("test".into(), Session { stdin, child, stopped: false });
             let stopped = hub.kill("test");
             let status = Command::new("/bin/ps").args(["-p", &descendant.to_string(), "-o", "stat="]).output().unwrap();
             let alive = status.status.success() && !String::from_utf8_lossy(&status.stdout).trim().starts_with('Z');
@@ -466,139 +451,20 @@ pub fn list_local_clis(shell_path: Option<String>) -> Vec<LocalCli> {
     out
 }
 
-pub fn control_argv(
-    provider: &str,
-    mode: &str,
-    auto_approve: bool,
-    prompt: Option<&str>,
-    resume: Option<&str>,
-    workspace: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let name = provider.trim().to_lowercase();
-    let kind = mode.trim().to_lowercase();
-    match name.as_str() {
-        "cursor" => {
-            if kind == "interactive" {
-                let mut argv = vec!["cursor-agent".into()];
-                if auto_approve {
-                    argv.push("--force".into());
-                }
-                Ok(argv)
-            } else {
-                let mut argv = vec!["cursor-agent".into()];
-                if let Some(ws) = workspace {
-                    if !ws.is_empty() {
-                        argv.extend(["--workspace".into(), ws.into()]);
-                    }
-                }
-                argv.push("acp".into());
-                Ok(argv)
-            }
-        }
-        "claude" => {
-            if kind == "interactive" {
-                let mut argv = vec!["claude".into(), "--ide".into()];
-                if auto_approve {
-                    argv.extend(["--permission-mode".into(), "bypassPermissions".into()]);
-                }
-                Ok(argv)
-            } else {
-                let mut argv = vec![
-                    "claude".into(),
-                    "-p".into(),
-                    "--output-format".into(),
-                    "stream-json".into(),
-                    "--verbose".into(),
-                    "--ide".into(),
-                ];
-                if auto_approve {
-                    argv.extend(["--permission-mode".into(), "bypassPermissions".into()]);
-                }
-                if let Some(r) = resume {
-                    if !r.is_empty() {
-                        argv.extend(["--resume".into(), r.into()]);
-                    }
-                }
-                if let Some(p) = prompt {
-                    if !p.is_empty() {
-                        argv.push(p.into());
-                    }
-                }
-                Ok(argv)
-            }
-        }
-        "codex" => {
-            if kind == "interactive" {
-                Ok(vec!["codex".into(), "--sandbox".into(), "workspace-write".into()])
-            } else {
-                let mut argv = vec!["codex".into(), "exec".into(), "--skip-git-repo-check".into()];
-                if auto_approve {
-                    argv.push("--dangerously-bypass-approvals-and-sandbox".into());
-                } else {
-                    argv.extend(["--sandbox".into(), "workspace-write".into()]);
-                }
-                if let Some(r) = resume {
-                    if !r.is_empty() {
-                        argv.extend(["resume".into(), r.into()]);
-                    }
-                }
-                argv.push("--json".into());
-                if let Some(p) = prompt {
-                    if !p.is_empty() {
-                        argv.push(p.into());
-                    }
-                }
-                Ok(argv)
-            }
-        }
-        "opencode" => {
-            if kind != "acp" {
-                return Err("OpenCode control uses its connected ACP session. Open Keys and connections, verify OpenCode, then retry from Builds.".into());
-            }
-            let mut argv = vec!["opencode".into(), "acp".into()];
-            if let Some(cwd) = workspace { argv.extend(["--cwd".into(), cwd.into()]); }
-            Ok(argv)
-        }
-        "hermes" => {
-            let bundled = hermes_bin_path();
-            let bin = if bundled.is_file() {
-                bundled.to_string_lossy().into_owned()
-            } else {
-                "hermes".into()
-            };
-            Ok(vec![bin, "acp".into()])
-        }
-        other => Err(format!("unsupported provider: {other}")),
-    }
-}
-
-pub fn open_coding_ide(provider: &str, cwd: &std::path::Path) -> Result<String, String> {
-    let name = provider.trim().to_lowercase();
-    let apps: &[&str] = match name.as_str() {
-        "hermes" => return Ok("Use this pane to watch your work. You can select Open folder in Builds to see your files.".into()),
-        "cursor" => &["Cursor"],
-        "claude" | "codex" => &["Cursor", "Visual Studio Code"],
-        "opencode" => &["Visual Studio Code", "Cursor"],
-        _ => return Err("Open Keys and connections, select a coding tool, then retry opening your editor.".into()),
-    };
-    for app in apps {
-        if crate::ide::editor_command(app, cwd).is_some_and(|mut command| command.status().is_ok_and(|status| status.success())) {
-            return Ok("Your editor is open. Open Builds to watch or stop your build.".into());
+pub fn open_coding_ide(editor: &str, cwd: &std::path::Path) -> Result<(), String> {
+    let failure = "Your editor could not open. Choose Open result folder to see your files.";
+    let mut command = crate::ide::editor_command(editor, cwd).ok_or(failure)?;
+    #[cfg(target_os = "macos")]
+    {
+        if !command.status().is_ok_and(|status| status.success()) {
+            return Err(failure.into());
         }
     }
-    Err("Your editor could not open. Open Builds and select Open folder, or open that folder in your installed editor.".into())
-}
-
-#[cfg(test)]
-mod argv_tests {
-    use super::*;
-
-    #[test]
-    fn build_native_opencode_uses_workspace_acp_not_an_untracked_web_server() {
-        for workspace in ["/tmp/supplier-audits", "/tmp/garden-plans"] {
-            assert_eq!(control_argv("opencode", "acp", false, None, None, Some(workspace)).unwrap(),
-                ["opencode", "acp", "--cwd", workspace]);
-            assert!(control_argv("opencode", "print", false, None, None, Some(workspace)).is_err());
-        }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut editor = command.spawn().map_err(|_| failure)?;
+        // Keep Stop available even if the editor stays open for hours.
+        std::thread::spawn(move || { let _ = editor.wait(); });
     }
+    Ok(())
 }

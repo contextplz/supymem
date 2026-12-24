@@ -570,3 +570,36 @@ def test_customer_budget_observation_is_saved_as_a_call_not_treated_as_a_blocker
     assert reply["actions"][0]["confirmation"]["action"] == "experiment.record"
     assert reply["actions"][0]["confirmation"]["resulting_state"]["outcome"] == "inconclusive"
     assert ledger.get(identifier, venture_id)["state"] == "proposed"
+
+
+def test_private_test_repairs_wrong_sample_before_saving(market, monkeypatch):
+    from app.chat import experiments, next_moves
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    monkeypatch.setattr(experiments, "_idea_gate", lambda _: None)
+    monkeypatch.setattr(experiments, "_experiment_snapshot", lambda _: {"confirmed_scope": {"customer": "local shops"}})
+    calls = []
+
+    async def propose(system, prompt, *args, **kwargs):
+        calls.append(prompt)
+        return {"action": "Recruit 200 local shops." if len(calls) == 1 else "Compare renewals at $40 for both of the 2 shops over 14 days.",
+                "success_event": "renew at $40", "minimum_successes": 2}
+
+    monkeypatch.setattr(experiments, "_llm_json", propose)
+    reply = asyncio.run(experiments.execute(market[1], "experiment.start", {
+        "text": "Design a pricing experiment with two shops over two weeks at $40. Keep it private."}, None))
+    assert len(calls) == 2
+    assert "14 days" in reply["body_md"] and "at least 2 of 2" in reply["body_md"]
+    assert "interview" not in reply["body_md"].lower()
+    assert "Compare renewals" in next_moves._pending_plan(market[1])["action"]
+
+
+def test_counted_test_rejects_impossible_threshold_and_extra_participants():
+    from app.chat.experiments import _CountedTest, _plan_limits
+
+    plan = _CountedTest(success_event="a member returns", minimum_successes=9, action="Observe return visits.")
+    with pytest.raises(ValueError, match="Threshold"):
+        plan.plan(8, "8 members")
+    assert _plan_limits("For eight members at $20 over two weeks", "members") == {
+        "8 participants", "$20", "14 days"}
+    assert _plan_limits("Invite 80 new members", "members") == {"80 participants"}

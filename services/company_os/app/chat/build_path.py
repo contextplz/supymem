@@ -21,7 +21,8 @@ def local_build_reply(venture_id, brief=None, *, plan_task_id=None, skip_startup
         provider = local_tool(venture_id)
     except HTTPException as exc:
         return {"kind": "needs_you", "body_md": exc.detail["message"] + " No build has started.",
-                "actions": [{"label": "Connect your coding tool", "href": "/connections", "style": "primary"}], "citations": []}
+                "actions": [{"label": "Build with my model", "href": f"/v/{venture_id}/builds", "style": "primary"},
+                            {"label": "Connect your coding tool", "href": "/settings/local#coding-tools"}], "citations": []}
     instruction = f"Build the app with {provider} from my saved idea and plan."
     if plan_task_id:
         instruction = f"Implement plan task {plan_task_id} with {provider}."

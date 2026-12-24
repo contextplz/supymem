@@ -108,6 +108,8 @@ def test_written_reply_does_not_compose_unrequested_work(monkeypatch, idea):
 ])
 def test_requested_written_work_is_delivered_in_chat(client, monkeypatch, idea, confirmed, message):
     from app.chat import assistant, llm_router
+    from app.chat.store import list_messages
+    from app.core.local_mode import is_local
     from app.db.models import CreditReservation, Job, PlannedTask
     from app.db.supymem_models import ClarifierTurn
     from app.state import db
@@ -148,8 +150,12 @@ def test_requested_written_work_is_delivered_in_chat(client, monkeypatch, idea, 
     assert not any(action.get("confirmation") for action in _visible_actions(reply))
     assert not set(_names(reply)) & {"journey.jump_to", "experiment.run", "gtm.find", "plan.generate"}
     assert snapshot() == before
-    from app.chat.store import list_messages
-    assert written in list_messages(venture_id)[-1]["body_md"]
+    saved = client.get(f"/ventures/{venture_id}/chat", params={"conversation_id": reply["conversation_id"]})
+    assert saved.status_code == 200, saved.text
+    last = saved.json()["items"][-1]
+    assert last["id"] == reply["id"] and written in last["body_md"]
+    if is_local():
+        assert all(written not in item["body_md"] for item in list_messages(venture_id))
 
 
 @pytest.mark.parametrize("idea,message", [
@@ -343,8 +349,12 @@ def test_failed_clarification_offers_steps_that_move_on(client, idea, state):
     assert "idea.confirm" in _names(review)
     confirmed = _click(client, venture_id, review, "idea.confirm")
     if is_local():
-        assert confirmed["kind"] == "navigation"
-        assert "whats_next" in _names(confirmed)
+        assert confirmed["kind"] == "next_moves"
+        assert "Your idea is saved." in confirmed["body_md"]
+        assert "whats_next" not in _names(confirmed)
+        assert confirmed["actions"][0]["action"] in {"experiment.start", "research.prepare", "gtm.find", "ceo_review"}
+        assert "coding tool" not in json.dumps(confirmed).lower()
+        assert not any(action.get("confirmation") for action in confirmed["actions"])
         saved_review = client.get(f"/ventures/{venture_id}/context")
         assert saved_review.status_code == 200, saved_review.text
         assert saved_review.json()["revision"] and not saved_review.json()["complete"]
@@ -436,16 +446,18 @@ def test_offered_moves_pass_the_same_check_as_their_handlers(client, idea):
     from app.chat.build_path import research_prerequisites
     from app.chat.experiments import _idea_gate
     from app.chat.next_moves import compose
+    from tests.company_os_harness import founder_chat
 
     venture_id, sid, question_id = _venture(client, idea)
-    reply = compose(venture_id, requested=True)
-    actions = [move["action"] for move in reply["actions"]]
-    assert "status" in actions and "idea.review" not in actions
-    assert "already in your chat" in reply["body_md"]
-    if _idea_gate(venture_id):
-        assert not {"experiment.start", "experiment.list", "experiment.recommendation.prepare"} & set(actions)
-    if research_prerequisites(venture_id):
-        assert "research.prepare" not in actions
+    with founder_chat(client.get(f"/ventures/{venture_id}/chat/conversations").json()):
+        reply = compose(venture_id, requested=True)
+        actions = [move["action"] for move in reply["actions"]]
+        assert "status" in actions and "idea.review" not in actions
+        assert "already in your chat" in reply["body_md"]
+        if _idea_gate(venture_id):
+            assert not {"experiment.start", "experiment.list", "experiment.recommendation.prepare"} & set(actions)
+        if research_prerequisites(venture_id):
+            assert "research.prepare" not in actions
 
 
 @pytest.mark.parametrize("idea,audience,summary", INTAKE_DOMAINS)
@@ -484,11 +496,8 @@ def test_confirmed_idea_with_open_review_leads_with_the_review(client, monkeypat
     assert research_prerequisites(venture_id)
     moves = compose(venture_id)["actions"]
     actions = [move["action"] for move in moves]
-    if is_local():
-        assert moves[0]["href"] == "/settings/local#coding-tools"
-        assert moves[0]["label"] == "Connect your coding tool"
-    else:
-        assert actions[0] == "startup.review"
+    assert actions[0] == "startup.review"
+    assert "coding tool" not in json.dumps(moves).lower()
     assert "research.prepare" not in actions
     assert "experiment.start" in actions
     assert not planned

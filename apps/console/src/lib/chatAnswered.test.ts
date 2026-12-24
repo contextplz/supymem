@@ -35,3 +35,9 @@ test("failure is detected only from errors raised after the click", () => {
   assert.equal(failedSince([{ id: "local-err-300" }], 200), true);
   assert.equal(failedSince([{ id: "msg_1" }, { id: "local-out-300" }], 200), false);
 });
+
+test("a market plan lookup leaves the question open until the actual answer", () => {
+  const plan = {role: "user", kind: "market_plan_request", body_md: "Show our current market plan"};
+  assert.equal(answeredState([q, plan], 0, opts), null);
+  assert.equal(answeredState([q, plan, {role: "founder", body_md: "Gyms"}], 0, opts)?.chosen, "Gyms");
+});

@@ -1,4 +1,4 @@
-"""A chat-started venture hears in chat how its paid idea.validate job ended."""
+"""A chat-started venture hears in chat how its idea.validate job ended."""
 
 from __future__ import annotations
 
@@ -53,8 +53,9 @@ def test_validation_success_posts_one_review_message(client):  # noqa: F811
     with db()() as session:
         session.add(ValidationRun(id="vlr_t", session_id=sid, revision_id=rid, workspace_id=wid,
             venture_id=venture_id, method="gstack_ceo_review", state="complete", verdict="needs_evidence",
-            report=json.dumps({"proposed_tests": [{"hypothesis": "Five people will try it on a real task"}],
-                               "gaps": ["No one outside the founder has used it", "Cost is unknown"]}),
+            report=json.dumps({"proposed_tests": [{"hypothesis": "Five people will try it on a real task",
+                                 "action": "Test a draft.", "success_measure": "Five completions."}],
+                               "findings": [{"assessment": "Cost is unknown."}]}),
             created_at=utcnow(), completed_at=utcnow()))
         session.commit()
     for _ in range(2):  # a retry must not duplicate
@@ -63,12 +64,14 @@ def test_validation_success_posts_one_review_message(client):  # noqa: F811
             session.commit()
     (msg,) = _outcomes(venture_id)
     actions = json.loads(msg.actions_json)
-    assert actions[0]["label"] == "Continue to research" and actions[0]["confirmation"]["action"] == "research.start"
-    assert actions[1] == {"label": "Build my landing page now", "action": "idea.confirm", "style": "secondary",
-                          "payload": {"session_id": sid, "revision_id": rid}}
-    assert actions[2] == {"label": "Full report", "href": f"/v/{venture_id}/idea", "style": "secondary"}
+    assert actions == [
+        {"label": "Confirm your idea", "action": "idea.confirm", "style": "primary",
+         "payload": {"session_id": sid, "revision_id": rid}},
+        {"label": "Show my idea review here", "action": "idea.review", "style": "secondary"},
+    ]
     assert "Five people will try it" in msg.body_md and "Cost is unknown" in msg.body_md
-    assert "not proof of demand, users or revenue" in msg.body_md
+    assert "From your saved answers and notes" in msg.body_md
+    assert "Signal to look for: Five completions." in msg.body_md
 
 
 def test_validation_terminal_failure_posts_retry_message(client):  # noqa: F811

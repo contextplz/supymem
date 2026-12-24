@@ -1,3 +1,5 @@
+import { saveBlob } from "./saveBlob.ts";
+
 export type BuildReview = {
   status: string; review_origin?: "founder" | "godmode"; decision?: "accept" | "reject"; source_artifact_id?: string;
   report_digest?: string; qa_id?: string; contract_digest?: string; feedback?: string;
@@ -160,7 +162,6 @@ export function buildReceiptRoute(location: {pathname: string; search: string}, 
 
 /** Download the fresh authenticated GET body verbatim; it is a private receipt, not a client status summary. */
 export async function downloadBuildReceipt(build: ReviewBuild, read: () => Promise<Response>, current: () => boolean): Promise<boolean> {
-  let preparedUrl: string | null = null, handedOff = false;
   try {
     if (!current() || !build.app_id) return false;
     const response = await read();
@@ -169,19 +170,6 @@ export async function downloadBuildReceipt(build: ReviewBuild, read: () => Promi
     if (!current() || bytes.byteLength > 1024 * 1024) return false;
     const receipt = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
     if (!receipt || Array.isArray(receipt) || receipt.id !== build.id || receipt.app_id !== build.app_id || receipt.runtime_version !== 1 || !current()) return false;
-    preparedUrl = URL.createObjectURL(new Blob([bytes], {type: "application/json"}));
-    if (!current()) return false;
-    const anchor = document.createElement("a");
-    anchor.href = preparedUrl; anchor.download = `build-${build.id}.json`;
-    if (!current()) return false;
-    anchor.click(); handedOff = true;
-    const url = preparedUrl;
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
+    return await saveBlob(new Blob([bytes], {type: "application/json"}), `build-${build.id}.json`, current);
   } catch { return false; }
-  finally {
-    if (preparedUrl && !handedOff) {
-      try { URL.revokeObjectURL(preparedUrl); } catch { /* Cleanup cannot authorize a retired handoff. */ }
-    }
-  }
 }

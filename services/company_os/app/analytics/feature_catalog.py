@@ -185,7 +185,7 @@ def control_features(control_id: str) -> frozenset[str]:
 # registered chat action must appear (enforced by test).
 ACTION_SLUG = {
     "routines.create": "settings", "routines.list": "settings", "routines.pause": "settings",
-    "routines.delete": "settings", "routines.approve": "settings",
+    "routines.resume": "settings", "routines.delete": "settings", "routines.approve": "settings",
     "approvals.revoke": "settings",
     "inbox.briefing.consent": "settings", "inbox.briefing.settings": "settings", "inbox.item.feedback": "feedback",
     "connections.context.select_documents": "settings", "connections.feedback.select_sources": "settings",

@@ -177,6 +177,14 @@ class AnthropicMessagesClient:
         self._client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, event_hooks=hooks,
             transport=httpx.AsyncHTTPTransport(retries=2, trust_env=False))
         self.chat = SimpleNamespace(completions=self)
+        self.models = SimpleNamespace(list=self.list_models)
+
+    async def list_models(self):
+        response = await self._client.get(self.base_url + "/models", params={"limit": 1000},
+            headers={"x-api-key": self.api_key, "anthropic-version": "2023-06-01"})
+        if not response.is_success:
+            raise _error(response.status_code)
+        return SimpleNamespace(data=[SimpleNamespace(id=item["id"]) for item in response.json()["data"]])
 
     def with_options(self, **kwargs: Any):
         return self

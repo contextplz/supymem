@@ -16,6 +16,9 @@ kinds:
   idea.validate: {trigger: case_b_request, doc: "10", stage2: true}
   idea.page_refresh: {trigger: venture_state_change, doc: "idea_page", stage2: true}
   research.deep: {trigger: plan_confirmed, doc: "11", stage2: true}
+  research.sample: {trigger: founder_confirmed, doc: "11", stage2: true}
+  pilot.check: {trigger: pilot_folder, doc: "17", stage2: true}
+  pilot.revise: {trigger: approved_private_trial, doc: "17", stage2: true}
   browse.web:
     trigger: founder_message
     doc: "W2b"
@@ -100,6 +103,9 @@ default_worker_kinds:
   - "lead_library.sweep"
   - "idea.*"
   - "research.deep"
+  - "research.sample"
+  - "pilot.check"
+  - "pilot.revise"
   - "browse.web"
   - "knowledge.loot_drop_refresh"
   - "pagebuilder.build"

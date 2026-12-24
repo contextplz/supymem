@@ -81,6 +81,35 @@ test("core activity survives each guarded metadata refresh across domains", () =
   }
 });
 
+test("all four coding tools can load the app, landing page and utility scope emitted by the worker", () => {
+  for (const provider of ["codex", "claude", "cursor", "opencode"]) {
+    for (const [profile, check_recipe, max_iterations] of [
+      ["web_app_vercel_v1", "web_app_vercel_checks_v1", 2],
+      ["static_landing_v1", "static_landing_checks_v1", 4],
+      ["workspace_utility_v1", "workspace_utility_checks_v1", 1],
+    ] as const) {
+      const phase = profile === "web_app_vercel_v1" ? "plan" : "implement";
+      const spec = { ...loop(), provider, phase, profile, check_recipe, max_iterations, max_turns: provider === "claude" ? 20 : null };
+      const full = { ...order(), manifest: { ...manifest(), coding_loop_verification: spec } };
+      const native = { ...nativeProjection(), manifest: { ...manifest(), coding_loop_verification: { ...spec } } };
+      if (provider !== "claude") Reflect.deleteProperty(native.manifest.coding_loop_verification, "max_turns");
+      assert.ok(mergeProductOrderDetails(native, full), provider + " " + profile);
+      assert.equal(parseProductBuildLoop({ ...spec, max_iterations: max_iterations + 1 }), null);
+      assert.equal(parseProductBuildLoop({ ...spec, max_turns: provider === "claude" ? null : 10 }), null);
+      assert.equal(parseProductBuildLoop({ ...spec, network: "internet" }), null);
+      if (phase === "implement") assert.equal(parseProductBuildLoop({ ...spec, phase: "plan" }), null);
+    }
+  }
+});
+
+test("an unstarted, failed build can be inspected without restoring authority to start it", () => {
+  const full = { ...order(), state: "failed", failure_code: "coding_sign_in_required" };
+  const merged = mergeProductOrderDetails(nativeProjection(), full)!;
+  assert.equal(merged.state, "failed");
+  assert.equal(merged.failure_code, "coding_sign_in_required");
+  assert.equal(mergeProductOrderDetails(merged, { ...full, state: "approved" }), null);
+});
+
 test("hydrated native pending and closed-plan reviews prepare through the existing signed API", async () => {
   const full = order(), native = nativeProjection(full);
   assert.equal(native.hasOwnProperty("task_snapshot"), false);

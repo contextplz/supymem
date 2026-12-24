@@ -73,6 +73,29 @@ def company_os_client(application, **options):
     return company_os_test_client(application, **options)
 
 
+@contextmanager
+def founder_chat(catalog):
+    """Scope direct fixture reads and writes to the chat the signed-in founder opens."""
+    from app.chat.conversations import bind_conversation
+    from app.tenancy import bind
+
+    venture = catalog["venture_id"]
+    selected = catalog.get("default_conversation_id") or catalog["legacy_conversation_id"]
+    with bind(workspace_id=catalog["workspace_id"], venture_id=venture, actor=catalog["actor_id"]):
+        with bind_conversation(venture, selected) as scope:
+            yield scope
+
+
+def founder_messages(client, venture_id):
+    """Read exactly the founder's default chat without triggering chat-open work."""
+    from app.chat.store import list_messages
+
+    catalog = client.get(f"/ventures/{venture_id}/chat/conversations")
+    assert catalog.status_code == 200, catalog.text
+    with founder_chat(catalog.json()):
+        return list_messages(venture_id)
+
+
 def _is_app_name(name: str) -> bool:
     return name == "app" or name.startswith("app.")
 

@@ -114,6 +114,7 @@ def test_guard_fails_for_new_direct_calls_and_import_aliases():
 
 
 def test_converted_feature_modules_keep_shared_facade():
-    for path, seam in {"gbrain/think.py": "await llm(", "gtm/localization/service.py": "await llm(",
+    for path, seam in {"tasks/founder_review.py": "await llm(", "api/model_apps.py": "await metered.llm(",
+                       "api/desktop_documents.py": "await metered.llm(", "gtm/localization/service.py": "await llm(",
                        "actuation/tools/email_send.py": "await call("}.items():
         assert seam in (APP / path).read_text(), f"Missing paid-call facade in {path}"

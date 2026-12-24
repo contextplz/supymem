@@ -26,6 +26,55 @@ def venture(tmp_path, monkeypatch, request):
         yield client, created.json()["id"], created.json()["workspace_id"]
 
 
+@pytest.mark.parametrize("question", [
+    ("For a private rehearsal only, we ran the test. We sent 12 invitations and two booked. "
+     "Both cancelled. Should we launch? Just advise me. No actions or new records."),
+    "Hypothetical pilot. Three paid but one person saw the wrong amount. What would change your mind?",
+    "I ran the test and nobody signed up. Please don't record this. What should we do?",
+    "Advice only. We finished the experiment. Six customers returned and four paid. Should we pivot?",
+])
+def test_advice_keeps_the_current_test_unchanged(venture, monkeypatch, question):
+    from app.chat import assistant, experiments
+    from app.chat.new_venture import context_history
+    from app.experiments import ledger
+    from app.memory import extraction
+    from app.ventures import founder_facts
+
+    client, vid, _ = venture
+    ledger.create_from_tests(vid, "chat", [{"hypothesis": "A private customer will renew"}])
+    ledger.start(ledger.list_for_venture(vid)[0]["id"], vid)
+    before = ledger.list_for_venture(vid)
+    seen = []
+
+    async def advise(messages, **kwargs):
+        assert not kwargs.get("tools")
+        seen.append("\n".join(m["content"] for m in messages))
+        return "Check the decision against the agreed threshold."
+
+    monkeypatch.setattr(assistant, "_complete", advise)
+    captures = []
+    monkeypatch.setattr(extraction, "schedule_capture", lambda *_: captures.append("memory"))
+    monkeypatch.setattr(founder_facts, "schedule", lambda *_: captures.append("facts"))
+    response = client.post(f"/ventures/{vid}/chat", json={"message": question})
+    assert response.status_code == 200
+    assert ledger.list_for_venture(vid) == before
+    assert not captures
+    assert len(seen) == 1 and question in seen[0] and "A private customer will renew" not in seen[0]
+    assert "agreed threshold" in response.json()["body_md"] and not response.json()["actions"]
+    assert not ledger.reports_performed_test(question, explicit_only=False)
+    assert not experiments._previous_result(vid, "Yes, log them.")
+    history = client.get(f"/ventures/{vid}/chat").json()["items"]
+    assert [m["role"] for m in history] == ["user", "assistant"]
+    assert context_history(history) == []
+
+
+def test_an_invitation_is_not_an_interview_and_reported_quotes_are_not_commands():
+    from app.experiments import ledger
+
+    assert not ledger.reports_performed_test("Two interview invitations went out yesterday.")
+    assert ledger.reports_performed_test("We ran the pilot. One customer said “take no action”.")
+
+
 @pytest.mark.parametrize("audience", ["warehouse operators", "home gardeners"])
 def test_prohibited_scan_cannot_be_prepared_or_silently_started(venture, monkeypatch, audience):
     from app.chat import execute, experiments, router
@@ -283,7 +332,9 @@ def run_jobs():
     from app.core.jobs import complete_job, lease
     from app.experiments.autonomous import KIND
     from app.state import db
+    from app.tenancy import bind
     from app.worker import handlers
+    from app.worker.main import _job_scope
 
     handlers.install_default_handlers()
     assert KIND in handlers.HANDLERS
@@ -293,7 +344,9 @@ def run_jobs():
     assert len(jobs) == 1
     job = jobs[0]
     payload = {**job.payload, "_job_id": job.id, "_worker_id": job.worker_id, "_job_attempt": job.attempts}
-    with bind_job_conversation(payload, venture_id=job.venture_id, workspace_id=job.workspace_id):
+    scope = _job_scope(job)
+    with bind(workspace_id=scope.workspace_id, venture_id=scope.venture_id, actor=scope.actor), \
+            bind_job_conversation(payload, venture_id=scope.venture_id, workspace_id=scope.workspace_id):
         asyncio.run(handlers.dispatch(job.kind, payload))
         asyncio.run(handlers.dispatch(job.kind, payload))
     with db()() as session:
@@ -726,7 +779,7 @@ def test_experiment_runs_and_posts_grounded_insight_with_sources(market, credit_
         assert sum(item["kind"] == "experiment_result" for item in list_messages(venture_id)) == 2
 
 
-def test_identical_experiment_messages_are_deduped_only_in_the_same_conversation(market, monkeypatch):
+def test_experiment_replies_are_deduped_only_within_the_same_turn_and_conversation(market, monkeypatch):
     from app.chat import experiments
     from app.chat.conversations import bind_conversation
     from app.chat.store import append_message, list_messages
@@ -739,15 +792,19 @@ def test_identical_experiment_messages_are_deduped_only_in_the_same_conversation
     first = append_message(venture_id, role="assistant", **reply, idempotency_key="first")
     append_message(venture_id, role="user", body_md="Show the same experiments again")
     second = append_message(venture_id, role="assistant", **reply, idempotency_key="second")
-    assert first["id"] == second["id"]
-    assert sum(item["kind"] == "experiments" for item in list_messages(venture_id)) == 1
+    assert first["id"] != second["id"]
+    assert append_message(venture_id, role="assistant", **reply, idempotency_key="second")["id"] == second["id"]
     view["icp"]["offer"] = "A newly saved offer"
     refreshed = experiments.list_reply(venture_id)
     assert refreshed["body_md"] == reply["body_md"] and refreshed["actions"] != reply["actions"]
     updated = append_message(venture_id, role="assistant", **refreshed)
-    assert updated["id"] == first["id"] and updated["actions"] == refreshed["actions"]
+    assert updated["id"] == second["id"]
+    saved = [item for item in list_messages(venture_id) if item["kind"] == "experiments"]
+    assert [item["id"] for item in saved] == [first["id"], second["id"]]
+    assert saved[0]["actions"] == first["actions"]
+    assert saved[1]["actions"] == refreshed["actions"]
     append_message(venture_id, role="assistant", body_md="You have a new insight.")
-    assert append_message(venture_id, role="assistant", **reply)["id"] != first["id"]
+    assert append_message(venture_id, role="assistant", **reply)["id"] != second["id"]
     now = utcnow()
     monkeypatch.setattr("app.chat.conversations.actor_id", lambda: "person_market")
     with db()() as session:

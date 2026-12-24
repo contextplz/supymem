@@ -61,6 +61,8 @@ def test_unavailable_surfaces_have_one_local_only_switch(owner, monkeypatch, loc
         if local:
             assert "not in this version yet" in item["next_step"]
             assert item["next_step"].count(".") == 1
+            if name == "computer_use":
+                assert "Test my app" in item["next_step"] and "Chrome" in item["next_step"]
             if surface == "actions":
                 from app.chat.actions import beta_blocked
 

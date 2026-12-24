@@ -1,5 +1,6 @@
 "use client";
 
+import { GodModeDisclosure, LocalCompanyControls } from "@/components/settings/LocalCompanyControls";
 import { GodModeRequestCard } from "@/components/settings/GodModeRequestCard";
 import { useContext, useEffect, useRef, useState } from "react";
 import { FounderUIContext } from "@/lib/founderUI";
@@ -33,22 +34,12 @@ type Snapshot = { company: Company; ideas: RecordRow[] | null; plans: RecordRow[
 const cachedSnapshot = (ventureId: string) =>
   (cacheGet(verifiedSessionSubject(), `/api/ventures/${ventureId}/cockpit-snapshot`)?.data as Snapshot | undefined) ?? null;
 
-function GodModeDisclosure({ ventureId }: { ventureId: string }) {
-  const [open, setOpen] = useState(false);
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>God mode access</summary>
-    {open && <GodModeRequestCard ventureId={ventureId} className={styles.pulseCell} />}
-  </details>;
-}
-
 export default function VenturePage() {
   const founderUI = useContext(FounderUIContext);
   const local = useLocalMode();
   const ventureId = String(useParams().ventureId || "");
   const current = useRef(ventureId); current.current = ventureId;
   const generation = useRef(0);
-  const [controlsOpen, setControlsOpen] = useState(false);
-  const loadOverview = !local || controlsOpen;
   const scopedStep = useNextStep(local ? undefined : ventureId);
   const [receipt, setReceipt] = useState<{ venture: string; owner: string | null; epoch: number; snapshot: Snapshot } | null>(() => {
     const snapshot = cachedSnapshot(ventureId);
@@ -142,11 +133,11 @@ export default function VenturePage() {
   }
   useEffect(() => {
     current.current = ventureId;
-    const reset = () => { generation.current++; setErrors([]); setCopyNotice(""); setSnapshot(cachedSnapshot(ventureId)); setBusy(false); if (loadOverview) void load(); };
+    const reset = () => { generation.current++; setErrors([]); setCopyNotice(""); setSnapshot(cachedSnapshot(ventureId)); setBusy(false); if (!local) void load(); };
     reset(); window.addEventListener("supymem-session-changed", reset);
     return () => { generation.current++; current.current = ""; window.removeEventListener("supymem-session-changed", reset); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ventureId, loadOverview]);
+  }, [ventureId, local]);
   const idea = snapshot?.ideas?.[0], plan = snapshot?.plans?.[0];
   const preparingClarification = Boolean(snapshot?.jobs?.some(job => job.kind === "idea.clarify_turn" && ["pending", "scheduled", "leased", "retry_wait", "running"].includes(job.status || "")));
   const resolvedStep = snapshot ? companyJourneyStep({
@@ -188,12 +179,13 @@ export default function VenturePage() {
   useEffect(() => {
     if (ready && typeof document.getElementById === "function") document.getElementById(focusedPath ? "step-current" : `step-${BETA_PATH[at]?.key}`)?.scrollIntoView?.({ block: "start" });
   }, [ready, at, focusedPath]);
-  const companyControls = snapshot && <><GodModeDisclosure key={godModeScope} ventureId={ventureId} />{verifiedSessionSubject() && <FounderStageCard key={`founder-stage:${godModeScope}`} owner={{actorId: verifiedSessionSubject()!, workspaceId: snapshot.company.workspace_id, ventureId}} stageRecord={serverStep?.founder_stage} onSaved={() => { setSnapshot(null); void load(); }} />}<button type="button" disabled={busy} onClick={() => void load()}>Refresh</button></>;
+  const companyControls = !local && snapshot && <><GodModeDisclosure key={godModeScope} ventureId={ventureId} />{verifiedSessionSubject() && <FounderStageCard key={`founder-stage:${godModeScope}`} owner={{actorId: verifiedSessionSubject()!, workspaceId: snapshot.company.workspace_id, ventureId}} stageRecord={serverStep?.founder_stage} onSaved={() => { setSnapshot(null); void load(); }} />}<button type="button" disabled={busy} onClick={() => void load()}>Refresh</button></>;
   if (local || founderUI === "home") return <AppShell officeHome title={snapshot?.company.name || "Company"} ventureId={ventureId}>
     {errors.map((error, index) => <ErrorNotice key={index} error={error} source="cockpit.load" />)}
     {errors.length > 0 && <button type="button" disabled={busy} onClick={() => void load()}>Refresh</button>}
-    {loadOverview && !snapshot && !errors.length && <p role="status"><InlineSpinner /> Opening the company.</p>}
-    {(local || snapshot) && <details onToggle={local ? event => setControlsOpen(event.currentTarget.open) : undefined}><summary>Company controls</summary>{loadOverview && companyControls}</details>}
+    {!local && !snapshot && !errors.length && <p role="status"><InlineSpinner /> Opening the company.</p>}
+    {local ? <LocalCompanyControls key={godModeScope} ventureId={ventureId} workspaceId={snapshot?.company.workspace_id} />
+      : snapshot && <details><summary>Company controls</summary>{companyControls}</details>}
   </AppShell>;
   return <AppShell title={snapshot?.company.name || "Company"} ventureId={ventureId} stage={snapshot?.company.stage}>
     <div className={styles.cockpit}>

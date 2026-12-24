@@ -3,6 +3,8 @@
 import { useCallback, useContext, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "@/components/chat/ChatLink";
 import { useRouter, useSearchParams } from "next/navigation";
+import { LocalCompanyControls } from "@/components/settings/LocalCompanyControls";
+import { useLocalMode } from "@/components/layout/LocalModeBoundary";
 import { AppShell } from "@/components/layout/AppShell";
 import { api, ensureSession, verifiedSessionEpoch, verifiedSessionSubject } from "@/lib/client";
 import { checkedEntryCommit, clearUnsentEntryDraft, committedChatHref, committedEntryHref, continueSavedEntry, entryConfirmationError, entryConfirmationFailure, entryDraftKey, entryDraftResumeKey, entryError, entryOwnerKey, founderWords, readEntryDraft, resumableEntry, splitEntryHistory, writeEntryDraft, type EntryCommit, type EntryHistoryItem, type EntryPreview, type EntryProposal } from "@/lib/chatEntry";
@@ -11,7 +13,7 @@ import { DictateButton } from "@/components/chat/DictateButton";
 import { IntakeAttachments, useIntakeAttachments } from "@/components/chat/IntakeAttachments";
 import composerStyles from "@/components/chat/ChatDock.module.css";
 import { ChatMessageRow, ChatPanel, ChatWorking, useChatSelection } from "@/components/chat/ChatPanel";
-import { CharlieMascot } from "@/components/chat/CharlieDock";
+import { CharlieFace } from "@/components/chat/CharlieDock";
 import { setCharlieMascot } from "@/lib/charlieMascot";
 import { composeIdeaAnswer, savedIdeaChoiceAnswer } from "@/lib/ideaAnswer";
 import { VoiceMic } from "@/components/chat/VoiceMic";
@@ -61,9 +63,8 @@ function historyTurns(items: EntryHistoryItem[]): Turn[] {
 function WelcomeIntro() {
   return <>
     <h2>What is your idea?</h2>
-    <p className={styles.value}>Clarify your idea, review the open questions, then find customers and book a first call.</p>
-    <p>Share your website, attach files, or tell us your idea by voice.</p>
-    <p className={styles.hint}>Already have customers or a website? Mention them here, for example how many customers you have and your site's address, and Supymem will start from where you are.</p>
+    <p className={styles.value}>Tell me what you’re building, share your website or describe your first customers.</p>
+    <p className={styles.hint}>No idea yet? Try “I have five hours a week. Pick a service I could sell and tell me how to test it.”</p>
   </>;
 }
 
@@ -506,7 +507,10 @@ function NewVentureConversation({ targetVentureId, freshStart = false, resume }:
   const receiveStatus = useCallback((ventureId: string, status: IdeaPageStatus | null) => {
     if (owned(renderedOwner)) setConversationStatus({ ventureId, status });
   }, [renderedOwner]);
-  return <AppShell title={activeReceipt ? "Your conversation" : "Start a conversation"} subtitle="Tell Supymem what you want to make or grow." ventureId={activeReceipt?.venture_id || targetVentureId} ideaStatus={conversationStatus?.ventureId === activeReceipt?.venture_id ? conversationStatus?.status || undefined : undefined} fill>
+  const controls = useLocalMode() && activeReceipt && activeReceipt.venture_id === targetVentureId
+    && historyLoaded && !error && !missingSelection && draftOwner.current === renderedOwner && owned(renderedOwner)
+    ? <LocalCompanyControls key={renderedOwner} ventureId={activeReceipt.venture_id} workspaceId={activeReceipt.workspace_id} /> : undefined;
+  return <AppShell bottomBar={controls} title={activeReceipt ? "Your conversation" : "Start a conversation"} subtitle="Tell Supymem what you want to make or grow." ventureId={activeReceipt?.venture_id || targetVentureId} ideaStatus={conversationStatus?.ventureId === activeReceipt?.venture_id ? conversationStatus?.status || undefined : undefined} fill>
     {missingSelection ? <section className={styles.welcome} aria-label="Choose your saved conversation">
       <h2>Choose your conversation</h2>
       <p>Your saved selection is no longer available. Your unsent text stays saved here. Choose your venture or start a new conversation.</p>
@@ -550,19 +554,19 @@ function NewVentureConversation({ targetVentureId, freshStart = false, resume }:
           {historyLoaded && <button type="button" className="primary" onClick={() => { setHistoryLoaded(false); setError(""); void loadHistory(); }}>Try again</button>}
         </section>}
         {!proposal && !clarification && !targetVentureId && <div className={styles.welcome}>
-          <ChatMessageRow portrait={<CharlieMascot className={composerStyles.imAvatar} active={!turns.some(turn => turn.role === "assistant")} />}>
+          <ChatMessageRow portrait={<CharlieFace className={composerStyles.imAvatar} />}>
           <div className={composerStyles.imName}>Charlie</div><div className={composerStyles.bubble}>
           <WelcomeIntro />
           </div></ChatMessageRow>
         </div>}
         {savedDraftHref && <Link href={savedDraftHref}>Continue your draft</Link>}
         {showEarlier && earlier.map((turn, index) => <article key={turn.id} >
-          <ChatMessageRow own={turn.role === "user"} portrait={<CharlieMascot className={composerStyles.imAvatar} active={false} />}><div className={composerStyles.imName}>{turn.role === "user" ? "You" : "Charlie"}</div>
+          <ChatMessageRow own={turn.role === "user"} portrait={<CharlieFace className={composerStyles.imAvatar} />}><div className={composerStyles.imName}>{turn.role === "user" ? "You" : "Charlie"}</div>
           <div className={turn.role === "user" ? composerStyles.bubbleOwn : composerStyles.bubble}>
           <p className={composerStyles.msgText}>{turn.role === "user" ? founderWords(turn.text, earlier.slice(0, index).findLast(item => item.role === "user")?.text) : turn.text}</p>
         </div></ChatMessageRow></article>)}
         {turns.map((turn, index) => turn.role === "assistant" && !turn.text?.trim() && turn.proposal?.state === "clarify" ? null : <article key={turn.id}>
-          <ChatMessageRow own={turn.role === "user"} portrait={<CharlieMascot className={composerStyles.imAvatar} active={turn === turns.findLast(message => message.role === "assistant")} />}><div className={composerStyles.imName}>{turn.role === "user" ? "You" : "Charlie"}</div>
+          <ChatMessageRow own={turn.role === "user"} portrait={<CharlieFace className={composerStyles.imAvatar} />}><div className={composerStyles.imName}>{turn.role === "user" ? "You" : "Charlie"}</div>
           <div className={turn.role === "user" ? composerStyles.bubbleOwn : composerStyles.bubble}>
           {turn.role === "user" && turn.text.length > 1800 ? <details><summary>Your document ({turn.text.length.toLocaleString()} characters)</summary><p className={composerStyles.msgText}>{founderWords(turn.text, turns.slice(0, index).findLast(item => item.role === "user")?.text)}</p></details> : <p className={composerStyles.msgText}>{turn.role === "user" ? founderWords(turn.text, turns.slice(0, index).findLast(item => item.role === "user")?.text) : turn.text}</p>}
           {turn.actions && <div className={composerStyles.actions}>{turn.actions.map(action => <Link key={action.href} href={action.href} className={composerStyles.actionPrimary}>{action.label}</Link>)}</div>}
@@ -621,7 +625,7 @@ function NewVentureConversation({ targetVentureId, freshStart = false, resume }:
         {clarification && !clarification.question?.trim() && <p>The next question did not arrive. <button type="button" disabled={busy} onClick={() => void loadHistory()}>Ask me the questions again</button></p>}
         {draft.length > IDEA_MAX_CHARS * 0.8 && <p className={styles.muted} role="status">{draft.length.toLocaleString()} / {IDEA_MAX_CHARS.toLocaleString()} characters{draft.length > IDEA_MAX_CHARS ? ". Too long to send; trim it to the core idea." : ""}</p>}
         {(clarification || clarificationCount > 0 || turns.some(turn => ["pending", "clarify"].includes(turn.proposal?.state || ""))) && <div className={styles.entryHelpers}>
-          {clarification && <p id="entry-answer-hint" role="status">{clarification.choices.length ? "Pick an answer or type your own." : "Type or speak your answer below."}</p>}
+          {clarification && <p id="entry-answer-hint" role="status">{clarification.choices.length === 1 ? "Choose this offer or type a different one." : clarification.choices.length ? "Pick an answer or type your own." : "Type or speak your answer below."}</p>}
           {clarification?.field && <button type="button" className="ghost" data-usage-control="onboarding_skip" disabled={busy} onClick={() => void answerQuestion([composeIdeaAnswer(selectedChoices, draft).trim(), "Skip this question"].filter(Boolean).join("\n"))}>I'm not sure, continue with what I shared</button>}
           {(clarificationCount > 0 || turns.some(turn => ["pending", "clarify"].includes(turn.proposal?.state || ""))) && <button type="button" className="ghost" data-usage-control="onboarding_back" disabled={busy} onClick={() => void back()}>Back</button>}
         </div>}
@@ -658,7 +662,7 @@ function NewVentureConversation({ targetVentureId, freshStart = false, resume }:
             </div>
             <div className={composerStyles.composerTools}>
               {(!proposal || !proposal.target_venture_id && proposal.state !== "committing") && <DictateButton scope={`${renderedOwner}:${proposal?.id || clarification?.id || "idea"}`} value={draft} onChange={setDraft} disabled={composerDisabled} />}
-              <button type="submit" className="primary" data-usage-control="onboarding_continue" aria-describedby={clarification ? "entry-answer-hint" : undefined} disabled={composerDisabled || attachments.uploading || (proposal ? !proposal.target_venture_id && proposal.state !== "committing" && (!(draft.trim() || ventureName.trim()) || (draft.trim() || ventureName.trim()).length > 48) : !composeIdeaAnswer(selectedChoices, draft).trim() || draft.length > IDEA_MAX_CHARS)}>{busy ? "Working…" : proposal?.state === "committing" ? "Check saved direction and continue" : proposal?.button_label === "Name and find customers" ? proposal.button_label : proposal?.route === "gtm" ? "Continue to find customers" : "Continue"}</button>
+              <button type="submit" className="primary" data-usage-control="onboarding_continue" aria-describedby={clarification ? "entry-answer-hint" : undefined} disabled={composerDisabled || attachments.uploading || (proposal ? !proposal.target_venture_id && proposal.state !== "committing" && (!(draft.trim() || ventureName.trim()) || (draft.trim() || ventureName.trim()).length > 48) : !composeIdeaAnswer(selectedChoices, draft).trim() || draft.length > IDEA_MAX_CHARS)}>{busy ? "Working…" : proposal?.state === "committing" ? "Check saved direction and continue" : proposal?.button_label === "Name and find customers" || proposal?.button_label === "Plan the test" ? proposal.button_label : proposal?.route === "gtm" ? "Continue to find customers" : "Continue"}</button>
             </div>
           </div>
         </form>

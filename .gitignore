@@ -68,9 +68,6 @@ artifacts/
 *.log
 .DS_Store
 
-# Seed images are small deterministic placeholders and are committed under data/images/
-# (regenerate anytime via scripts/ingest_amazon_reviews.py)
-
 # Vendored upstream clones — reproduced via scripts/sync_vendors.sh
 # and `make skills-fetch`. Pinned by git sha, so the clones are cache, not source.
 vendor/agent-reach/
@@ -167,5 +164,4 @@ config/deployment.private.json
 data-backups/
 data/*.sqlite
 data/*.sqlite3
-!data/seed/
 .tmp/

@@ -132,6 +132,14 @@ test("option display preserves the entire answer, regardless of old labels", () 
 test("typed commands leave an open question; ordinary answers stay answers", () => {
   assert.equal(leavesIdeaQuestion("skip these, just find me people i should talk to"), true);
   assert.equal(leavesIdeaQuestion("just find me customers"), true);
+  for (const command of ["Run the first test.", "Run a private test. Check 5 public sites for pricing.",
+    "Check 6 public websites of clinics for evidence that patients book online. Stop if fewer than 2 sites qualify.",
+    "Run a founder review now.", "Pivot to independent estate agencies.", "Pilot result: 3 of 5 agreed."]) {
+    assert.equal(leavesIdeaQuestion(command), true, command);
+  }
+  for (const answer of ["We run the first test each week", "They check 6 candidates", "A pilot result matters"]) {
+    assert.equal(leavesIdeaQuestion(answer), false, answer);
+  }
   assert.equal(leavesIdeaQuestion("Bakery customers who order on WhatsApp"), false);
   assert.equal(leavesIdeaQuestion("it is hard to find customers"), false);
 });

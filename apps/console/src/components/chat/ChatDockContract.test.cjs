@@ -10,10 +10,14 @@ const {cases} = require('../../test-fixtures/chat-contract/messages.json');
 const src = resolve(__dirname, '../..');
 const conversationId = 'thread_contract';
 
-function setup() {
+function setup(onButton) {
   const modules = new Map(), states = [], storage = new Map();
   let cursor, venture, request, history, post, saved, capabilities;
-  const window = {__SUPYMEM__: {mode: 'local'}, setTimeout() {}, matchMedia: () => ({matches: false}), localStorage: {
+  const routineUpdates = [];
+  const window = {dispatchEvent(event) {
+    if (event.type === 'supymem:routines-changed') routineUpdates.push(event.detail.ventureId);
+    return true;
+  }, __SUPYMEM__: {mode: 'local'}, setTimeout() {}, matchMedia: () => ({matches: false}), localStorage: {
     getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   }};
@@ -33,6 +37,13 @@ function setup() {
     const module = {exports: {}};
     modules.set(file, module);
     const localRequire = name => {
+      if (onButton && name === 'react/jsx-runtime' && file.endsWith('/ChatDock.tsx')) {
+        const runtime = require(name);
+        return {...runtime, jsx(type, props, key) {
+          if (type === 'button') onButton(props);
+          return runtime.jsx(type, props, key);
+        }};
+      }
       if (name.endsWith('.css')) return {default: new Proxy({}, {get: (_, key) => key})};
       if (name === 'react' && file.endsWith('/useVentureChat.ts')) return hooks;
       if (name === 'next/navigation') return {usePathname: () => `/v/${venture}`, useRouter: () => ({}),
@@ -52,7 +63,7 @@ function setup() {
         },
         apiLive: async () => { history = true; return saved.promise; },
       };
-      if (dependency === join(src, 'lib/activityRefresh')) return {useActivityRefresh: () => 0};
+      if (dependency === join(src, 'lib/activityRefresh')) return {useActivityRefresh: () => null};
       if (dependency === join(src, 'components/settings/useInboxBriefing')) return {useInboxBriefing: () => ({enabled: true})};
       if (dependency === join(__dirname, 'useChatConversations')) return {useChatConversations: () => ({
         conversationId, conversationDraftId: conversationId, conversationVersion: 0,
@@ -79,11 +90,12 @@ function setup() {
     reset(nextVenture) {
       venture = nextVenture; request = null; history = false;
       post = Promise.withResolvers(); saved = Promise.withResolvers();
-      states.length = 0; storage.clear(); capabilities = [];
+      states.length = 0; storage.clear(); capabilities = []; routineUpdates.length = 0;
     },
     loadCapabilities(value) { capabilities = value; },
     remount() { states.length = 0; },
     hook,
+    routineUpdates,
     get request() { return request; },
     get history() { return history; },
     answer(message) { post.resolve({ok: true, data: message}); },
@@ -91,10 +103,44 @@ function setup() {
     render(messages, streaming) {
       return renderToStaticMarkup(React.createElement(FounderUIContext.Provider, {value: 'home'},
         React.createElement(ChatDock, {messages, streaming, ventureId: venture, conversationId, variant: 'panel',
-          onSend() {}, onAction() {}, autoFocus: false})));
+          subject: 'founder', onSend() { assert.fail('Unexpected chat submission'); }, onAction() {}, autoFocus: false})));
     },
   };
 }
+
+test('a saved private review can prefill a pilot result without sending or replacing a draft', () => {
+  let action;
+  const chat = setup(button => { if (button.children === 'Add pilot result') action = button; });
+  chat.reset('ven_pilot');
+  const review = {id: 'msg_review', role: 'assistant', kind: 'founder_review', body_md: 'Try a paid pilot.'};
+  for (const change of [{role: 'user'}, {kind: 'text'}, {id: 'local-temp'}])
+    assert.doesNotMatch(chat.render([{...review, ...change}]), /Add pilot result/);
+  assert.doesNotMatch(chat.render([review], {messageId: review.id, text: 'Starting'}), /Add pilot result/);
+  assert.equal(count(chat.render([review, {...review, id: 'msg_new'}]), 'Add pilot result'), 1);
+  assert.match(chat.render([review]), /Add pilot result/);
+  assert.equal(action.disabled, false);
+  action.onClick();
+  assert.match(chat.render([review]), /Pilot result: /);
+  assert.equal(action.disabled, true);
+  assert.equal(chat.request, null);
+});
+
+test('only the latest experiment without an action offers an editable next test', () => {
+  let action;
+  const chat = setup(button => { if (button.children === 'Plan the next test') action = button; });
+  chat.reset('ven_scan');
+  const scan = {id: 'msg_scan', role: 'assistant', kind: 'experiment_result', body_md: 'No qualifying complaints.'};
+  for (const change of [{role: 'user'}, {kind: 'experiment_blocked'}, {id: 'temp'},
+      {actions: [{action: 'experiment.list', label: 'Review tests'}]}])
+    assert.doesNotMatch(chat.render([{...scan, ...change}]), /Plan the next test/);
+  assert.doesNotMatch(chat.render([scan, {...scan, id: 'msg_later', kind: 'text'}]), /Plan the next test/);
+  assert.doesNotMatch(chat.render([scan], {messageId: scan.id, text: 'Checking'}), /Plan the next test/);
+  assert.match(chat.render([scan]), /Plan the next test/);
+  action.onClick();
+  assert.match(chat.render([scan]), /What does this result mean.*one private test/);
+  assert.equal(action.disabled, true);
+  assert.equal(chat.request, null);
+});
 
 const count = (text, substring) => text.split(substring).length - 1;
 const escaped = text => text.replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;'}[char]));
@@ -136,6 +182,32 @@ function assertMessage(markup, message, where, founderRows = 0) {
   }
 }
 
+test('a completed website goal replaces the check in the current chat and on reopening', async () => {
+  const chat = setup();
+  for (const metadata of [{site_goal_id:'exp_web'}, {}]) {
+    chat.reset('ven_scan');
+    const founder = {id:'msg_founder', role:'user', body_md:'Check up to four software suppliers.'};
+    const progress = {...metadata, id:'msg_start', role:'assistant', conversation_id:conversationId, kind:'experiment_running',
+      body_md:'Checking public websites · 0 of 4', created_at:'2026-12-23T15:00:00Z'};
+    const receipt = {...progress, id:'msg_done', kind:'experiment_result', body_md:'1 matching site · 2 of 4 assessed',
+      actions:[{label:'Run private review', action:'founder.review'}], created_at:'2026-12-23T15:00:34Z'};
+    const sent = chat.hook().sendChat(founder.body_md);
+    chat.answer(progress);
+    assert.equal(await sent, true);
+    assert.match(chat.render(chat.hook().messages), /Checking public websites/);
+    const client_request_id = chat.request.idempotency_key;
+    chat.save([{...founder, client_request_id}, ...[progress, receipt].map(row => ({...row, client_request_id, reply_to_message_id:founder.id}))]);
+    await new Promise(setImmediate);
+    for (const reopened of [false, true]) {
+      if (reopened) {chat.remount(); await chat.hook().reloadHistory();}
+      const html = chat.render(chat.hook().messages);
+      assert.doesNotMatch(html, /Checking public websites|0 of 4/);
+      assert.equal(count(html, '2 of 4 assessed'), 1);
+      assertMessage(html, receipt, 'website check', 1);
+    }
+  }
+});
+
 test('server messages and actions survive saved history and the optimistic send lifecycle', async context => {
   const chat = setup();
   for (const {case: name, venture, message} of cases) await context.test(name, async () => {
@@ -168,6 +240,8 @@ test('server messages and actions survive saved history and the optimistic send 
     assert.equal(count(markup, 'data-message-id="msg_saved_founder"'), 1, `${name}: saved founder message`);
     assert.equal(count(markup, body), 1, `${name}: optimistic placeholder must not duplicate the founder message`);
     assertMessage(markup, message, `${name} reconciled reply`, 1);
+    assert.deepEqual(chat.routineUpdates, message.kind === 'routine_changed' ? [venture] : [],
+      `${name}: only a saved routine change should refresh the current venture once`);
     if (pageStarted) {
       chat.remount();
       await chat.hook().reloadHistory();

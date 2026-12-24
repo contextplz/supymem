@@ -92,6 +92,16 @@ test("a reply still follows the older card it answers", () => {
   assert.deepEqual(ids(mergeChat([card, later], [reply])), ["card", "reply", "later"]);
 });
 
+test("a recommendation follows the answer it was based on, even after a reload", () => {
+  const request = {...savedFounder, client_request_id:"request", created_at:"2026-12-23T17:17:14Z"};
+  const answer = {...reply, reply_to_message_id:request.id, client_request_id:"request", created_at:"2026-12-23T17:17:32Z"};
+  const tip = {id:"tip", role:"assistant" as const, kind:"next_moves", reply_to_message_id:request.id, created_at:"2026-12-23T17:17:36Z"};
+  const rows = [request, answer, tip];
+  for (const shown of [mergeChat([], rows), mergeChat([request, tip], [answer]), mergeChat(rows, rows, true)]) {
+    assert.deepEqual(ids(shown), ids(rows));
+  }
+});
+
 test("an unchanged poll returns the same list and bubble objects", () => {
   const rows = [{ id: "a", role: "user" as const, body_md: "Hi", client_request_id: "r", created_at: "2026-10-20T12:00:00Z" },
     { id: "b", role: "assistant" as const, body_md: "Hello", client_request_id: "r", reply_to_message_id: "a", created_at: "2026-10-20T12:00:01Z" }];
@@ -100,4 +110,63 @@ test("an unchanged poll returns the same list and bubble objects", () => {
   const changed = mergeChat(shown, [rows[0], { ...rows[1], body_md: "Hello again" }], true);
   assert.notEqual(changed, shown);
   assert.equal(changed[0], shown[0]);
+});
+
+test("one approval keeps both the website check and review question in either arrival order", () => {
+  const result = {id: "result", role: "assistant" as const, kind: "experiment_result", client_request_id: "approve",
+    body_md: "0 matching sites · 1 of 6 assessed", citations: [{label: "Print shop", href: "https://print.example"}]};
+  const question = {id: "question", role: "assistant" as const, kind: "idea_clarification_ready", client_request_id: "approve",
+    body_md: "What evidence do you have?", actions: [{label: "None", action: "chat.reply", payload: {question_id: "q"}}]};
+  for (const [first, second] of [[result, question], [question, result]]) {
+    const merged = mergeChat([first], [second]);
+    for (const thread of [merged, mergeChat(merged, [first, second], true)]) {
+      assert.equal(thread.length, 1);
+      assert.match(thread[0].body_md || "", /1 of 6 assessed/);
+      assert.match(thread[0].body_md || "", /What evidence/);
+      assert.deepEqual(thread[0].actions, question.actions);
+      assert.deepEqual(thread[0].citations, result.citations);
+    }
+  }
+});
+
+test("a website result replaces its progress without inheriting obsolete text, actions or citations", () => {
+  const progress = {id:"msg_watch", role:"assistant" as const, kind:"experiment_running", created_at:"2026-12-23T15:00:00Z",
+    body_md:"Checking public websites · 0 of 4", actions:[{label:"Stop checking"}], citations:[{label:"In progress"}]};
+  const done = {id:"msg_saved", role:"assistant" as const, kind:"experiment_result", created_at:"2026-12-23T15:00:34Z",
+    body_md:"1 matching site · 2 of 4 assessed", actions:[{label:"Run private review"}], citations:[{label:"Source"}]};
+  const other = {...progress, id:"msg_other", site_goal_id:"exp_other", client_request_id:"other"};
+  for (const identity of [{site_goal_id:"exp_web"}, {client_request_id:"approve"}, {reply_to_message_id:"msg_founder"}]) {
+    const start = {...progress, ...identity};
+    const result = {...done, ...identity};
+    for (const view of [mergeChat([start, other], [result], true), mergeChat([result, other], [start], true),
+      mergeChat([], [result, other, start], true)]) {
+      assert.equal(view.length, 2);
+      assert.deepEqual(view.find(item => item.id === result.id), result);
+      assert.deepEqual(view.find(item => item.id === other.id), other);
+      assert.equal(mergeChat(view, [start, other, result], true), view);
+    }
+  }
+});
+
+test("a repeated status request and the original site check settle together, including when stopped", () => {
+  const initial = {id:"first", role:"assistant" as const, kind:"experiment_running", site_goal_id:"exp_web", client_request_id:"one"};
+  const progress = {...initial, id:"progress", client_request_id:"status"};
+  for (const kind of ["experiment_result", "experiment_blocked", "experiment_failed"]) {
+    const receipt = {...initial, id:"done", kind};
+    assert.deepEqual(mergeChat([initial, progress], [receipt], true), [receipt]);
+  }
+});
+
+test("a new action result stays after founder instructions that followed its card", () => {
+  const card = { id: "sample", role: "assistant" as const, kind: "experiment_result", created_at: "2026-12-19T01:55:44Z" };
+  const pivot = { id: "pivot", role: "user" as const, body_md: "Pivot our audience to independent estate agencies", created_at: "2026-12-19T01:58:08Z" };
+  const plan = { id: "plan", role: "assistant" as const, body_md: "Explore viewing requests", created_at: "2026-12-19T01:59:53Z" };
+  const review = { id: "review", role: "assistant" as const, kind: "founder_review", client_request_id: "review-click",
+    reply_to_message_id: card.id, body_md: "Compare five agencies", created_at: "2026-12-19T02:02:07Z" };
+  const saved = [card, pivot, plan, review];
+  const live = mergeChat([{...card, reply_request_ids: ["review-click"]}, {...pivot, role: "founder"}, plan], [review]);
+  for (const messages of [live, mergeChat(live, saved, true), mergeChat([], saved)]) {
+    assert.deepEqual(ids(messages), ids(saved));
+    assert.equal(messages.at(-1)?.reply_to_message_id, card.id);
+  }
 });

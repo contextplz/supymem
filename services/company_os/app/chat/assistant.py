@@ -15,6 +15,8 @@ import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Any
+
+from core.copy import prose_only
 from app.chat.recovery import founder_failure, log_founder_exception
 from app.tenancy import current_or_none
 from llm_gateway.errors import ProviderCallError
@@ -290,7 +292,10 @@ def build_messages(
         if hidden:
             system += ("\nDo not offer or start features outside your current version. If asked for one, reply with its single next-step sentence and no action buttons:\n"
                        + "\n".join(hidden))
-        system += "\nFor building work, write a brief for your connected coding tool rather than generating code or sites yourself."
+        system += "\nFor app builds, offer Builds. A connected coding tool can work on a project. Without one, the configured model can create a downloadable single-page browser prototype. Nothing is deployed automatically."
+        system += ("\nFor repeatable calculations on Mac, offer a private chat example starting with 'Calculate' and a new line "
+                   "beginning 'Input:' with invented rows. Charlie can write and run JavaScript locally and save a reusable "
+                   "tool in Builds. Never claim a run without its result or offer arbitrary shell access.")
     if reasoning_on:
         system = system.replace("You are the manager of this founder's venture inside Supymem (the name in the chat header, default Charlie), an AI assistant and not a human.",
             "You are the venture's selected manager, an AI cofounder inside Supymem, not a human. Speak in the first person.")
@@ -309,12 +314,13 @@ def _choice_text(response: Any) -> str:
     return _trim_partial(text) if getattr(choices[0], "finish_reason", None) == "length" else text
 
 
+@prose_only
 def normalize_assistant_dashes(text: str) -> str:
     """Replace em/en dashes with commas (clause breaks) or hyphens (numeric ranges)."""
     if not text:
         return text
     # Clause-break dashes with whitespace on at least one side -> comma.
-    out = _SPACED_DASH_RE.sub(", ", text)
+    out = _SPACED_DASH_RE.sub(", ", text.replace("−", "-"))
     # Numeric ranges stay a hyphen (1–4).
     out = re.sub(rf"(?<=\d){_DASH_CLASS}(?=\d)", "-", out)
     # Tight em/en between letters (draft—nothing) -> comma.
@@ -463,14 +469,16 @@ def _asks_about_channel_readiness(question: str) -> bool:
 
 
 def _asks_about_outreach_progress(question: str) -> bool:
-    q = _question_without_negative_constraints(question)
-    return bool(
+    # Keep the topic and progress cue together. A due date in one sentence
+    # and a limit on email in the next do not ask for sent counts.
+    return any(
         re.search(r"\b(?:outreach|e-?mails?|emailed|follow[ -]?ups?)\b", q)
         and re.search(r"\b(?:progress|going|status|sent|emailed|replies|replied|responses|responded|due|scheduled|delivered)\b", q)
         or re.search(r"\boutreach\b", q) and re.search(r"\bverified\b", q)
         or re.search(r"\bwho\s+(?:did|have)\s+(?:we|you)\s+(?:email|emailed)\b", q)
         or re.search(r"\b(?:any|new|how many)\s+(?:human\s+)?(?:replies|responses)\b|"
                      r"\b(?:did|has|have)\s+(?:anyone|anybody|any one|anybody else|they)\s+(?:reply|replied|respond|responded)\b", q)
+        for q in re.split(r"(?<=[.!?;])\s+", _question_without_negative_constraints(question))
     )
 
 
@@ -914,7 +922,7 @@ def _latest_mac_task_answer(brief: dict[str, Any], question: str) -> dict[str, A
 
 def _question_without_negative_constraints(question: str) -> str:
     return " ".join(part for part in re.split(r"(?<=[.!?])\s+", question.lower())
-                    if not re.match(r"\s*(?:do not|don't|never)\b", part))
+                    if not re.match(r"\s*(?:do not|don['’]t|never)\b", part))
 
 
 def _asks_product_readiness(question: str) -> bool:
@@ -1081,7 +1089,8 @@ def _last_result(venture_id: str) -> str:
                  and str(message.get("body_md") or "").strip()), "")
 
 
-async def context_answer(venture_id: str, question: str, *, workspace_id: str | None = None) -> dict | None:
+async def context_answer(venture_id: str, question: str, *, workspace_id: str | None = None,
+                         request_id: str | None = None) -> dict | None:
     from app.core.local_mode import is_local
     from app.chat.link_context import SourceReply, read_prohibited, source_reply
 
@@ -1168,7 +1177,7 @@ async def context_answer(venture_id: str, question: str, *, workspace_id: str | 
             log_founder_exception(error, venture_id, "context.read")
             return {"kind": "text", "body_md": f"Your selected {context_docs.NAMES[platform]} documents could not be read. On Connections, reconnect that account and reselect your documents for this venture, then retry your request.",
                     "actions": [{"label": "Open Connections", "href": f"/v/{venture_id}/connections", "kind": "recovery_link"}], "citations": []}
-    if reply := await source_reply(question):
+    if reply := await source_reply(question, workspace_id=workspace_id, request_id=request_id):
         return reply
     from app.core.local_mode import is_offline, is_test_mode
     if (is_offline() or is_test_mode()) and re.search(r"\b(?:yc|y combinator|pmf|product.market fit|coaching)\b", question, re.I) and (references := _coaching_references(
@@ -1191,7 +1200,8 @@ async def answer_question(
 ) -> dict[str, Any]:
     """LLM answer grounded in the venture state brief + recent history."""
     started = time.monotonic()
-    if not supplied_evidence_only and not post_draft and (context_reply := await context_answer(venture_id, question, workspace_id=workspace_id)):
+    if not supplied_evidence_only and not post_draft and (context_reply := await context_answer(
+            venture_id, question, workspace_id=workspace_id, request_id=request_id)):
         return context_reply
     from app.chat.idea_bridge import written_request
     from app.chat.intent import _split_clauses
@@ -1199,7 +1209,12 @@ async def answer_question(
     from app.chat.navigation_map import purchase_help
     if not supplied_evidence_only and (help_reply := purchase_help(venture_id, question)):
         return help_reply
-    if post_draft or written_request(question) or any(written_request(clause) for clause in _split_clauses(question)):
+    written = written_request(question) or any(written_request(clause) for clause in _split_clauses(question))
+    from app.chat.link_context import reference_request, draft_sources
+    from app.core.local_mode import is_local
+    cited = not (post_draft or supplied_evidence_only) and is_local() and reference_request(question)
+    if post_draft or written or cited:
+        sources, citations = await draft_sources(question) if cited else ("", [])
         brief = get_venture_state_brief(venture_id, mark_visit=True)
         messages = await question_messages(venture_id, question, brief=brief, workspace_id=workspace_id,
             request_id=request_id, deep_answer=post_draft, guidance=guidance + "\nWrite the requested material in this reply, including every "
@@ -1210,6 +1225,8 @@ async def answer_question(
             "For requested email copy, keep source disclosure, opt-out and sender identity; mark missing details "
             "as unknown rather than inventing them. "
             "Do not claim interviews, payments or other work happened. Finish with one concrete next step you can take.")
+        if cited:
+            messages.insert(-1, {"role": "user", "content": sources})
         body = await _complete(messages, workspace_id=workspace_id or brief.get("workspace_id"),
                                venture_id=venture_id, request_id=request_id, **({"raw": True} if post_draft else {}))
         if post_draft:
@@ -1231,7 +1248,9 @@ async def answer_question(
         body, next_label = split_next_step(body)
         if next_label:
             body += "\n\nYour next step: " + next_label
-        return {"kind": "text", "body_md": _finalize_body(body, question), "actions": [], "citations": []}
+        if cited and not citations:
+            body = "I could not verify the linked source.\n\n" + body
+        return {"kind": "text", "body_md": _finalize_body(body, question), "actions": [], "citations": citations}
     from app.chat.intent import _ANSWER_ONLY, find_customers_request, declines_gtm
     from app.tasks import reasoning
     from app.core.local_mode import is_local
@@ -1400,10 +1419,20 @@ async def answer_question(
     if not (supplied_evidence_only or summary_turns or progress_question or portfolio_comparison or result_question or discovery_copy):
         from app.chat import agent
 
-        if agent.wants_tools(question):  # open-ended/web ask: bounded tool loop (chat/agent.py)
+        if agent.wants_tools(question):
             turn = await agent.answer(messages, venture_id=venture_id, workspace_id=wid,
                                       request_id=f"{request_id}:tools" if request_id else None,
                                       **({"final_messages": final_messages} if final_messages is not messages else {}))
+        elif wid and is_local() and final_messages is messages:
+            from app.ventures import private_script
+
+            if private_script.can_calculate(venture_id, wid, question):
+                result = await private_script.calculate(
+                    venture_id, wid, messages, f"{request_id}:calculate" if request_id else None,
+                )
+                if not isinstance(result, str):
+                    return result
+                turn = {"body": result}
     body = await _answer_body(messages, final_messages, workspace_id=wid, turn=turn,
         request_id=f"{request_id}:{'tools' if turn else 'answer'}" if request_id else None)
     if body and not (turn or answer_only or supplied_evidence_only or summary_turns):
@@ -1620,7 +1649,11 @@ def _assistant_output_cap(config, *, tools=None, diagrams: bool = False) -> int:
 
     if config.api_mode == "responses":
         config.reasoning_effort = "low"
-    cap = (2304 if tools else 3072) if config.api_mode == "responses" else ASSISTANT_MAX_TOKENS
+    from app.core.local_mode import is_local
+    # Reasoning tokens share the output allowance even over Chat Completions.
+    model = getattr(config, "deployment_flash", "") or ""
+    reasoning = config.api_mode == "responses" or (is_local() and model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")))
+    cap = (2304 if tools else 3072) if reasoning else ASSISTANT_MAX_TOKENS
     if diagrams and not tools:
         cap = max(cap, 2000)
     config.max_output_tokens = sol_output_cap(config, cap)
@@ -1799,7 +1832,7 @@ async def _complete(messages: list[dict[str, Any]], *, workspace_id: str | None,
 
         from app.credits.accounts import account_for_workspace
         from app.credits.estimate import count_prompt_tokens, estimate_llm_micro
-        from app.credits.gate import charge_sync, record_model_receipt
+        from app.credits.gate import record_model_receipt
         from app.credits import metered
         from app.llm import founder_provider
         from app.llm.provider_errors import definitive_provider_rejection, safe_rate_limit_retry, hosted_chat_timeout
@@ -2102,10 +2135,8 @@ def _fallback_answer(question: str, brief: dict[str, Any]) -> str:
     idea = brief.get("idea") or {}
     display_idea = idea.get("idea_summary") or idea.get("audience")
     name = idea.get("name") or "this venture"
-    att = brief.get("attention") or {}
     builds = (brief.get("builds") or {}).get("last")
     website = brief.get("website") or {}
-    gmail = (brief.get("connections") or {}).get("gmail") or {}
     research = brief.get("research") or {}
     device = brief.get("device_work") or {}
 

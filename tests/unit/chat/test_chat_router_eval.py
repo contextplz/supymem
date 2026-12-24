@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from tests.company_os_harness import load_company_os_app
 from tests.fixtures.chat_eval import runner
 from tests.fixtures.chat_eval.cases import C
-from tests.unit.chat.test_new_venture_from_chat import first_venture
+from tests.unit.chat.test_new_venture_from_chat import first_venture as first_venture
 
 MIN_CORRECT_PCT = 95.0
 REPLAY_BATCHES = (
@@ -191,6 +191,44 @@ def test_public_link_answers_read_sources_before_any_model(first_venture, monkey
     assert "without keys or passwords" in rejected["body_md"]
     if credential in str(rejected):
         pytest.fail("Your page reader returned a credential.")
+
+
+@pytest.mark.parametrize("passage", [
+    "Domestic cards cost 2.8% plus $0.24.",
+    "Domestic cards cost 1.3% plus $0.12.",
+    "",
+])
+def test_public_price_question_uses_one_page_and_an_exact_passage(first_venture, monkeypatch, passage):
+    import asyncio
+    from app.chat import assistant, execute, link_context
+
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    monkeypatch.setattr(execute, "local_capability_reply", lambda name: None)
+    url = "https://payments.example/pricing"
+    question = f"Please read {url} and find the published cost of domestic card payments. Quote the line."
+    supported = "Domestic cards cost 2.8% plus $0.24."
+    page = "[Contact sales](https://payments.example/call)\n" * 90 + "\n" + supported
+    calls = []
+
+    def read(text, *, max_chars=3000):
+        calls.append("read")
+        return [(url, page[:max_chars])]
+
+    async def select(messages, **kwargs):
+        calls.append("select")
+        assert supported in str(messages) and question in str(messages)
+        assert not kwargs.get("tools")
+        return passage
+
+    monkeypatch.setattr(link_context, "read_links", read)
+    monkeypatch.setattr(assistant, "_complete", select)
+    reply = asyncio.run(assistant.answer_question(first_venture, question, workspace_id="w1", request_id="quote"))
+    body = reply["body_md"]
+    assert "Contact sales" not in body and "$0.12" not in body
+    assert (supported in body) == (passage == supported)
+    assert ("couldn't verify" in body) == (passage != supported)
+    assert reply["citations"] == [{"label": "payments.example", "href": url}]
+    assert not reply["actions"] and calls == ["read", "select"]
 
 
 @pytest.mark.parametrize("domain", ["invoice.example", "recipes.example"])

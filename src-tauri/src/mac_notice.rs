@@ -51,6 +51,7 @@ impl ChannelStatus {
         }
     }
 
+    #[cfg(test)]
     pub fn is_terminal(&self) -> bool {
         !matches!(self, Self::Pending)
     }
@@ -92,6 +93,7 @@ impl NoticeDelivery {
     }
 
     /// Fully settled when both channels have a terminal status.
+    #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.in_app.is_terminal() && self.native.is_terminal()
     }
@@ -131,6 +133,7 @@ impl NativeNoticeDiagnostic {
         }
     }
 
+    #[cfg(test)]
     pub fn line(&self) -> String {
         match self.status.as_str() {
             "working" => "Mac notifications: working".into(),

@@ -233,6 +233,72 @@ def test_local_tool_consent_login_and_owner_switch_recheck_before_claim_and_keep
         assert close(svc, caller, claimed)["state"] == "stopped"
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_local_rename_keeps_the_project_for_the_next_edit(local_product_orders, monkeypatch, tmp_path, legacy):
+    from desktop_runtime.owned_terminal import OwnedTerminal
+    from desktop_runtime.paths import data_root
+
+    svc, caller = local_product_orders
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def folder(slug):
+        return OwnedTerminal(venture_id="v_one", workspace_slug=slug, tracker=None, authorize=lambda: True).workspace()
+
+    def edit(prompt):
+        order = svc.prepare_product_build_from_chat("v_one", caller, prompt)
+        svc.transition("v_one", caller, order["id"], order["review_digest"], "cancel")
+        return order["manifest"]["coding_loop_verification"]["workspace_slug"]
+
+    slug = edit("Write a Python script for refund totals with Codex.")
+    if legacy:
+        (tmp_path / "Documents" / "Supymem" / "ventures" / slug).mkdir(parents=True)
+    source = folder(slug)
+    (source / "billing.py").write_text("old = 1")
+    folder(svc._workspace_slug("Landing page", "v_one" + "job_one"))
+    with svc.db()() as session:
+        session.get(svc.Venture, "v_one").name = "Receipt Meter"
+        session.commit()
+    next_slug = edit("Update billing.py to subtract refunds with Codex.")
+    assert next_slug == slug
+    assert edit("Create refunds.py with Codex.") == slug
+    assert edit("Use Codex to add reports/summary.sql for customer totals.") == slug
+    assert edit("Use Codex to update billing.py to export a new totals.json.") == slug
+    assert (folder(next_slug) / "billing.py").read_text() == "old = 1"
+    record = data_root() / "ventures/v_one/workspace.json"
+    assert Path(json.loads(record.read_text())["path"]) == source
+    assert svc._workspace_slug("Receipt Meter", "v_two") != next_slug
+
+
+def test_local_existing_project_requires_source_before_order(local_product_orders, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from app.api.device_orders_api import invoke
+    from desktop_runtime.owned_terminal import OwnedTerminal
+    from desktop_runtime.paths import data_root
+
+    svc, caller = local_product_orders
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def requires_source(text):
+        with pytest.raises(HTTPException) as caught:
+            invoke(svc.prepare_product_build_from_chat, "v_one", caller, text)
+        assert caught.value.status_code == 409
+        assert caught.value.detail["code"] == "device_project_source_required"
+        assert "result folder" in caught.value.detail["message"]
+        assert svc.list_orders("v_one", caller) == []
+
+    requires_source("Update invoices.py to handle refunds with Codex.")
+    requires_source("Build my app from the existing repository with Codex.")
+    folder = OwnedTerminal(venture_id="v_one", workspace_slug=svc._workspace_slug("Invoices", "v_one"),
+        tracker=None, authorize=lambda: True).workspace()
+    (folder / "billing.py").write_text("total = 0")
+    requires_source("Build my app from the existing repository with Codex.")
+    requires_source("Use Codex to fix reports/revenue.sql so refunds reduce monthly revenue.")
+    requires_source("Update invoices.py to handle refunds with Codex.")
+    (folder / ".supymem-venture").write_text("v_two")
+    requires_source("Update billing.py to handle refunds with Codex.")
+    assert [path.name for path in (data_root() / "workspaces").iterdir()] == [folder.name]
+
+
 def test_local_utility_chat_saves_and_retries_the_exact_scoped_build(local_product_orders, monkeypatch):
     from app.api import device_orders_api
     from app.chat.execute import _start_tool_build
@@ -487,6 +553,46 @@ def completed_plan(svc, caller):
     svc.record_coding_iteration("v_one", caller, body["id"], iteration(svc, body))
     close(svc, caller, body, task_verified=True)
     return svc.retrieve("v_one", caller, body["id"])
+
+
+def test_local_export_requires_the_saved_implementation_and_exact_device(local_product_orders, monkeypatch, tmp_path):
+    from app.build import coding_source_intake as intake
+    from desktop_runtime import device_journal, source_receipt
+    from desktop_runtime.owned_terminal import OwnedTerminal
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    svc, caller = local_product_orders
+    plan = completed_plan(svc, caller)
+    with pytest.raises(intake.SourceIntakeError, match="coding_source_order_not_settled"):
+        intake.read("v_one", plan["id"], caller)
+    body = claim(svc, caller, svc.prepare_product_run("v_one", caller, plan["id"]))
+    oid = body["id"]
+    svc.record_coding_iteration("v_one", caller, oid, iteration(svc, body))
+    close(svc, caller, body, task_verified=True)
+    loop = body["manifest"]["coding_loop_verification"]
+    folder = OwnedTerminal(venture_id="v_one", workspace_slug=loop["workspace_slug"],
+                           tracker=None, authorize=lambda: True).workspace()
+    (folder / "index.html").write_text("First saved version")
+    source = source_receipt.capture(venture_id="v_one", workspace_id=body["workspace_id"], actor_id=body["actor_id"],
+        device_id=body["device_id"], plan_task_id=body["task_snapshot"]["task_id"], workspace_slug=loop["workspace_slug"],
+        order_id=oid, execution_id=body["execution_id"], provider=loop["provider"])
+    scope = (device_journal.LOCAL_BUILD_GATEWAY, body["actor_id"], body["device_id"])
+    checked = {"state": "stopped", "task_verified": True, "credits_reconciled": True,
+               "order_id": oid, "evidence_digest": "e" * 64, "source_receipt": source}
+    device_journal.create(scope, "v_one", oid)
+    device_journal.save(scope, "v_one", oid, checked)
+    (folder / "index.html").write_text("A later unsaved edit")
+    assert intake.download("v_one", oid, caller) == source_receipt.load_archive(source)
+    with pytest.raises(KeyError):
+        intake.download("v_two", oid, caller)
+    with pytest.raises(KeyError):
+        intake.download("v_one", oid, replace(caller, device_id="dev_other"))
+    for stale in ({"evidence_digest": "0" * 64}, {"state": "running_coding"},
+                  {"journal_unconfirmed": True}, {"actual_usage_unconfirmed": True}, {"effect_outcome_unconfirmed": True},
+                  {"credits_reconciled": False}, {"source_receipt": {**source, "execution_id": "dex_other"}}):
+        device_journal.save(scope, "v_one", oid, {**checked, **stale})
+        with pytest.raises(intake.SourceIntakeError, match="coding_source_not_found"):
+            intake.read("v_one", oid, caller)
 
 
 def _order_account_state(svc, order_id):
@@ -820,3 +926,76 @@ def test_deploy_receipt_does_not_claim_unobserved_success(product_orders, status
         svc.ProductDeployReceipt(execution_id="dex_one", provider="vercel", target=target, status=status,
             url="https://tip-splitter.vercel.app", exit_status=0, http_status=http, health_status=health,
             source_commit="a" * 40, file_manifest_sha256="c" * 64)
+
+
+@pytest.mark.parametrize("loss,expected_posts", [
+    ("stop_request", ["stop-receipt"]),
+    ("stop_response", []),
+    ("iteration_response", ["iterations"]),
+    ("expired_lease", ["stop-receipt"]),
+])
+def test_local_build_status_after_restart_syncs_only_missing_receipts(
+        local_product_orders, monkeypatch, tmp_path, loss, expected_posts):
+    from types import SimpleNamespace
+    import httpx
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api import device_orders_api as api
+    from app.build import device_stop
+    from app.core import local_owner
+    from desktop_runtime import bridge, device_journal, source_receipt
+    from desktop_runtime.owned_terminal import ensure_workspace
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    svc, caller = local_product_orders
+    plan = completed_plan(svc, caller)
+    order = claim(svc, caller, svc.prepare_product_run("v_one", caller, plan["id"]))
+    oid, execution = order["id"], order["execution_id"]
+    done = iteration(svc, order)
+    svc.record_coding_iteration("v_one", caller, oid, done)
+    evidence = {"order_id": oid, "execution_id": execution, "processes_stopped": True, "task_verified": True}
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if loss in {"stop_response", "iteration_response"}:
+        device_stop.record("v_one", replace(caller, device_id=order["device_id"]), oid, execution_id=execution,
+            evidence_digest=digest, processes_stopped=True, task_verified=True)
+    if loss == "expired_lease":
+        assert svc.sweep_device_leases(datetime.fromisoformat(order["lease_expires_at"])) == 1
+    loop = order["manifest"]["coding_loop_verification"]
+    folder = ensure_workspace("v_one", loop["workspace_slug"])
+    (folder / "index.html").write_text("Original saved build")
+    source = source_receipt.capture(venture_id="v_one", workspace_id=order["workspace_id"], actor_id=order["actor_id"],
+        device_id=order["device_id"], plan_task_id=order["task_snapshot"]["task_id"], workspace_slug=loop["workspace_slug"],
+        order_id=oid, execution_id=execution, provider=loop["provider"])
+    scope = device_journal.LOCAL_BUILD_GATEWAY, order["actor_id"], order["device_id"]
+    device_journal.create(scope, "v_one", oid)
+    device_journal.save(scope, "v_one", oid, {"order_id": oid, "state": "stopped", "source_receipt": source,
+        "evidence": evidence, "evidence_digest": digest, "task_verified": True,
+        "credits_reconciled": loss == "iteration_response",
+        "iteration_receipts": [{**done.model_dump(exclude={"execution_id"}), "posted": loss != "iteration_response"}]})
+
+    # A fresh native bridge has no live worker. Route its requests to the actual local order API.
+    monkeypatch.setattr(api, "_verify_caller", lambda *args, **kwargs: caller)
+    monkeypatch.setattr(local_owner, "current_owner", lambda: SimpleNamespace(id=caller.sub))
+    app = FastAPI()
+    app.include_router(api.router)
+    app.include_router(bridge.local_build_router("http://127.0.0.1:43123"))
+    client = TestClient(app)
+    posts = []
+
+    def core(_transport, request):
+        assert request.url.host == "127.0.0.1" and request.url.path.startswith(f"/ventures/v_one/device-work-orders/{oid}")
+        if request.method == "POST":
+            posts.append(request.url.path.rsplit("/", 1)[-1])
+        response = client.request(request.method, request.url.path, content=request.content,
+            headers={"content-type": "application/json"})
+        return httpx.Response(response.status_code, content=response.content, request=request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", core)
+    archive = f"/ventures/v_one/device-work-orders/{oid}/source-archive"
+    assert client.get(archive).status_code == {"iteration_response": 200, "stop_response": 404}.get(loss, 409)
+    statuses = [client.get(f"/native/device-work-orders/v_one/{oid}/status").json() for _ in range(3)]
+    assert all(status.get("credits_reconciled") and status.get("result_folder") == str(folder)
+               and status["iteration_receipts"][0]["posted"] for status in statuses), statuses[0]
+    assert posts == expected_posts
+    assert len(svc.retrieve("v_one", caller, oid)["iterations"]) == 1
+    assert client.get(archive).content == source_receipt.load_archive(source)

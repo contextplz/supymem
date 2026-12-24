@@ -11,7 +11,7 @@ import { api, apiLive, ensureSession, verifiedSessionEpoch, verifiedSessionSubje
 import { useActivityRefresh, watchActivity } from "@/lib/activityRefresh";
 import { isLocalConsole } from "@/lib/localMode";
 import { apiErrorCode, apiFailure } from "@/lib/apiFailure";
-import { conversationChatPath, conversationResponseMatches } from "@/lib/chatConversations";
+import { conversationChatPath, conversationDraftSubject, conversationResponseMatches } from "@/lib/chatConversations";
 import { applyChatPrefill, isClientChatAction } from "@/lib/chatPrefill";
 import { useChatConversations } from "./useChatConversations";
 import { desktopExecutionAvailability, desktopExecutionMessage } from "@/lib/desktopExecutionAvailability";
@@ -43,7 +43,7 @@ const VENTURE_SCREENS = new Set([
   "evolution", "people", "connections", "settings",
 ]);
 
-type ChatSendOptions = {replyToQuestion?: boolean; questionId?: string; jobId?: string; source?: "voice"; idempotencyKey?: string; onReply?: (message: ChatMessage) => void};
+type ChatSendOptions = {onRequest?: (id: string) => void; replyToQuestion?: boolean; questionId?: string; jobId?: string; source?: "voice"; idempotencyKey?: string; onReply?: (message: ChatMessage) => void};
 type CheckpointDraft = {text: string; opts?: ChatSendOptions};
 
 async function chatPayloadDigest(body: string, opts?: ChatSendOptions): Promise<string> {
@@ -188,9 +188,14 @@ function useChatScopeState<T>(scope: string, current: () => boolean, initial: T)
 
 export function useVentureChat(ventureId: string, { navigateOnResponse = true }: { navigateOnResponse?: boolean } = {}) {
   const activity = useActivityRefresh(ventureId);
+  const routinesChanged = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("supymem:routines-changed", {detail: {ventureId}}));
+    activity?.changed();
+  }, [activity, ventureId]);
   const conversations = useChatConversations(ventureId);
   const conversationId = conversations.conversationId;
   const conversationDraftId = conversations.conversationDraftId;
+  const draftSubject = conversationDraftSubject(verifiedSessionSubject(), isLocalConsole());
   const scope = JSON.stringify([verifiedSessionSubject(), verifiedSessionEpoch(), ventureId, conversationId, conversations.conversationVersion]);
   const current = useCallback(() => conversations.conversationReady && conversations.conversationCurrent(conversationId, conversations.conversationVersion),
     [conversations.conversationReady, conversations.conversationCurrent, conversationId, conversations.conversationVersion]);
@@ -241,7 +246,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       state = "unsent";
       const offered = messagesRef.current.find(message => message.id === `local-uncertain-${saved.nonce}`)
         ?.actions?.find(action => action.action === "chat.startFresh")?.payload as CheckpointDraft | undefined;
-      const draft = readChatDraft(draftStorage(), chatDraftKey(verifiedSessionSubject() ?? undefined, ventureId, conversationDraftId));
+      const draft = readChatDraft(draftStorage(), chatDraftKey(draftSubject, ventureId, conversationDraftId));
       const candidates: (CheckpointDraft | undefined)[] = [offered, {text: draft}];
       for (const candidate of candidates) {
         if (typeof candidate?.text === "string" && candidate.text.trim()
@@ -260,7 +265,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       window.localStorage.setItem(checkpointKey, raw);
     }
     return {saved, raw, state, ...(retry ? {retry} : {})};
-  }, [checkpointKey, checkpointScope, ventureId, conversationId, conversationDraftId, current]);
+  }, [checkpointKey, checkpointScope, ventureId, conversationId, conversationDraftId, draftSubject, current]);
 
   const showCheckpoint = useCallback((checkpoint: NonNullable<Awaited<ReturnType<typeof resolveCheckpoint>>>, retry?: CheckpointDraft) => {
     const id = `local-uncertain-${checkpoint.saved.nonce}`;
@@ -275,6 +280,8 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       return;
     }
     setMessages(prev => [...prev.filter(message => message.id !== id), {id, role: "system", kind: window.__SUPYMEM__?.mode === "local" ? "needs_you" : "confirmation",
+      ...(checkpoint.state === "pending" && checkpoint.saved.sent_at && checkpoint.saved.sent_at <= Date.now()
+        ? {ts: new Date(checkpoint.saved.sent_at).toISOString()} : {}),
       body_md: checkpoint.state === "pending"
         ? "Your earlier request is still running. Tap Show status for progress."
         : window.__SUPYMEM__?.mode === "local"
@@ -327,7 +334,10 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       if (current()) setHistoryReady(true);
     }
   }, [ventureId, conversationId, current, setMessages, setHistoryError, setHistoryReady, setNextHistoryCursor, resolveCheckpoint, showCheckpoint]);
-  const reloadHistory = useCallback(async (): Promise<void> => { await load(); }, [load]);
+  const reloadHistory = useCallback(async (): Promise<void> => {
+    if (conversations.conversationReady) await load();
+    else await conversations.reloadConversations();
+  }, [load, conversations.conversationReady, conversations.reloadConversations]);
 
   const loadEarlier = useCallback(async () => {
     if (!ventureId || !current() || !nextHistoryCursor || historyLoading) return;
@@ -400,6 +410,13 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
   // Charlie posts milestones (e.g. "Your plan is ready") server-side; pick them up while the panel is open and visible.
   const busyRef = useRef(false);
   busyRef.current = thinking;
+  // Stay responsive after a slow chat response or a short site check, then return to idle.
+  const siteGoalUntil = messages.reduce((end, item) => {
+    const waiting = item.role === "system" && item.id.startsWith("local-uncertain-");
+    if (!waiting && (item.role !== "assistant" || item.kind !== "experiment_running" || !item.site_goal_id)) return end;
+    const started = Date.parse(item.created_at || item.ts || "");
+    return started <= Date.now() ? Math.max(end, started + (waiting ? 180_000 : 120_000)) : end;
+  }, 0);
   useEffect(() => {
     if (!ventureId || !current() || !historyReady) return;
     const local = isLocalConsole();
@@ -416,7 +433,9 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
         if (!busyRef.current) {
           if (window.__SUPYMEM__?.mode === "local" && window.localStorage.getItem(checkpointKey) !== null) { await load(); return; }
           const path = conversationChatPath(ventureId, conversationId);
-          const r = await (local ? api(path, { signal: controller.signal }) : apiLive(path, controller.signal));
+          const r = await (local ? api(path, siteGoalUntil > Date.now()
+            ? {cache: "no-store", signal: AbortSignal.any?.([controller.signal, AbortSignal.timeout(15_000)]) ?? controller.signal}
+            : {signal: controller.signal}) : apiLive(path, controller.signal));
           if (!current() || !live) return;
           if (!r.ok) {
             delay = Math.min(15000, delay * 2);
@@ -438,7 +457,8 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       }
     };
     if (local) {
-      const stop = watchActivity(activity, poll, false);
+      // Scheduled replies can land after the final activity event.
+      const stop = watchActivity(activity, poll, false, { reconcile: true, fastUntil: siteGoalUntil });
       return () => { live = false; controller.abort(); stop(); };
     }
     timer = window.setTimeout(() => void poll(), delay);
@@ -447,7 +467,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
     return () => { live = false; controller.abort(); window.clearTimeout(timer); window.removeEventListener("online", wake); window.removeEventListener("focus", wake); document.removeEventListener("visibilitychange", wake); };
-  }, [activity, ventureId, conversationId, current, historyReady, setMessages, setHistoryError,
+  }, [activity, ventureId, conversationId, current, historyReady, setMessages, setHistoryError, siteGoalUntil,
     typeof window !== "undefined" && window.__SUPYMEM__?.mode === "local" ? checkpointKey : null,
     typeof window !== "undefined" && window.__SUPYMEM__?.mode === "local" ? load : null]);
 
@@ -660,6 +680,13 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
         if (!current() || !flight.current.owns(controller)) return false;
         const resolved = await resolveCheckpoint();
         if (!current() || !flight.current.owns(controller)) return false;
+        // The reply may have arrived between a timeout and the founder pressing Send again.
+        if (resolved?.state === "done" && resolved.saved.payload_digest === payloadDigest) {
+          chatRequestRef.current.attempt = null;
+          setMessages(prev => prev.filter(message => message.id !== outId && message.id !== `local-uncertain-${resolved.saved.nonce}`));
+          void load();
+          return true;
+        }
         if (resolved?.state === "done" || resolved?.state === "unsent") {
           requestAttempt.key = resolved.state === "unsent" && resolved.saved.payload_digest === payloadDigest
             ? resolved.saved.nonce : crypto.randomUUID();
@@ -669,6 +696,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
           else setMessages(prev => prev.filter(message => message.id !== `local-uncertain-${resolved.saved.nonce}`));
         } else if (resolved) {
           if (resolved.state === "pending" || resolved.saved.payload_digest !== payloadDigest) {
+            if (resolved.saved.payload_digest === payloadDigest) opts?.onRequest?.(resolved.saved.nonce);
             requestAttempt.uncertain = true;
             chatRequestRef.current.attempt = null;
             setMessages(prev => prev.filter(m => m.id !== outId));
@@ -693,6 +721,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
           if (window.localStorage.getItem(checkpointKey) !== checkpoint) throw new Error("chat_request_checkpoint_changed");
           window.localStorage.removeItem(checkpointKey);
         };
+        opts?.onRequest?.(requestKey);
         chatDispatched = true;
         const r = await api(`/api/ventures/${encodeURIComponent(ventureId)}/chat`, {
           method: "POST",
@@ -742,6 +771,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
             return wantHint ? appendMacTasksHint(next) : next;
           });
           if (grounded.kind === "idea_clarification_pending") startIdeaPoll(grounded.id, false);
+          if (grounded.kind === "routine_changed") routinesChanged();
           if (grounded.kind === "venture_renamed") {
             void api(`/api/ventures/${encodeURIComponent(ventureId)}`).then(result => {
               const venture = result.data as { id?: string; name?: string } | undefined;
@@ -791,7 +821,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
         flight.current.finish(controller);
       }
     },
-    [load, navigateOnResponse, router, ventureId, conversationId, current, setThinking, setMessages, startIdeaPoll, checkpointScope, checkpointKey, resolveCheckpoint, showCheckpoint],
+    [load, routinesChanged, navigateOnResponse, router, ventureId, conversationId, current, setThinking, setMessages, startIdeaPoll, checkpointScope, checkpointKey, resolveCheckpoint, showCheckpoint],
   );
 
   const runChatAction = useCallback(
@@ -808,7 +838,10 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
       if (action === "status" && window.__SUPYMEM__?.mode === "local" && typeof (payload as {nonce?: unknown} | null)?.nonce === "string") {
         return Boolean(await load());
       }
-      if (action === "chat.new_conversation") return conversations.newConversation();
+      if (action === "chat.new_conversation") {
+        const draft = (payload as {privatePrompt?: unknown} | null)?.privatePrompt;
+        return conversations.newConversation(typeof draft === "string" ? draft : undefined);
+      }
       if (action === "chat.stop") {
         const retryNonce = (payload as {nonce?: string} | null)?.nonce;
         const currentNonce = confirmationNonce.current || chatRequestRef.current.attempt?.key;
@@ -967,6 +1000,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
           if (!current() || !flight.current.owns(controller)) return false;
           setMessages((prev) => mergeChat(prev.filter(message => !message.id.startsWith("local-err-")), [{...started, role: started.role || "assistant", client_request_id: started.client_request_id || nonce,
             reply_to_message_id: data.reply_to_message_id || replyAnchor}], true));
+          if (started.kind === "routine_changed") routinesChanged();
           window.dispatchEvent(new CustomEvent("supymem-chat-action-done", { detail: { ventureId } }));
           return true;
         }
@@ -1020,7 +1054,7 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
         flight.current.finish(controller);
       }
     },
-    [load, sendChat, ventureId, conversationId, current, router, setThinking, setMessages, checkpointKey, conversations.newConversation, conversations.contextCurrent],
+    [load, routinesChanged, sendChat, ventureId, conversationId, current, router, setThinking, setMessages, checkpointKey, conversations.newConversation, conversations.contextCurrent],
   );
 
   /** Resolves false when the action failed (error shown in chat), so its button can be re-enabled. */
@@ -1045,13 +1079,14 @@ export function useVentureChat(ventureId: string, { navigateOnResponse = true }:
 
   return {
     ...conversations,
+    draftSubject,
     contextCurrent: current,
     messages,
     loadEarlier,
     hasEarlier: !!nextHistoryCursor,
     historyLoading,
     historyReady,
-    historyError,
+    historyError: historyError || (!historyReady ? conversations.conversationError : ""),
     reloadHistory,
     sendChat,
     confirmChatAction,

@@ -1,0 +1,54 @@
+.dialog {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 80px);
+  margin: auto;
+  padding: 22px;
+  border: 1px solid #0001;
+  border-radius: 16px;
+  background: #f7f7f8;
+  color: #1c1c1e;
+  box-shadow: 0 20px 72px #14141b33;
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, sans-serif;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+.dialog::backdrop { background: #10101842; }
+.dialog header, .actions, .stop { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dialog h2 { font-size: 19px; margin: 0; }
+.dialog h3, .dialog dt, .dialog label { font-size: 14px; font-weight: 600; }
+.dialog h3 { margin: 14px 0 4px; }
+.dialog p { margin: 12px 0; color: #505055; }
+.dialog p:empty { display: none; }
+.dialog [role="alert"], .dialog [role="alert"] p { color: #982324; }
+.dialog label { display: grid; gap: 5px; margin: 14px 0; }
+.dialog, .dialog * { box-sizing: border-box; }
+.dialog input[type="url"], .dialog textarea, .dialog dl, .choices { width: 100%; padding: 10px; background: white; border: 1px solid #d1d1d6; border-radius: 8px; font: 400 14px/1.45 -apple-system, BlinkMacSystemFont, sans-serif; }
+.dialog textarea { resize: vertical; }
+.dialog progress { width: 100%; height: 4px; accent-color: #125acf; }
+.dialog dt { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dialog dt button { flex: 0 0 64px; padding: 4px; color: #125acf; font-size: 13px; }
+.dialog dd { margin: 2px 0 0; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.dialog details { margin-top: 6px; color: #505055; font-size: 13px; }
+.dialog summary { width: fit-content; cursor: pointer; user-select: none; }
+.dialog dl div + div { margin-top: 12px; }
+.dialog button { background: white; border: 1px solid #0002; border-radius: 8px; color: inherit; padding: 6px 12px; font-weight: 500; }
+.dialog button:disabled { opacity: .55; cursor: default; }
+.dialog .primary { display: block; margin-left: auto; background: #125acf; color: white; }
+.dialog :is(button, input, textarea, summary):focus-visible { outline: 2px solid #125acf; outline-offset: 2px; }
+.origin { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 12px; color: #505055; }
+.origin bdi { color: #1c1c1e; font-weight: 600; }
+.dialog .choices { margin: 12px 0; padding: 0 12px; }
+.dialog .pick { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 12px 0; cursor: pointer; }
+.pick + .pick { border-top: 1px solid #e3e3e6; }
+.pick input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: #125acf; cursor: inherit; }
+.pick span { min-width: 0; }
+.pick small { display: block; margin-top: 3px; font-size: 13px; font-weight: 400; color: #505055; }
+.value { display: block; margin: 5px 0; white-space: pre-wrap; font-weight: 400; user-select: text; -webkit-user-select: text; }
+.actions { margin: 8px 0; }
+.stop { position: sticky; bottom: -22px; background: #f7f7f8; margin-top: 14px; padding: 12px 0; border-top: 1px solid #dddde2; }
+.stop > *:first-child { flex: 1 1 160px; }
+.stop p { margin: 0; font-size: 13px; }
+.stop progress { display: block; margin-top: 4px; }
+.stop button { margin-left: auto; }

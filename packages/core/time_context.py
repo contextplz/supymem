@@ -35,7 +35,9 @@ def timezone_context(timezone_name: str | None) -> Iterator[None]:
 def time_context(timezone_name: str | None = None) -> str:
     """Render the injectable clock; missing or invalid zones use unconfirmed UTC."""
     zone = _founder_timezone.get() if timezone_name is None else _zone(timezone_name)
-    now = as_utc(utcnow()).astimezone(zone or timezone.utc)
+    current = as_utc(utcnow())
+    assert current is not None
+    now = current.astimezone(zone or timezone.utc)
     founder_zone = zone.key if zone else "unconfirmed, using UTC"
     return (
         f"Now (server clock): {now.isoformat(timespec='seconds')} "

@@ -192,6 +192,10 @@ def test_conversation_history_filters_current_archive_and_pin_order(env):
         session.execute(delete(ChatMessage).where(ChatMessage.venture_id == vid))
         session.commit()
     with bind(workspace_id=wid, venture_id=vid, actor="founder"):
+        catalog = list_conversations(vid)
+        if default := catalog.get("default_conversation_id"):
+            assert [item["id"] for item in catalog["items"]] == [default]
+            update(vid, default, {"archived": True})
         assert list_conversations(vid)["items"] == []
         empty, pinned, recent, archived = [create(vid, idempotency_key=f"history-{title}", title=title)["id"]
                                           for title in ("Empty", "Pinned", "Recent", "Archived")]

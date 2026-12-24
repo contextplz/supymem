@@ -187,7 +187,7 @@ def _serialize_task(row: PlannedTask) -> dict:
     owner = decode_assignee(tags)
     return {
         "id": row.id,
-        "title": row.detail if row.source == "startup_priorities" and row.detail else row.title,
+        "title": _display_title(row),
         "detail": row.detail,
         "why_now": row.why_now,
         "est_minutes": row.est_minutes,
@@ -500,6 +500,27 @@ def add_founder_constraints(venture_id: str, needles: list[str]) -> list[str]:
     return existing
 
 
+# A named stop belongs to the private task handler. Its title is never a category filter.
+TASK_STOP = re.compile(r"(?:please\s+)?(?:stop|cancel)\s+(?:the\s+)?task\s+(.+)", re.I | re.S)
+
+
+def _display_title(row: PlannedTask) -> str:
+    return row.detail if row.source == "startup_priorities" and row.detail else row.title
+
+
+def matching_planned_tasks(session, venture_id: str, title: str) -> list[PlannedTask]:
+    rows = session.scalars(select(PlannedTask).where(
+        PlannedTask.venture_id == venture_id, PlannedTask.status.in_(("open", "running"))
+    ).with_for_update())
+    return [row for row in rows if _display_title(row).strip().casefold() == title.casefold()]
+
+
+def dismiss_planned_task(row: PlannedTask) -> None:
+    row.status, row.runnable, row.last_error = "dismissed", 0, "founder_cancel"
+    row.finished_at = row.updated_at = utcnow()
+    mark_task_cancelled(row.id)
+
+
 def _cancel_needles(query: str) -> list[str]:
     raw = (query or "").lower()
     needles: list[str] = []
@@ -557,8 +578,9 @@ def complete_matching_draft_tasks(venture_id: str, to: str) -> list[dict]:
 
 def cancel_matching_work(venture_id: str, query: str) -> list[dict]:
     """Dismiss running/open work the founder told us to stop, and constrain refill."""
+    if TASK_STOP.fullmatch((query or "").strip()):
+        return []
     factory = db()
-    now = utcnow()
     needles = _cancel_needles(query)
     stop_that = bool(
         re.search(
@@ -591,12 +613,7 @@ def cancel_matching_work(venture_id: str, query: str) -> list[dict]:
                     if row not in targets:
                         targets.append(row)
         for row in targets:
-            row.status = "dismissed"
-            row.runnable = 0
-            row.last_error = "founder_cancel"
-            row.finished_at = now
-            row.updated_at = now
-            mark_task_cancelled(row.id, reason="founder_cancel")
+            dismiss_planned_task(row)
             dismissed.append(_serialize_task(row))
         session.commit()
     constraint_needles = list(needles)
@@ -612,13 +629,11 @@ def cancel_matching_work(venture_id: str, query: str) -> list[dict]:
 
 def cancel_all_work(venture_id: str) -> list[dict]:
     """Stop everything: dismiss every open and running task for the venture (queued work cannot start; running work is told to stop)."""
-    now = utcnow()
     dismissed: list[dict] = []
     with db()() as session:
         for row in session.scalars(select(PlannedTask).where(
                 PlannedTask.venture_id == venture_id, PlannedTask.status.in_(("open", "running")))).all():
-            row.status, row.runnable, row.last_error, row.finished_at, row.updated_at = "dismissed", 0, "founder_cancel", now, now
-            mark_task_cancelled(row.id, reason="founder_cancel")
+            dismiss_planned_task(row)
             dismissed.append(_serialize_task(row))
         session.commit()
     return dismissed

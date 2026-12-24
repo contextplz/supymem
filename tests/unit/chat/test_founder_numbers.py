@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from tests.company_os_harness import company_os_test_client as TestClient
 
-from tests.company_os_harness import load_company_os_app
+from tests.company_os_harness import founder_chat, founder_messages, load_company_os_app
 
 
 @pytest.mark.parametrize("idea", ["Monthly safety audits for industrial teams", "Family music lessons at home"])
@@ -31,6 +31,7 @@ def test_numbers_chat_collects_only_real_inputs_and_survives_restart(tmp_path, m
     with TestClient(main.create_app()) as client:
         venture = client.post("/ventures", json={"raw_idea": idea, "start": False}).json()["id"]
         other = client.post("/ventures", json={"raw_idea": "A different workspace idea", "start": False}).json()["id"]
+        catalog = client.get(f"/ventures/{venture}/chat/conversations").json()
 
         def say(text):
             response = client.post(f"/ventures/{venture}/chat", json={"message": text})
@@ -47,7 +48,8 @@ def test_numbers_chat_collects_only_real_inputs_and_survives_restart(tmp_path, m
         assert "only real interview or survey answers" in prompt["body_md"]
         assert all(str(index) + "." in prompt["body_md"] for index in range(1, 5))
         assert "unchanged" in say("guess for me")["body_md"]
-        assert numbers.command(other, "1,2,3,4") is None
+        with founder_chat(client.get(f"/ventures/{other}/chat/conversations").json()):
+            assert numbers.command(other, "1,2,3,4") is None
         insufficient = say("10,20,30,40\n20,30,40,50\n30,40,50,60\n40,50,60,70")
         assert "You have 4" in insufficient["body_md"]
         invalid = say("[1, 2]")
@@ -61,7 +63,8 @@ def test_numbers_chat_collects_only_real_inputs_and_survives_restart(tmp_path, m
         assert "from 6 real answers" in repeated["body_md"]
         assert numbers.command(venture, "Find customers for me") is None
         assert "stopped" in say("cancel")["body_md"]
-        assert numbers.command(venture, "10,20,30,40") is None
+        with founder_chat(catalog):
+            assert numbers.command(venture, "10,20,30,40") is None
 
         first = say("Do the numbers for my venture")
         assert "What price" in first["body_md"] and first["body_md"].count("?") == 1
@@ -72,7 +75,8 @@ def test_numbers_chat_collects_only_real_inputs_and_survives_restart(tmp_path, m
         assert "cost you to serve" in say("100")["body_md"]
         state.MEM.clear()
         state.reset_db_factory()
-        store.append_message(venture, role="assistant", body_md="You can return to your calculation when ready.")
+        with founder_chat(catalog):
+            store.append_message(venture, role="assistant", body_md="You can return to your calculation when ready.")
         resumed = say("Do the numbers for my venture")
         assert "cost you to serve" in resumed["body_md"] and "What price" not in resumed["body_md"]
         assert "monthly customer churn" in say("20")["body_md"]
@@ -87,7 +91,8 @@ def test_numbers_chat_collects_only_real_inputs_and_survives_restart(tmp_path, m
         assert "3,440.00" in finished["body_md"] and "Additional cash needed" not in finished["body_md"]
         assert "Price -10%" in finished["body_md"] and "CAC +25%" in finished["body_md"]
         assert finished["numbers_input"]["complete"] is True
-        assert numbers.command(venture, "100") is None
+        with founder_chat(catalog):
+            assert numbers.command(venture, "100") is None
         supplied = {"price_per_month": 100, "cost_to_serve_per_month": 20, "monthly_churn": "5%",
                     "cac": 160, "fixed_monthly_costs": 800, "customer_ramp": [0, 10, 20, 30, 40], "starting_cash": 1000}
         pasted = say("Do the numbers for my venture:\n" + json.dumps(supplied))
@@ -97,7 +102,8 @@ def test_numbers_chat_collects_only_real_inputs_and_survives_restart(tmp_path, m
         assert "from 6 real answers" in recovered_price["body_md"]
         repeated_economics = say("Do the numbers for my venture")
         assert "Additional cash needed | 2,440.00" in repeated_economics["body_md"]
-        saved = store.list_messages(venture)
+        with founder_chat(catalog):
+            saved = store.list_messages(venture)
         assert any(row.get("numbers_input", {}).get("inputs", {}).get("price_per_month") == 100 for row in saved)
         for action, slug in [("price_band.calculate", "price_band"), ("unit_economics.calculate", "unit_economics")]:
             assert ACTION_SLUG[action] == slug and action in chat_usage.READ_INTENT_FEATURE
@@ -110,7 +116,7 @@ def test_numbers_resume_after_requested_next_moves(tmp_path, monkeypatch, idea):
     monkeypatch.setenv("COMPANY_OS_MEMORY_PATH", str(tmp_path / "memory.db"))
     main = load_company_os_app()
     from app import state
-    from app.chat import next_moves, store
+    from app.chat import next_moves
     from app.credits import metered
 
     state.reset_db_factory()
@@ -131,7 +137,7 @@ def test_numbers_resume_after_requested_next_moves(tmp_path, monkeypatch, idea):
         assert requested.status_code == 200
         reply = requested.json()
         assert reply["next_moves"]["audience"] == idea and reply["citations"] == []
-        assert store.list_messages(venture)[-1] == reply
+        assert founder_messages(client, venture)[-1] == reply
         resumed = client.post(f"/ventures/{venture}/chat", json={"message": "Do the numbers for my venture"})
         assert resumed.status_code == 200 and resumed.json()["numbers_input"] == first.json()["numbers_input"]
         answered = client.post(f"/ventures/{venture}/chat", json={"message": "80"})

@@ -273,9 +273,10 @@ def test_assistant_system_prompt_contract(domain):
             "You are the venture's selected manager, an AI cofounder inside Supymem, not a human. Speak in the first person.")
     original_prompt = messages[0]["content"]
     if is_local():
-        # 77be6a460 adds local availability and coding-tool constraints to the base prompt.
         assert original_prompt.startswith(expected + "\n")
-        assert "write a brief for your connected coding tool" in original_prompt
+        assert "A connected coding tool can work on a project" in original_prompt
+        assert "Without one, the configured model can create a downloadable single-page browser prototype" in original_prompt
+        assert "Nothing is deployed automatically" in original_prompt
         for name in UNAVAILABLE:
             entry = capability(name)
             if entry["state"] == "not_in_this_version":

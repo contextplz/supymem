@@ -76,12 +76,17 @@ def _fact(value, source="founder message", confidence=.95):
     return {"value": value, "source": source, "quote": value, "confidence": confidence}
 
 
+def _request(text: str) -> bool:
+    from app.chat.idea_bridge import _DIRECT_QUESTION, _OTHER_REQUEST, _WORK_REQUEST
+    return bool(_DIRECT_QUESTION.match(text) or _OTHER_REQUEST.match(text) or _WORK_REQUEST.match(text))
+
+
 def _workaround_statement(text):
-    from app.chat.idea_bridge import _DIRECT_QUESTION, _OTHER_REQUEST, _WORK_REQUEST, informational_request
+    from app.chat.idea_bridge import informational_request
     # ponytail: explicit English present-use clauses, use typed multilingual extraction if statements are missed.
     match = re.search(r"\b(?:uses?|(?:am|is|are) using|pays? .{0,35} for|workaround is|still .{0,25} by text|(?:phones?|calls?) .{0,80}(?:waitlist|one by one))\b", text, re.I)
     return (match is not None and not informational_request(text)
-            and not (_DIRECT_QUESTION.match(text) or _OTHER_REQUEST.match(text) or _WORK_REQUEST.match(text))
+            and not _request(text)
             and not re.match(r"^\s*(?:please(?:\s*,\s*|\s+))?(?:use|pay|phone|call)\b", text, re.I)
             and not re.search(r"\b(?:can|could|would|should|will|might|may|to|who|that)\b", text[:match.start()], re.I))
 
@@ -178,7 +183,8 @@ def literal_facts(text, *, source="founder message", field=None):
         testimony = re.search(r"\b(?:said|told|interviewed|spoke|talked|observed)\b", clause, re.I)
         if testimony:
             result["evidence"] = _fact(clause, source)
-        elif source != "gstack" and field != "metric" and re.search(r"\b(?:struggl\w*|spending|fixing|cannot|can't|lose|lost|frustrat\w*)\b", clause, re.I):
+        elif (source != "gstack" and field != "metric" and not _request(clause)
+                and re.search(r"\b(?:struggl\w*|spending|fixing|cannot|can't|lose|lost|frustrat\w*)\b", clause, re.I)):
             result["problem"] = _fact(clause, source)
     if isinstance(field, str) and field.startswith("gstack_"):
         field = GSTACK_FIELDS.get(field.removeprefix("gstack_"))
@@ -278,7 +284,7 @@ def read(session, venture):
     from app.secrets.detect import looks_like_secret
     from app.idea.agent import core_answer_status
     from app.intake.smart import stated_sales_audience
-    from app.ventures.current_idea import current_revision, revision_fields
+    from app.ventures.current_idea import current_intake, current_revision, revision_fields
     from app.ventures.startup_review import INTERNAL_KIND, _json, _known, evidence_for
     from app.gstack.office_hours import is_skip, is_vague
     result = empty()
@@ -287,6 +293,11 @@ def read(session, venture):
     saved = stored.get("founder_facts", {})
     raw_idea = venture.raw_idea or ""
     revision = current_revision(venture, session)
+    fields = revision_fields(revision)
+    if fields.get("_pivot"):
+        # Older saves copied derived clarifications without an answer timestamp.
+        saved = {key: fact for key, fact in saved.items()
+                 if fact.get("source") != "clarification" or stored.get("fact_updated_at", {}).get(key)}
     stated_buyer = revision and revision.source == "agent" and stated_sales_audience(raw_idea)
     descriptions = [(raw_idea, None)]
     for item in evidence_for(session, venture):
@@ -303,7 +314,6 @@ def read(session, venture):
                 if target == "audience" and origin == "Your idea clarification" and revision and revision.source != "founder":
                     from app.db.supymem_models import IdeaRevision, IdeaSession
 
-                    fields = revision_fields(revision)
                     prefill = fields.get("_prefill_facts")
                     stated = (prefill.get("customer") or prefill.get("audience")) if isinstance(prefill, dict) else None
                     idea = session.get(IdeaSession, revision.session_id)
@@ -333,8 +343,7 @@ def read(session, venture):
         for field, fact in literal_facts(text, field=answered_field).items():
             if not result[field]["value"] or result[field]["confidence"] < fact["confidence"]:
                 result[field] = fact
-    intake_row = session.get(VentureDocument, f"intake_decision:{venture.id}")
-    intake = _json(intake_row.body_md) if intake_row and intake_row.venture_id == venture.id else {}
+    intake = current_intake(session, venture.id, fields)
     for key, item in intake.get("prefill_facts", {}).items():
         target = ALIASES.get(key, key)
         try:
@@ -424,7 +433,7 @@ def save(session, venture, updates):
     from app.idea.question_history import answered_questions
     history = answered_questions(session, revision.session_id) if revision else []
     field_times = answer_field_times(session, revision)
-    for field in changed | (set(facts) - set(fact_updated_at)):
+    for field in changed:
         fact = facts[field]
         observed = [pair["answered_at"] for pair in history if not pair.get("reused") and pair.get("founder_text")
             and fact.get("quote") and fact["quote"] in pair["founder_text"]]
@@ -436,7 +445,7 @@ def save(session, venture, updates):
             fact_updated_at[field] = venture.created_at.isoformat()
         elif fact.get("source") != "review" and legacy_times:
             fact_updated_at[field] = max(legacy_times).isoformat()
-        elif field in changed:
+        else:
             fact_updated_at[field] = utcnow().isoformat()
     cleared = set(data.get("cleared_fields", []))
     for field, fact in updates.items():
@@ -445,7 +454,10 @@ def save(session, venture, updates):
                 cleared.add(field)
             elif facts[field]["value"]:
                 cleared.discard(field)
-    _document(session, venture.id, INTERNAL_KIND, {**data, "founder_facts": facts,
+    # Derived facts belong to the current revision. Saving an unrelated edit
+    # must not copy those estimates into permanent founder testimony.
+    saved = {**data.get("founder_facts", {}), **{field: facts[field] for field in changed}}
+    _document(session, venture.id, INTERNAL_KIND, {**data, "founder_facts": saved,
         "fact_updated_at": fact_updated_at, "cleared_fields": sorted(cleared)})
     session.flush()
     from app.ventures.state_brief import invalidate_venture_state_brief

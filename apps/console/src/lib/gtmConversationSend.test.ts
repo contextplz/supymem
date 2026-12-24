@@ -11,10 +11,16 @@ test("GTM diagnosis status stays on the quote route while other requests use gen
   }
 });
 
-test("first product description quotes once; later questions and actions use general chat", () => {
+test("only explicit diagnosis requests ask for a new quote", () => {
   assert.equal(gtmSendMode("How do I get customers?", []), "general");
-  assert.equal(gtmSendMode("Bakery owners need help finding new customers", []), "quote");
+  assert.equal(gtmSendMode("Bakery owners need help finding new customers", []), "general");
   assert.equal(gtmSendMode("Run another GTM diagnosis", [{ kind: "gtm_diagnosis_completed" }]), "quote");
   assert.equal(gtmSendMode("Draft an outreach email", [{ kind: "gtm_diagnosis_completed" }]), "general");
   assert.equal(gtmSendMode("How many credits remain?", [{ kind: "gtm_diagnosis_completed" }]), "general");
+});
+
+test("a new venture sends work requests through the same chat route as a reopened venture", () => {
+  for (const body of ["Design the pricing experiment using what I told you.", "Record this result for our renewal experiment.", "Research competitors.", "Draft a post."]) {
+    assert.equal(gtmSendMode(body, [{kind: "text"}]), "general");
+  }
 });

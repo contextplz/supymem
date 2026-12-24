@@ -421,7 +421,7 @@ def test_builtin_search_backoff_is_bounded(local_search_domain, monkeypatch):
     monkeypatch.setattr(local_providers, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
     provider = local_providers.LocalHttpResearchProvider("duckduckgo", "")
     for query in (local_search_domain["audience"], local_search_domain["audience"] + " alternatives"):
-        with pytest.raises(local_providers.SearchEngineLimited, match="Try again in 30 minutes.*Your search and page reader"):
+        with pytest.raises(local_providers.SearchEngineLimited, match="Retry in 30 minutes.*Your search and page reader"):
             asyncio.run(provider._search(query))
     engine_count = len(ENGINES["text"])
     assert len(attempts) == engine_count and delays == [1] * engine_count
@@ -2791,6 +2791,7 @@ def test_queued_search_does_not_promise_an_inline_card(journey_db, monkeypatch, 
 
 @pytest.mark.parametrize("domain, mode, found, drafts, next_action", [
     ("dockcaliper.example", "company", 2, 1, "Open Search settings"),
+    ("electrical.example", "company", 3, 0, "Review leads"),
     ("quiltbench.example", "consumer", 3, 0, "Search again"),
 ])
 def test_finished_search_posts_counts_and_one_next_step(journey_db, monkeypatch, domain, mode, found, drafts, next_action):
@@ -2813,11 +2814,16 @@ def test_finished_search_posts_counts_and_one_next_step(journey_db, monkeypatch,
     monkeypatch.setattr(customers, "render", lambda *args, **kwargs: {"kind": "text", "actions": [],
         "body_md": "1 source could not be read: blocked access. 21 checks were skipped."})
 
+    if mode == "company" and found == 3:
+        for lead in view["reachable_leads"]:
+            lead.update(kind="business", evidence_label="fit_only")
     assert journey._post_results(data["wid"], data["vid"], "findcopy:" + domain)
     [result] = list_messages(data["vid"])
     assert f"You found {found} contacts. You have {drafts} email draft" in result["body_md"]
     assert not any(detail in result["body_md"] for detail in ("blocked access", "source", "skipped", "below"))
     assert [action["label"] for action in result["actions"]] == [next_action]
+    if next_action == "Review leads":
+        assert "interest is unconfirmed" in result["body_md"]
 
 
 def test_local_customer_search_budget_separates_skipped_searches_from_unreadable_pages(local_search_domain, monkeypatch):

@@ -36,14 +36,14 @@ def env(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_live_instruction_does_not_enqueue(env):
     _client, vid = env
-    from harness import Inbox
+    from unittest.mock import Mock
 
     from app.chat.context import assemble
     from app.chat.handlers.change import handle
     from app.planning.store import list_tasks
     from app.runtime.live_turns import register, unregister
 
-    inbox = Inbox()
+    inbox = Mock(spec=["steer"])
     register(vid, inbox)
     try:
         before = {
@@ -60,7 +60,7 @@ async def test_live_instruction_does_not_enqueue(env):
             if row.get("source") == "chat"
         }
         assert after == before
-        assert any("NYC" in (m.get("content") or "") for m in inbox.next_step)
+        inbox.steer.assert_called_once_with("please find NYC office plants only")
     finally:
         unregister(vid)
 

@@ -1,4 +1,5 @@
 import { desktopInvoke, desktopInvokeOrThrow, isDesktopShell as isNativeDesktopShell } from "./desktop.ts";
+import { saveBlob, isInstalledExport } from "./saveBlob.ts";
 import { nativeFetch } from "./nativeTransport.ts";
 import { isTransientNativeIdentityFence } from "./apiFailure.ts";
 import { waitForChatRequest } from "./chatStop.ts";
@@ -671,30 +672,15 @@ export async function authenticatedFetch(path: string, init: RequestInit = {}): 
 /** Fetch an authenticated file and hand it to the platform download UI. */
 export async function downloadFile(path: string, filename: string): Promise<boolean> {
   const scope = requestScope(), native = isDesktopShell();
-  const current = () => scope.subject !== null && requestScopeCurrent(scope) && native === isDesktopShell();
-  let preparedURL: string | null = null, handedOff = false;
+  const installed = isInstalledExport();
+  const current = () => scope.subject !== null && requestScopeCurrent(scope) && native === isDesktopShell()
+    && installed === isInstalledExport();
   try {
     if (!current()) return false;
     const r = await authenticatedFetch(path);
     if (!current() || !r.ok) return false;
-    const blob = await r.blob();
-    if (!current()) return false;
-    const url = URL.createObjectURL(blob);
-    preparedURL = url;
-    if (!current()) return false;
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    if (!current()) return false;
-    a.click();
-    handedOff = true;
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
+    return await saveBlob(await r.blob(), filename, current);
   } catch {
     return false;
-  } finally {
-    if (preparedURL && !handedOff) {
-      try { URL.revokeObjectURL(preparedURL); } catch { /* Cleanup cannot authorize a retired download. */ }
-    }
   }
 }

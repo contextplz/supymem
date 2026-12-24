@@ -229,7 +229,14 @@ def research_done(payload: dict) -> None:
 
 def plan_done(payload: dict) -> None:
     vid = payload["venture_id"]
-    body = "Your plan is ready for review. Background preparation may already be running; review the plan before approving its execution."
+    local = is_local()
+    if local:
+        body = "Your plan is ready for review. Review it before choosing tasks to run."
+        # A review prepares the confirmation card without accepting it.
+        actions = [button("Review plan", "plan.approve", payload={"run": False})]
+    else:
+        body = "Your plan is ready for review. Background preparation may already be running. Review the plan before approving its execution."
+        actions = [link("Review plan", f"/v/{vid}/plan"), button("Review and approve", "plan.approve", "secondary")]
     key = f"plan_done:{payload.get('_job_id')}"
     try:
         from app.planning import execution as ex
@@ -238,23 +245,23 @@ def plan_done(payload: dict) -> None:
         pid = ex.identifier(payload["_job_id"])
         key = f"plan_done:{pid}"
         plan = get_plan(pid)
-        from app.core.local_mode import is_local
-        if is_local():
-            body = ("Your provisional plan is ready. Open Plan and review the missing research before choosing work to run."
-                if plan.get("provisional") else "Your plan is ready. Open Plan to review it and choose which tasks to run. No tasks from this plan have started.")
         if plan.get("generation_state") == "failed" and plan.get("generation_recovery"):
             recovery = plan["generation_recovery"]
             post_milestone(vid, key=key, body_md=recovery["message"], kind="needs_you",
                            actions=[link(recovery["label"], recovery["href"])])
             return
         n = len((plan.get("proposal") or {}).get("milestones") or [])
-        body = f"Your plan is ready: {_plural(n, 'milestone')}. "
-        body += " Background preparation may already be running; review the plan before approving its execution."
+        if local and plan.get("provisional"):
+            body = "Your provisional plan is ready. Review the missing research before choosing tasks to run."
+            actions = [link("Review missing research", f"/v/{vid}/research")]
+        elif local:
+            body = f"Your plan has {_plural(n, 'milestone')}. No tasks from this plan have started."
+        else:
+            body = f"Your plan is ready: {_plural(n, 'milestone')}. Background preparation may already be running. Review the plan before approving its execution."
     except Exception as exc:  # noqa: BLE001 - the milestone must still post with generic copy
         from app.chat.recovery import log_founder_exception
         log_founder_exception(exc, vid, "milestone.plan_details")
-    post_milestone(vid, key=key, body_md=body, kind="plan_ready",
-                   actions=[link("Review plan", f"/v/{vid}/plan"), button("Review and approve", "plan.approve", "secondary")])
+    post_milestone(vid, key=key, body_md=body, kind="plan_ready", actions=actions)
 
 
 def failed(session, venture_id: str, job_kind: str, job_id: str, code: str = "") -> None:

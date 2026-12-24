@@ -93,7 +93,24 @@ test('your activity uses saved Core updates and fetches the complete log only on
     await new Promise(done => setImmediate(done));
     assert.equal(build.calls[0].url, '/api/ventures/venture-a/device-work-orders/order-a/events');
     assert.equal(nodes(build.render()).find(node => node.props?.maximum === 2 && node.props?.events).props.events.length, 52);
+    build.state[8] = {order_id: 'order-a', state: 'running_coding', events: [events.at(-1), {at: 52, text: 'Checking the new files'}]};
+    const current = nodes(build.render()).find(node => node.props?.maximum === 2 && node.props?.events);
+    assert.equal(current.props.live, true);
+    assert.equal(current.props.events.length, 53);
+    assert.equal(current.props.events.at(-1).text, 'Checking the new files');
   }
+});
+
+test('a saved startup failure remains recoverable while the laptop reports not started', () => {
+  const app = harness('Dispatch', {order_id: 'order-a', state: 'not_started'}, {
+    local: true, loop: { provider: 'cursor', phase: 'plan', max_iterations: 2 },
+  });
+  Object.assign(app.saved, {state: 'failed', claimed_at: null, failure_code: 'coding_sign_in_required'});
+  const props = buildProps(app);
+  assert.equal(props.watch.state, 'failed');
+  assert.equal(props.watch.failure_code, 'coding_sign_in_required');
+  assert.equal(typeof props.onRetryBuild, 'function');
+  assert.equal(props.onStartBuild, undefined);
 });
 
 test('your local build activity occupies the full height across domains', () => {
@@ -143,7 +160,7 @@ test('Check Stop stays bound to the saved build in a plain browser across domain
   }
 });
 
-test('your local finished result reveals the reviewed folder using existing native commands across domains', async () => {
+test('the folder action opens only the reviewed project without passing a native path through the page', async () => {
   for (const title of ['Supplier inventory', 'Trail planner']) {
     const receipt = {order_id: 'order-a', state: 'stopped', task_verified: true,
       evidence: {processes_stopped: true, product_build: {outcome: 'pass'}}};
@@ -153,9 +170,35 @@ test('your local finished result reveals the reviewed folder using existing nati
     const props = nodes(app.render()).find(node => node.type === 'ProductBuildReview').props;
     props.onRevealFolder();
     await new Promise(done => setImmediate(done));
-    assert.deepEqual(app.calls.map(call => call.command), ['venture_workspace_path', 'reveal_in_file_manager']);
-    assert.equal(app.calls[0].args.folderName, 'reviewed-project');
-    assert.equal(app.calls[1].args.path, '/Users/owner/Documents/Supymem/ventures/reviewed-project');
+    assert.deepEqual(app.calls.map(call => call.command), ['open_coding_ide']);
+    assert.deepEqual({...app.calls[0].args}, {target: 'folder', ventureId: 'venture-a', folderName: 'reviewed-project'});
+  }
+});
+
+test('only a desktop click can open the reviewed build in an editor', async () => {
+  for (const provider of ['codex', 'claude', 'cursor', 'opencode']) {
+    const loop = {provider, profile: 'web_app_vercel_v1', phase: 'implement', workspace_slug: 'dispatch-console', max_iterations: 2};
+    const receipt = {order_id: 'order-a', state: 'running_coding'};
+    const app = harness('Dispatch', receipt, {local: true, loop});
+    const review = buildProps(app);
+    assert.deepEqual(app.calls, []);
+    review.onOpenEditor('Visual Studio Code');
+    review.onOpenEditor('Cursor');
+    await new Promise(done => setImmediate(done));
+    assert.equal(app.calls.length, 1);
+    assert.equal(app.calls[0].command, 'open_coding_ide');
+    assert.deepEqual({...app.calls[0].args}, {target: 'Visual Studio Code', ventureId: 'venture-a', folderName: 'dispatch-console'});
+    assert.equal(buildProps(harness('Dispatch', receipt, {local: true, desktop: false, loop})).onOpenEditor, undefined);
+    const draft = harness('Dispatch', null, {local: true, loop});
+    draft.saved.state = 'approved';
+    draft.saved.claimed_at = null;
+    assert.equal(buildProps(draft).onOpenEditor, undefined);
+    const uninstalled = harness('Dispatch', receipt, {local: true, loop, nativeReply: () => {throw Error('private-fixture');}});
+    buildProps(uninstalled).onOpenEditor('Cursor');
+    await new Promise(done => setImmediate(done));
+    const error = nodes(uninstalled.render()).find(node => node.props?.source === 'builds.local_activity');
+    assert.match(error.props.error, /Open result folder/);
+    assert.doesNotMatch(error.props.error, /private-fixture/);
   }
 });
 

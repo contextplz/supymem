@@ -145,7 +145,7 @@ test('your narrow local workspace keeps chat beside a collapsible sidebar and wr
   assert.match(css, /\.local-sample-workspace > p\s*\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere/);
   const narrow = css.slice(css.lastIndexOf('@media (max-width: 980px)'));
   assert.match(narrow, /\.app-shell\.home-shell\.chat-first-home:has\(\.local-office\)\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
-  assert.match(narrow, /\.app-shell\.home-shell\.chat-first-home:has\(\.local-office\) \.workspace\s*\{[^}]*grid-column: 1;[^}]*grid-row: 1 \/ -1;[^}]*display: grid;[^}]*pointer-events: none/);
+  assert.match(narrow, /\.app-shell\.home-shell\.chat-first-home:has\(\.local-office\) \.workspace\s*\{[^}]*background: transparent;[^}]*grid-column: 1;[^}]*grid-row: 1 \/ -1;[^}]*display: grid;[^}]*pointer-events: none/);
   assert.match(narrow, /\.app-shell\.home-shell\.chat-first-home:has\(\.local-office\) #supymem-chat-panel\s*\{[^}]*grid-column: 1;[^}]*grid-row: 2/);
   assert.match(narrow, /\.local-office:is\(\.office-chat-first, \.office-standalone\) > \.cos-rail\s*\{[^}]*display: none;[^}]*pointer-events: auto/);
   assert.match(narrow, /\.local-office\.local-sidebar-open > \.cos-rail\s*\{[^}]*display: flex/);
@@ -324,7 +324,7 @@ test('Connections replaces chat with the main workspace and returns without send
   assert.match(readFileSync(join(__dirname, '../marketing/MarketingLab.module.css'), 'utf8'), /\.connectionsGrid\s*\{[^}]*grid-template-columns: repeat\(auto-fit, minmax\(min\(100%, 15rem\), 1fr\)\)/);
 });
 
-test('sidebar New chat waits for a confirmed private thread on every surface and keeps previous chats across domains', async () => {
+test('sidebar creates a confirmed chat and opens either saved thread on the first click from every surface', async () => {
   const source = readFileSync(join(__dirname, 'CompanyOffice.tsx'), 'utf8');
   const tree = ts.createSourceFile('CompanyOffice.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const functions = [], buttons = [];
@@ -344,9 +344,9 @@ test('sidebar New chat waits for a confirmed private thread on every surface and
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(8).flatMap(nodes)];
   const now = new Date(), yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1);
   for (const [ventureId, audience] of [['ven_wholesale', 'Wholesale inventory teams'], ['ven_recipes', 'Families sharing recipes']]) {
-    for (const surface of ['home', 'idea/current', 'leads', 'connections', 'archives', 'toolkit', 'departments']) {
-      for (const confirmed of [false, true]) {
-        const paths = [], events = [], requests = [], listeners = new Map();
+    for (const surface of ['home', 'builds', 'idea/current', 'leads', 'connections', 'guide', 'archives', 'toolkit', 'departments']) {
+      for (const local of [false, true]) for (const confirmed of [false, true]) {
+        const paths = [], events = [], requests = [], listeners = new Map(), selectedAtNavigation = [];
         let complete;
         const pending = new Promise(resolve => {complete = resolve;});
         const current = `${ventureId}_shared`, fresh = `${ventureId}_private`;
@@ -359,16 +359,21 @@ test('sidebar New chat waits for a confirmed private thread on every surface and
           historyRowId: id => `chat-history-${ventureId}-${id}`, chatTitle: text => text,
           setSelected: value => {context.selected = value;}, setArchived: value => {context.archived = value;},
           router: {push() {assert.fail('New chat must navigate without requesting a recommendation');}},
-          nativeRouter: {push: href => {paths.push(href); context.chatFirst = true;}},
-          require: id => id === 'react' ? {useEffect: effect => effect(), useRef: current => ({current})} : {isLocalConsole: () => false},
+          nativeRouter: {push: href => {paths.push(href); selectedAtNavigation.push(chat.conversationId); context.chatFirst = true;}},
+          require: id => id === 'react' ? {useEffect: effect => effect(), useRef: current => ({current})} : {isLocalConsole: () => local},
           CustomEvent: class {constructor(type, options) {this.type = type; this.detail = options?.detail;}},
-          window: {dispatchEvent: event => {events.push(event); if (event.type === 'supymem:chat-history') context.history = event.detail;},
+          window: {dispatchEvent: event => {
+            events.push(event);
+            if (event.type === 'supymem:chat-history') context.history = event.detail;
+            listeners.get(event.type)?.(event);
+          },
             addEventListener: (type, listener) => listeners.set(type, listener), removeEventListener() {}},
         };
         vm.runInNewContext(office + '\n' + bridge, context);
         const chat = {conversationsAvailable: true, conversationId: current, conversationItems: oldItems,
           archivedConversationItems: [], messages: [{id: 'old_message', role: 'founder', text: audience}],
-          reloadConversations() {}, conversationBusy: false,
+          reloadConversations() {}, conversationBusy: false, historyReady: true,
+          selectConversation(id) {chat.conversationId = id; publish();},
           async newConversation() {
             requests.push(ventureId); chat.conversationBusy = true; publish();
             const created = await pending;
@@ -406,13 +411,15 @@ test('sidebar New chat waits for a confirmed private thread on every surface and
         assert.equal(context.history.items.length, 3);
         assert.deepEqual(historyGroups(context.history.items, now).map(group => group.label), ['Today', 'Yesterday']);
         assert.equal(events.at(-1).type, 'supymem-chat-talk');
-        context.chatFirst = false;
-        context.openHistory(current);
-        assert.equal(paths.at(-1), `/v/${ventureId}`);
-        assert.equal(context.selected, current);
-        if (onHome) {
-          assert.equal(events.at(-1).type, 'supymem:chat-jump');
-          assert.equal(events.at(-1).detail.id, current);
+        for (const id of [current, fresh]) {
+          context.chatFirst = surface === 'home';
+          paths.length = selectedAtNavigation.length = 0;
+          const row = context.history.items.find(item => item.id === id);
+          nodes(context.historyRow(row)).find(node => node.props?.id === context.historyRowId(id)).props.onClick();
+          assert.deepEqual(selectedAtNavigation, surface === 'home' ? [] : [id], surface);
+          assert.deepEqual(paths, surface === 'home' ? [] : [context.homeHref], surface);
+          assert.equal(context.history.current, id, surface);
+          assert.equal(chat.conversationId, id, surface);
         }
       }
     }

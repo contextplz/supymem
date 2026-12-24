@@ -3,7 +3,7 @@ import logging
 
 import pytest
 
-from tests.unit.chat.test_round3_matrix import venture
+from tests.unit.chat.test_round3_matrix import venture as venture
 
 
 IDEAS = [
@@ -152,14 +152,13 @@ def test_stale_day_one_job_does_not_auto_prepare_pending_intake(fresh_venture, m
         with monkeypatch.context() as patch:
             _assert_stale_day_one_job(fresh_venture, patch, autopilot)
     from app.chat import market_beliefs
-    from app.chat.store import list_messages
     from app.db.models import Workspace
     from app.entry import chat_start
     from app.experiments import belief_autopilot
     from app.state import db
     from app.ventures import current_idea
 
-    _, venture_id, workspace_id = fresh_venture
+    client, venture_id, workspace_id = fresh_venture
     with db()() as session:
         actor = session.get(Workspace, workspace_id).owner_id
     monkeypatch.setattr(current_idea, "intake_pending", lambda *args, **kwargs: False)
@@ -172,7 +171,9 @@ def test_stale_day_one_job_does_not_auto_prepare_pending_intake(fresh_venture, m
     with pytest.raises(RuntimeError, match="private worker failure"):
         asyncio.run(chat_start.run_exploration({"venture_id": venture_id, "workspace_id": workspace_id,
             "actor_id": actor, "proposal_id": "failed-day-one"}))
-    failed = next(message for message in list_messages(venture_id) if message["kind"] == "experiment_failed")
+    chat = client.get(f"/ventures/{venture_id}/chat")
+    assert chat.status_code == 200, chat.text
+    failed, = (message for message in chat.json()["items"] if message["kind"] == "experiment_failed")
     assert any(action.get("label") == "Retry" and action.get("action") == "status" for action in failed["actions"])
     assert not any(word in failed["body_md"].lower() for word in ("credits", "model connection", "private worker failure"))
 

@@ -21,6 +21,14 @@ class RateLimitedJob(RetryableError):
         self.retry_after_s = seconds
 
 
+class ScheduledBusy(RateLimitedJob):
+    """The previous scheduled pass still owns the work. No handler failed."""
+
+    def __init__(self, seconds: int) -> None:
+        super().__init__(seconds)
+        self.args = ("scheduled_founder_busy",)
+
+
 def check_workspace(workspace_id: str) -> None:
     limiter.check_ai(f"ai-workspace:{workspace_id}")
 

@@ -28,6 +28,7 @@ context.latestCodingAttempts = jobs => jobs;
 context.codingTaskKey = () => null;
 context.inboxBriefing = {enabled: false};
 context.agents = {jobs: []};
+context.pinned = null;
 context.disabled = false;
 context.local = false;
 context.InboxBriefing = props => props.children;

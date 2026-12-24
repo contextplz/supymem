@@ -9,6 +9,7 @@ test("mailbox requests bind local ids and the exact founder workspace while pres
   for (const [workspaceId, domain] of [["workspace_logistics", "logistics.example"], ["workspace_quilting", "quilting.example"]]) {
     let result = { ok: true, data: { multi_gmail_v1: true, workspace_id: workspaceId, mailboxes: [] } };
     const calls = [], context = { exports: {}, URL, Headers, require(name) {
+      if (name === "./saveBlob.ts") return {};
       if (name.endsWith("gmailMailboxes")) return mailboxContext.exports;
       if (name.endsWith("operationsScope")) return { operationsReadPath: path => path };
       if (name.endsWith("client")) return { api: async (path, init) => {

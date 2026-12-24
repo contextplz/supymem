@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import pytest
 
@@ -14,11 +15,12 @@ def connectors(tmp_path, monkeypatch):
     monkeypatch.setenv("COMPANY_OS_DB_URL", f"sqlite:///{tmp_path}/lin.db")
     monkeypatch.setenv("CONNECTORS_MODE", "local")
     load_company_os_app()
-    from app.connectors.fakes import reset_fakes
+    from app.connectors import fakes
     from app.connectors.registry import KNOWN, get_connector, reset_registry
 
     reset_registry()
-    reset_fakes()
+    monkeypatch.setattr(fakes, "FIXTURE_ROOT", Path(__file__).resolve().parents[1] / "fixtures" / "connectors")
+    fakes.reset_fakes()
     return get_connector, KNOWN
 
 
@@ -88,6 +90,7 @@ def test_linear_webhook_rejects_tamper_and_stale(connectors) -> None:
     body, headers = adapter.simulate_delivery(secret)
     event = lin.verify(body, headers, secret)
     assert event.provider == "linear"
+    assert event.target == "issue_1"
 
     tampered = dict(headers)
     tampered["Linear-Signature"] = "00" * 32

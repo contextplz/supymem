@@ -6,14 +6,9 @@ import hashlib
 import hmac
 import json
 import time
-from pathlib import Path
 
 import pytest
 
-requires_stripe = pytest.mark.skipif(
-    not (Path(__file__).resolve().parents[3] / "services/company_os/app/payments/stripe.py").is_file(),
-    reason="Hosted Stripe callbacks are not in the public local release",
-)
 
 @pytest.fixture(autouse=True)
 def current_finance_service(ops_env):
@@ -21,7 +16,6 @@ def current_finance_service(ops_env):
     from app.ops.services import finance as finance_svc
 
 
-@requires_stripe
 def test_webhook_bad_signature_rejected(ops_env, monkeypatch):
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
     ws = ops_env["workspace_id"]
@@ -34,7 +28,6 @@ def test_webhook_bad_signature_rejected(ops_env, monkeypatch):
     assert exc.value.status == 400
 
 
-@requires_stripe
 def test_webhook_valid_signature_accepted(ops_env, monkeypatch):
     secret = "whsec_test"
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
@@ -49,9 +42,12 @@ def test_webhook_valid_signature_accepted(ops_env, monkeypatch):
     sig = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
     result = finance_svc.process_stripe_webhook(payload, f"t={ts},v1={sig}")
     assert result["received"] is True
+    assert finance_svc._valid_stripe_signature(payload, f"t={ts},v1={sig},v1=other", secret)
+    assert not finance_svc._valid_stripe_signature(payload + b" ", f"t={ts},v1={sig}", secret)
+    monkeypatch.setattr(finance_svc.time, "time", lambda: int(ts) + 301)
+    assert not finance_svc._valid_stripe_signature(payload, f"t={ts},v1={sig}", secret)
 
 
-@requires_stripe
 def test_webhook_no_secret_is_503(ops_env, monkeypatch):
     monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
     with pytest.raises(finance_svc.WebhookError) as exc:

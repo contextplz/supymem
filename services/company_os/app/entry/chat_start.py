@@ -153,6 +153,18 @@ def _entry_customer_search(text: str, target: str | None) -> str:
     return ""
 
 
+def _test_goal(text: str, intake: dict | None) -> str:
+    """Keep an explicitly requested product test ahead of generic acquisition advice."""
+    if not intake or not intake["extracted"].get("has_customers"):
+        return ""
+    from app.chat.llm_router import _command_evidence, _prohibited_act
+    if _prohibited_act("experiment_start", text):
+        return ""
+    match = re.search(r"\b(?:i|we|and|now)\s+(?:need|want|plan)\s+to\s+test\s+"
+                      r"([\w'’%-]+(?: +[\w'’%-]+){0,12})(?=[.!;\n]|$)", _command_evidence(text), re.I)
+    return match[1] if match else ""
+
+
 def _gtm_request(text: str) -> bool:
     from app.chat.intent import find_customers_request
     from app.chat.llm_router import _command_evidence
@@ -215,7 +227,8 @@ def _stated_name(text: str | None) -> str | None:
     from app.intake.naming import is_valid_name
     from app.intake.smart import _founder_data, _is_reference
 
-    for sentence in reversed(re.split(r"(?<=[.!?])\s+|\n", _founder_data(text or ""))):
+    text = _founder_data(text or "")
+    for sentence in reversed(re.split(r"(?<=[.!?])\s+|\n", text)):
         sentence = re.sub(r"^(?:Offer|Audience|Clarification|Context):\s*", "", sentence.strip(), flags=re.IGNORECASE)
         explicit = (_NAME_SENTENCE.fullmatch(sentence) or re.search(
             r"\b(?i:(?:(?:the|my|our)\s+)?(?:venture|product|business|project)\s+name\s+(?:is|will be))\s+[\"“'‘]?(.+?)[\"”'’]?[.!]*$", sentence))
@@ -330,7 +343,7 @@ def _onboarding_question(intake: dict, text: str = "") -> str | None:
 def _onboarding_progress(intake: dict, text: str = "", original_source: str = "", *, accepted_answers: dict | None = None) -> dict:
     text = re.sub(r"\nOffer:", "\nClarification:", text, flags=re.IGNORECASE)
     from app.intake.smart import (DISCOVERY_EXAMPLES, DISCOVERY_PAUSED, DISCOVERY_QUESTION, Extracted, _URL, _describes_direction, _describes_offer, _discovery_progress, _exploring, _founder_data, _idea_candidate,
-                                  _prefill, audience_phrase, discovery_idea_text, has_idea_content, no_idea_intent)
+                                  _prefill, audience_phrase, delegated_idea, discovery_idea_text, has_idea_content, no_idea_intent)
     from app.gstack.office_hours import is_skip
     from app.idea.agent import ASSUMED, broad_audience, core_answer_status, core_followup, is_unsure_answer
     from core.copy import no_dashes
@@ -351,14 +364,17 @@ def _onboarding_progress(intake: dict, text: str = "", original_source: str = ""
         if choice.startswith(ASSUMED):
             return {"completed": ["offer", "customer"], "assumptions": [choice]}
     decision = intake.get("next_step")
+    last_turn = re.split(r"\n(Audience|Clarification|Context):\s*", text, flags=re.I)[-2:]
+    skipped_context = (len(last_turn) == 2 and last_turn[0].casefold() == "context"
+                       and any(is_skip(line) for line in last_turn[1].splitlines()))
+    if not skipped_context and not decision and is_local() and not original_source and intake.get("path") == "clarify" and delegated_idea(text):
+        return {"completed": [], "assumptions": [], "skipped": ["context"], "choices": [],
+                "question": "I couldn’t get a usable recommendation. Check your model in Settings or type an offer to explore."}
     if (intake.get("path") == "clarify" and _URL.search(text)
             and not known.get("offer") and not decision
             and not re.search(r"\n(?:Audience|Clarification):\s*", text, re.I)):
         return {"completed": [], "assumptions": [], "field": "offer",
                 "question": intake["founder_line"], "choices": intake.get("choices", [])}
-    last_turn = re.split(r"\n(Audience|Clarification|Context):\s*", text, flags=re.I)[-2:]
-    skipped_context = (len(last_turn) == 2 and last_turn[0].casefold() == "context"
-                       and any(is_skip(line) for line in last_turn[1].splitlines()))
     if (intake.get("path") in {"startup", "research", "clarify"} and no_idea_intent(text)
             and not has_idea_content(text) and (not decision or decision.get("action") != "discover"
                 and (skipped_context or decision.get("situation") != "no_idea"))):
@@ -375,7 +391,10 @@ def _onboarding_progress(intake: dict, text: str = "", original_source: str = ""
             return {"completed": [], "assumptions": [], "question": decision["question"],
                     "field": decision["field"], "choices": decision["examples"]}
         if decision["action"] == "discover":
-            return {"completed": [], "assumptions": [], "question": intake["founder_line"],
+            question = intake["founder_line"]
+            if len(decision["ideas"]) == 1:
+                question += " " + no_dashes(decision["ideas"][0]["first_test"].strip())
+            return {"completed": [], "assumptions": [], "question": question,
                     "field": "context", "choices": intake.get("choices", [])}
         if decision["action"] != "ask":
             return {}
@@ -602,7 +621,7 @@ def _link_prefix(body: str) -> str:
 
 def preview(*, text: str, actor_id: str, target_venture_id: str | None = None,
             request_id: str | None = None, intake: dict | None = None,
-            original_source: str | None = None, claim_id: str | None = None) -> dict:
+            original_source: str | None = None, claim_id: str | None = None, selected_test: str = "") -> dict:
     body = text.strip()
     guard_entry_input(body, original_source or "")
     if intake is not None:
@@ -729,9 +748,20 @@ def preview(*, text: str, actor_id: str, target_venture_id: str | None = None,
         if intake:
             intake = {**intake, "path": "gtm", "confidence": max(0.9, intake["confidence"]),
                       "founder_line": "Let's find your next customers.", "button_label": "Get customers", "choices": []}
+    if is_local() and route == "gtm" and not requested_search and not target_venture_id and (goal := _test_goal(body, intake)):
+        message = f"Let’s plan how to test {goal}."
+        intake = {**intake, "founder_line": message, "button_label": "Plan the test"}
     accepted_answers = {}
-    onboarding = (_onboarding_progress(intake, body, original_source or "", accepted_answers=accepted_answers) if intake and not target_venture_id
-                  and not protected_ambiguity and not protected_product_question else {})
+    onboarding = {}
+    if intake and not target_venture_id and not protected_ambiguity and not protected_product_question:
+        if selected_test and route == "startup":
+            from app.intake.smart import first_test_requested, website_test_metric
+            onboarding = {"completed": ["offer", "customer"], "selected_test": selected_test}
+            original = body.rpartition("\nContext: ")[0]
+            if website_test_metric(selected_test) and first_test_requested(original, selected_test=selected_test):
+                onboarding["test_requested"] = True
+        else:
+            onboarding = _onboarding_progress(intake, body, original_source or "", accepted_answers=accepted_answers)
     if accepted_answers:
         prefill = {**intake.get("prefill_answers", {}), **accepted_answers}
         intake = {**intake, "prefill_answers": prefill,
@@ -925,6 +955,7 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
         guard_entry_input(source or "")
     parent_id = None
     previous_intake = None
+    chosen_idea = None
     if previous_proposal_id:
         with db()() as session:
             parent = session.get(EntryChatProposal, previous_proposal_id)
@@ -937,6 +968,14 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
 
                     metadata = json.loads(parent.receipt_json or "{}")
                     prior = metadata.get("intake") or {}
+                    # Only an exact click on this founder’s saved option can skip reclassification.
+                    if (is_local() and not target_venture_id and not source
+                            and (prior.get("next_step") or {}).get("action") == "discover"):
+                        from app.idea.agent import ASSUMED, ExplorationOption
+                        for option, idea in zip(prior.get("choices", []), prior["next_step"]["ideas"]):
+                            if body == parent.text + "\nContext: " + ASSUMED + option:
+                                chosen_idea = ExplorationOption.model_validate(idea)
+                                break
                     if prior.get("website_answers"):
                         sites = _owned_urls(parent.text) or _owned_urls(metadata.get("original_source") or "")
                         website_source = prior.get("extracted", {}).get("existing_site_url") or (sites[0] if len(sites) == 1 else None)
@@ -966,6 +1005,30 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
         if recovered is not None and recovered["output"] is not None:
             stale_decision = recovered["output"]
     intake = stale_decision
+    selected_test = ""
+    if intake is None and chosen_idea:
+        from app.intake.smart import Extracted, IntakeResult, NextStep, classify_fallback
+
+        fallback = classify_fallback(body)
+        if fallback.path != "refuse":
+            from app.intake.naming import is_valid_name
+            from app.idealab.generate import discovery_options
+            from core.copy import no_dashes
+
+            from app.chat.claims import claims_action
+            from app.chat.reply_safety import contains_internal_prompt
+
+            title = chosen_idea.title.strip()
+            if not is_valid_name(title):
+                title = " ".join(title.split()[-2:])
+            if not any(claims_action(value) or contains_internal_prompt(value) for value in chosen_idea.model_dump().values()):
+                selected_test = no_dashes(chosen_idea.first_test.strip())
+            intake = IntakeResult(path="startup", confidence=1,
+                extracted=Extracted(idea=discovery_options([chosen_idea])[0], audience=chosen_idea.customer,
+                    venture_name=title if is_valid_name(title) else ""),
+                prefill_answers={key: getattr(chosen_idea, key) for key in ("offer", "customer", "problem")},
+                founder_line="Let’s test the offer you chose.", button_label="Review your idea",
+                next_step=NextStep(situation="clear_idea", action="continue")).to_dict()
     if intake is None and target_venture_id:
         from app.chat.idea_bridge import pending_question
         from app.intake.smart import classify_fallback
@@ -974,7 +1037,7 @@ async def _preview_async(*, text: str, actor_id: str, target_venture_id: str | N
     intake = intake or await interpret(body, actor_id=actor_id, workspace_id=workspace_id, original_input=source,
         request_id=f"entry:{claim_id}:classify", **({"previous_intake": previous_intake} if previous_intake else {}))
     return preview(text=text, actor_id=actor_id, target_venture_id=target_venture_id,
-                   request_id=request_id, intake=intake, original_source=source, claim_id=claim_id)
+                   request_id=request_id, intake=intake, original_source=source, claim_id=claim_id, selected_test=selected_test)
 
 
 def get(proposal_id: str, actor_id: str) -> dict:
@@ -1424,16 +1487,17 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
         reassess(venture_id)
         if stage_confirmation.get("confirmed"):
             confirm_stage(venture_id, stage_confirmation["stage"])
-        research_entry = bool(not site_block and intake and route != "personal_build" and (
-            intake["path"] in {"research", "repo_build"} or route == "gtm" or
-            get_stage(venture_id)["stage"] in {"building", "page_live", "outreach", "traction"}))
-        requested_search = _entry_customer_search(body, target) if is_local() and route == "gtm" else ""
-        goal_entry = bool(route == "gtm" and (requested_search or _gtm_request(original)))
         from app.ventures.startup_review import enabled
         with factory() as session:
-            if route == "startup" and enabled(session, venture_id):
-                research_entry = False
+            review_required = enabled(session, venture_id)
+        research_entry = bool(not site_block and intake and route != "personal_build" and (
+            intake["path"] == "research" or route == "gtm" or not review_required and (
+                intake["path"] == "repo_build" or get_stage(venture_id)["stage"] in {"building", "page_live", "outreach", "traction"})))
+        requested_search = _entry_customer_search(body, target) if is_local() and route == "gtm" else ""
+        test_goal = (_test_goal(body, intake) if is_local() and route == "gtm" and created_new and not requested_search else "")
+        goal_entry = bool(route == "gtm" and (test_goal or requested_search or _gtm_request(original)))
         opened = None
+        research_queued = False
         if route in {"startup", "personal_build"} or route == "gtm" and created_new and intake and not goal_entry:
             from app.idea.service import open_session
 
@@ -1453,25 +1517,49 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
                     "Your idea is saved, but the first question could not start. Choose Continue on Add Venture to try again.", 503)
             if research_entry and opened["state"] == "reviewing":
                 from app.idea.service import confirm as confirm_idea
-                confirm_idea(opened["id"], revision_id=opened["current_revision"]["id"], person_id=actor_id)
+                # Confirming the brief is separate from approving a study after review.
+                confirmed = confirm_idea(opened["id"], revision_id=opened["current_revision"]["id"],
+                                         person_id=actor_id, start_research=not review_required)
+                research_queued = bool(confirmed.get("dossier_job_id"))
         kind = {"gtm": "gtm_review", "personal_build": "build_review", "startup": "idea"}[route]
         reply = {"gtm": "Your venture is ready. I'll use your saved product and audience details to find potential customers.",
                  "personal_build": "Your personal project is saved. I'm reading it now and will ask the one thing I most need to understand.",
                  "startup": "Your startup idea is saved. I'm reading it now and will ask the one thing I most need to understand."}[route]
-        if intake:
-            reply = ("Your research is queued. I'll show the results here." if intake["path"] == "research" and opened and opened["state"] == "reviewing"
-                     else reply if route == "startup" else intake["founder_line"])
-            if route == "gtm" and created_new and not goal_entry:
-                reply += " I'll research your existing product before we choose the next customer step."
-        actions = [{"label": "Review details", "href": f"/v/{venture_id}/idea" if route != "gtm" else f"/gtm?venture={venture_id}", "style": "secondary"}]
+        if intake and route != "startup":
+            reply = intake["founder_line"]
+        if research_queued:
+            reply = "Your research is queued. I'll show the results here."
+        review_brief = research_entry and review_required and opened is not None
+        if review_brief:
+            reply = ("Your research brief is saved. Review the details and priorities, then choose whether to start research."
+                     if intake["path"] == "research" else
+                     "Your product details are saved. Review them and choose what to work on first.")
+            actions = [{"label": "Review details and priorities", "href": f"/v/{venture_id}/context", "style": "primary"}]
+        else:
+            actions = [{"label": "Review details", "href": f"/v/{venture_id}/idea" if route != "gtm" else f"/gtm?venture={venture_id}", "style": "secondary"}]
         if suggested_name:
             reply += f" I'm calling it {suggested_name} for now; rename it any time."
             actions.append({"label": "Rename", "href": f"/v/{venture_id}/settings#rename", "style": "secondary"})
         if site_block:
             reply += " " + site_block
-        reply_kind = "entry_pending" if route in {"startup", "personal_build"} else "text"
+        reply_kind = "entry_pending" if route in {"startup", "personal_build"} and not review_brief else "text"
         citations = None
-        if route == "gtm" and (not created_new or goal_entry):
+        if test_goal:
+            from app.chat.experiments import _link
+            question = ("What do customers pay now, and what price do you want to compare it with?"
+                        if re.search(r"\bpric(?:e|es|ing)\b", test_goal, re.I) else
+                        "What would customers do differently if it worked?")
+            answered = any(answer.strip() and answer.strip() != "Skip this question"
+                           for answer in re.findall(r"^Context:[ \t]*(.*)$", body, re.M))
+            reply = f"Let’s test {test_goal} with your existing customers."
+            if not answered:
+                reply += f" {question}"
+            actions = [_link(venture_id)]
+            if answered:
+                actions.append({"label": "Design the experiment", "action": "experiment.start",
+                                "payload": {"text": f"Design an experiment to test {test_goal} using my saved answers."},
+                                "style": "primary"})
+        elif route == "gtm" and (not created_new or goal_entry):
             from app.chat import customers
             from app.chat.execute import start_requested_work
             from app.chat.intent import find_customers_request, icp_question
@@ -1494,6 +1582,8 @@ async def _confirm(proposal_id: str, actor_id: str, *, name: str | None, lease_o
                 actions = [*actions, {"label": "Optional: pressure-test your idea", "action": "idea.pressure_test.prepare", "style": "secondary"}]
         href = {"gtm": f"/gtm?venture={venture_id}",
                 "personal_build": f"/v/{venture_id}/idea", "startup": f"/v/{venture_id}/idea"}[route]
+        if test_goal:
+            href = actions[0]["href"]
         for index, message in enumerate(re.split(r"\n(?:Offer|Audience|Clarification|Context):[ \t]*", body, flags=re.I)):
             append_message(venture_id, role="user", body_md=re.sub(r"^Skip this question$", SKIP_CHOICE_WORDS, message, flags=re.M),
                            idempotency_key=f"entry:{proposal_id}:user" + (f":{index}" if index else ""))
@@ -1547,13 +1637,18 @@ def enqueue_ready_exploration(venture_id):
 
         if not (belief_autopilot.enabled() or exploration.enabled()):
             return
+        if is_local():
+            # Built-in search can be available before the model that drafts experiments.
+            from app.core.local_capabilities import _model_missing
+            if _model_missing():
+                return
         with db()() as session:
             if intake_pending(venture_id, session=session):
                 return
             proposal = session.scalar(select(EntryChatProposal).where(
                 EntryChatProposal.target_venture_id == venture_id, EntryChatProposal.state == "committed",
                 EntryChatProposal.route == "startup").order_by(EntryChatProposal.updated_at.desc()).limit(1))
-            if not proposal:
+            if not proposal or json.loads(proposal.receipt_json or "{}").get("intake_path") == "research":
                 return
             venture = session.get(Venture, venture_id)
             enqueue(session, "experiment.exploration.prepare",
@@ -1608,13 +1703,16 @@ async def run_exploration(payload: dict) -> None:
                            actions=card.get("actions") or [], citations=card.get("citations") or [],
                            idempotency_key=key)
     except Exception as exc:
+        from app.chat.conversations import bind_conversation
         from app.chat.recovery import founder_failure, log_founder_exception, post_failure
 
         failure = founder_failure(exc, venture_id, "your customer ideas",
             {"action": "status", "payload": {}},
             safety="Your idea is saved. Check your saved progress before trying again.")
         try:
-            with service.venture_scope(venture_id, actor_id=payload["actor_id"], workspace_id=payload["workspace_id"]):
+            # Setup can finish outside chat. Use the same thread as a successful card.
+            with service.venture_scope(venture_id, actor_id=payload["actor_id"], workspace_id=payload["workspace_id"]), \
+                    bind_conversation(venture_id):
                 await asyncio.to_thread(post_failure, venture_id, step="experiment.evaluate",
                     key=f"entry:{payload['proposal_id']}:exploration:failed", kind="experiment_failed",
                     body_md=failure["body_md"], actions=failure["actions"], requested=True)

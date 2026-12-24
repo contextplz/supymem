@@ -29,7 +29,7 @@
         "files": { "/usr/bin/company-os-desktop-launch": "../scripts/desktop/linux/launch.sh" }
       }
     },
-    "macOS": { "files": null, "infoPlist": "Info.local.plist", "signingIdentity": null, "hardenedRuntime": true },
+    "macOS": { "files": null, "infoPlist": "Info.local.plist", "signingIdentity": "-", "hardenedRuntime": false },
     "windows": { "webviewInstallMode": { "type": "offlineInstaller" } }
   },
   "plugins": { "updater": { "endpoints": [] } }

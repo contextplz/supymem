@@ -10,6 +10,7 @@ import operator
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from itertools import zip_longest
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
@@ -336,6 +337,8 @@ def _outcome_line(spec, measured, *, verdict=None):
         summary += f" {measurement} {label}: {value:g}." if type(value) in (int, float) and math.isfinite(value) else f" Your {label} is not measurable yet."
     if type(value) in (int, float) and math.isfinite(value) and (metric.endswith("_share") or metric.endswith("_rate")):
         summary += f" That is {value * 100:g}% of your sample."
+    if spec.get("scan") == "pricing" and verdict == "inconclusive":
+        return summary + " Next: Check what each seller charges, how often and what the price includes before choosing a test price."
     if spec.get("scan") in RECIPES:
         step = ("Ask a few of these people directly. Say \"find customers\" and I will find them for you."
                 if not measured.get("events") else "Check your strongest finding with a few people in your audience.")
@@ -364,8 +367,8 @@ def _pricing_queries(icp):
     category = icp.get("offer_terms") or _hypothesis_slots(icp)["task"]
     return [f'"{name}" pricing plans' for name in names] if names else [
         f'{category} software pricing plans',
-        f'{category} app subscription pricing',
-        f'{category} service pricing',
+        f'{icp.get("who") or category} software inurl:pricing',
+        f'{icp.get("who") or category} software "per month" pricing',
     ]
 
 
@@ -469,7 +472,7 @@ RECIPES = {
         "hypothesis_template": "Public alternatives for {task} give {who} observable price anchors.",
         "query_builder": _pricing_queries, "recency": "", "pages": MAX_PAGES, "extractor": "price",
         "metric": "priced_products", "thresholds": _thresholds(2, 1, 2),
-        "method": "Read up to {pages} public offering pages; record only explicit product prices, billing periods and source links. Revenue and salaries are not prices."},
+        "method": "Read up to {pages} public pages for product offers, billing periods and sources. Exclude operating costs, revenue, salaries and demo hosting."},
     "workarounds": {"title": "Workaround inventory", "question": "Q1", "catalog_key": "E05_workarounds",
         "hypothesis_template": "{who} already pay for workarounds for {problem}.",
         "query_builder": _workaround_queries, "recency": "", "pages": MAX_PAGES, "extractor": "workaround",
@@ -740,6 +743,7 @@ def select_runnable(snapshot, provider):
                 continue
             if kind == "reviews" and not _competitor_names(scan_icp):
                 continue
+            topic = snapshot.get("competitor_topic") if kind == "competitors" else ""
             hypothesis = _hypothesis(recipe["hypothesis_template"], scan_icp)
             variants = _variants(kind, recipe, scan_icp, snapshot)
             if not variants:
@@ -749,6 +753,9 @@ def select_runnable(snapshot, provider):
                 terms = _hypothesis_slots(query_icp)
                 variant["params"]["queries"] = recipe["query_builder"]({**query_icp,
                     "who": terms["who"], "problem": _search_phrase(terms["problem"])})[:MAX_SEARCHES]
+                if topic:
+                    variant["params"]["queries"] = [f"{topic} {suffix}" for suffix in
+                        ("software integrations", "tools pricing", "user complaints")]
             queries = [query for variant in variants for query in variant["params"]["queries"]]
             pages = recipe["pages"]
             page_price = (provider.scrape_micro if is_local() else metered.price_micro("firecrawl_scrape")) if pages else 0
@@ -756,6 +763,9 @@ def select_runnable(snapshot, provider):
             if cached and cached.get("icp") != scan_icp:
                 cached = None
             if cached:
+                # Reusing the demand scan changes cost, not the market question or search terms.
+                from app.experiments import engine
+                original_inputs = engine.input_fingerprint({**base, "icp": scan_icp, "runner": "scan", "queries": queries})
                 queries, pages, page_price = [], 0, 0
                 variants[0]["params"]["queries"] = []
             llm_ceiling = 0
@@ -768,6 +778,8 @@ def select_runnable(snapshot, provider):
                 continue
             scan_ceiling = len(queries) * search_price + pages * page_price * len(variants)
             broader = _broader_queries(_hypothesis_slots(scan_icp)) if kind in {"demand", "competitors"} else []
+            if topic:
+                broader = [f"{topic} alternatives", f"{topic} reviews"]
             scan_ceiling += len(broader) * search_price + (BROADER_PAGES * page_price if broader else 0)
             specs.append({**base, "icp": scan_icp, "scan": kind, "title": TITLES[kind], "hypothesis": founder_copy(hypothesis),
                     "catalog_key": recipe["catalog_key"], "source": "catalog", "question": recipe["question"],
@@ -785,8 +797,9 @@ def select_runnable(snapshot, provider):
                     "scan_ceiling_micro": scan_ceiling, "llm_ceiling_micro": llm_ceiling,
                     "ceiling_micro": scan_ceiling + llm_ceiling,
                     **({"approach": recipe["approach"]} if recipe.get("approach") else {}),
+                    **({"competitor_topic": topic} if topic else {}),
                     **({"broader_queries": broader} if broader else {}),
-                    **({"reused_demand": cached} if cached else {}), "method": recipe["method"].format(pages=pages)})
+                    **({"reused_demand": cached, "input_fingerprint": original_inputs} if cached else {}), "method": recipe["method"].format(pages=pages)})
     from app.connections import feedback_mining
     if not is_local() or _local_enabled("connected_apps"):
         specs.extend(feedback_mining.specs(snapshot, base))
@@ -810,11 +823,11 @@ def select_runnable(snapshot, provider):
     return specs + page_tests.available(snapshot) + channel_tests.available(snapshot) + tools.specs(snapshot)
 
 
-def available(venture_id):
+def available(venture_id, *, competitor_topic=""):
     snapshot = _snapshot(venture_id)
     if not snapshot:
         return []
-    specs = select_runnable(snapshot, _provider())
+    specs = select_runnable({**snapshot, "competitor_topic": competitor_topic}, _provider())
     specs = outreach_tests.saved_specs(venture_id, specs)
     with db()() as session:
         serialize_writes(session, key="market-experiments:" + venture_id)
@@ -824,7 +837,7 @@ def available(venture_id):
             context = json.loads(row.context or "{}")
             saved = context.get("spec") if isinstance(context.get("spec"), dict) else {}
             if (context.get("runner") == "system" and saved.get("id") == row.id and row.id not in known
-                    and (context.get("claimed") or context.get("result") or context.get("error") or row.state != "proposed" or context.get("belief_plan_id") or context.get("exploration_round_id"))):
+                    and (saved.get("competitor_topic") or context.get("claimed") or context.get("result") or context.get("error") or row.state != "proposed" or context.get("belief_plan_id") or context.get("exploration_round_id"))):
                 specs.append(saved)
                 known.add(row.id)
         for spec in specs:
@@ -856,6 +869,8 @@ def _run_blocked_reason(session, spec):
     for previous in session.scalars(select(Experiment).where(Experiment.venture_id == spec["venture_id"],
             Experiment.workspace_id == spec["workspace_id"], Experiment.id != spec["id"], Experiment.kind == ledger.KIND)):
         saved = json.loads(previous.context or "{}")
+        if saved.get("error") and saved.get("retryable") and (saved.get("spec") or {}).get("runner") == "scan":
+            continue
         history.append({**(saved.get("spec") or saved), "hypothesis": previous.hypothesis,
             "venture_id": previous.venture_id, "state": saved.get("outreach_state") or
             ("running" if previous.state == "proposed" and saved.get("claimed") else previous.state),
@@ -904,7 +919,8 @@ def result_reply(spec):
     reply["actions"].extend((spec["result"].get("traffic") or {}).get("actions", []))
     if spec.get("scan") == "pricing":
         from app.experiments.page_tests import price_variants
-        if variants := price_variants(spec["result"]["sources"]):
+        variants = price_variants(spec["result"]["sources"])
+        if len({item["price"] for item in variants}) >= 2:
             reply["body_md"] += " I can run a fake-door pricing experiment for you with these public price anchors. You review the proposed prices before anything is published."
             reply["actions"].append({"label": "Design an experiment", "action": "experiment.page.prepare",
                                      "payload": {"kind": "pricing", "variants": variants}, "style": "primary"})
@@ -939,7 +955,26 @@ def failure_reply(spec):
 
 
 def prepare(venture_id, experiment_id):
-    spec = next((item for item in available(venture_id) if item["id"] == experiment_id), None)
+    specs = available(venture_id)
+    spec = next((item for item in specs if item["id"] == experiment_id), None)
+    changed_provider = None
+    if is_local() and spec and spec.get("retryable") and spec.get("runner") == "scan":
+        provider = _provider()
+        if not provider:
+            return _reply(_local_blocked_message("research"), kind="experiment_blocked")
+        if provider.name != spec.get("provider"):
+            if spec.get("competitor_topic"):
+                specs = available(venture_id, competitor_topic=spec["competitor_topic"])
+            # Reuse the current proposal, including its price and fingerprint. A
+            # previous confirmation cannot authorize a different search provider.
+            previous = spec
+            spec = next((item for item in specs if item.get("provider") == provider.name
+                         and item.get("runner") == "scan" and all(item.get(key) == previous.get(key)
+                             for key in ("scan", "direction", "queries", "broader_queries", "icp"))), None)
+            if not spec:
+                return _reply("Your search settings or idea changed. Ask for a new scan to review the current plan.",
+                              kind="experiment_blocked")
+            changed_provider = {"openai": "OpenAI", "duckduckgo": "built-in search"}.get(provider.name, provider.name.title())
     if not spec:
         raise ValueError("experiment_not_runnable")
     if is_local() and spec.get("result"):
@@ -970,7 +1005,8 @@ def prepare(venture_id, experiment_id):
             spec["catalog_key"] == "E26" and not spec["runner_params"].get("booking_link")):
         return outreach_tests.confirmation(spec)
     variant_count = max(1, len(spec.get("variants") or []))
-    execution = (f"I will search up to {len(spec['queries'])} public queries and read up to {spec['pages'] * variant_count} source pages across {variant_count} test {'variation' if variant_count == 1 else 'variations'}."
+    broader = spec.get("broader_queries") or []
+    execution = (f"I will search up to {len(spec['queries']) + len(broader)} public queries and read up to {spec['pages'] * variant_count + (BROADER_PAGES if broader else 0)} source pages across {variant_count} test {'variation' if variant_count == 1 else 'variations'}."
                  if spec.get("runner") == "scan" else spec["method"] if spec.get("runner") == "outreach_split"
                  else "I will read your recorded results.")
     new_scan = bool(RECIPES.get(spec.get("scan"), {}).get("approach"))
@@ -982,10 +1018,13 @@ def prepare(venture_id, experiment_id):
     if spec.get("reused_demand"):
         execution = "I will reuse your saved demand scan to group public communities, without new searches or reading new pages."
     if is_local():
+        if changed_provider:
+            cost = " Your provider may charge for this run." if spec["ceiling_micro"] else ""
+            execution = f"Search changed to {changed_provider}.{cost} {execution}"
         return {**_reply(f"I will run your {spec['title'].lower()}. {execution} Choose Run it for me to start."),
             "actions": [{"label": "Run it for me", "action": "experiment.run", "payload": {"experiment_id": spec["id"],
                 "fingerprint": spec["fingerprint"], "ceiling_micro": spec["ceiling_micro"],
-                **({"variants": spec["variants"]} if spec.get("runner") == "outreach_split" else {})}, "style": "primary"}]}
+                **({"variants": spec["variants"]} if spec.get("runner") == "outreach_split" else {})}, "style": "ghost" if changed_provider else "primary"}]}
     card = ConfirmationCard.for_action(get_action("experiment.run"),
         interpretation=f"I can run this experiment for you. {execution}",
         consequences=[spec["hypothesis"] if new_scan else f"Hypothesis: {spec['hypothesis']}", spec["method"], "No outreach is sent and nothing is published.",
@@ -1070,13 +1109,16 @@ def _review(icp, hit, text, metadata, now, context):
             return {**source, "competitor": competitors[0], "rating": 1}
 
 
-_ROUNDUP_TITLE = re.compile(r"\b(?:best|top)\b|\bcompared\b|\bcomparison\b|\bvs\.?\s|\balternatives?\b|\b\d+\s+\w*\s*(?:tools|apps|platforms|software|solutions)\b", re.I)
+_ROUNDUP_TITLE = re.compile(r"\b(?:best|top|reviews?|guides?)\b|\bcompared\b|\bcomparison\b|\bvs\.?\s|\balternatives?\b|\b\d+\s+\w*\s*(?:tools|apps|platforms|software|solutions)\b", re.I)
 
 
 def _price(icp, hit, text, metadata, now, context):
     from app.research.pricing import pricing_evidence_quote, pricing_point
     from app.research.selection import _offering_page
 
+    # Builder galleries quote the cost to host or clone a demo, not its selling price.
+    if re.search(r"\b(?:built|made|created) (?:with|using|on)\b", str(hit.get("title") or ""), re.I):
+        return None
     competitors = _competitor_names(icp)
     names = [name for name in competitors if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", str(hit.get("title") or ""), re.I)]
     mentioned = [name for name in competitors if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.I)]
@@ -1084,11 +1126,15 @@ def _price(icp, hit, text, metadata, now, context):
     if not names and not mentioned and not _matches_task(category, text + " " + str(hit.get("title") or "")):
         return None
     # A "best tools" article is not a seller: keep only a price it clearly gives to a competitor the founder named.
-    roundup = not names and _ROUNDUP_TITLE.search(str(hit.get("title") or ""))
+    roundup = _ROUNDUP_TITLE.search(str(hit.get("title") or ""))
     points, quotes = [], []
     for passage in _passages(text):
-        quote = pricing_evidence_quote(passage)
-        quoted = [name for name in competitors if quote and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", quote, re.I)]
+        quoted = [name for name in mentioned if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", passage, re.I)]
+        quote = pricing_evidence_quote(passage, quoted[0] if len(quoted) == 1 else "")
+        if not quote:
+            continue
+        if quote != passage:
+            quoted = [name for name in quoted if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", quote, re.I)]
         if roundup and len(quoted) != 1:
             continue
         product = quoted[0] if len(quoted) == 1 else names[0] if len(names) == 1 else hit.get("title")
@@ -1096,7 +1142,7 @@ def _price(icp, hit, text, metadata, now, context):
         if point:
             unit_text = re.sub(r"https?://\S+|\]\([^)]*\)", "", quote)
             # Only a unit directly after the number: other slashes in a passage are just words.
-            priced = re.findall(r"\d\s*((?:(?:\bper[- ]+|/\s*)[a-z]+\b\s*)+)", unit_text, re.I)
+            priced = re.findall(re.escape(point["price"]) + r"\s*((?:(?:\bper[- ]+|/\s*)[a-z]+\b\s*)+)", unit_text, re.I)
             units = list(dict.fromkeys(unit.lower() for chain in priced for unit in re.findall(r"(?:\bper[- ]+|/\s*)([a-z]+)\b", chain, re.I)
                 if unit.lower() not in {"month", "months", "mo", "year", "years", "yr"}))
             point["billing_unit"] = " / ".join(units) or "not stated"
@@ -1325,9 +1371,12 @@ def _scan_result(spec, buckets, actual_micro, failed):
             insight += "\nHiring is a budget proxy, not proof that you can sell to these organizations."
         elif scan in {"pricing", "workarounds"}:
             details = sorted([point for source in sources for point in source.get("price_points", [])], key=_price_order)
-            paid = {point["source"] for point in details if point["price"] != "Free" and _price_order(point)[-1] > 0}
-            measured.update({spec["metric"]: len({point["product"] for point in details}) if scan == "pricing" else len(paid),
-                             "events": len(details) if scan == "pricing" else len(paid)})
+            paid = [point for point in details if _price_order(point)[-1] > 0]
+            # Free tiers are useful context, but cannot validate paid pricing.
+            products = {point["product"] for point in paid}
+            sellers = {point["source"] for point in paid}
+            measured.update({spec["metric"]: len(products) if scan == "pricing" else len(sellers),
+                             "events": len(sellers)})
             if sources:
                 insight += "\n" + _price_lines(sources)
             insight += "\nPrices in different currencies or for different payment periods are not directly comparable."
@@ -1396,8 +1445,10 @@ def _scan_result(spec, buckets, actual_micro, failed):
 
 
 async def _scan(spec, provider):
+    from app.credits.errors import CreditError
     from app.gtm import enrich, journey
     from app.research.deep import _NO_SCRAPE_HOSTS
+    from app.research import local_providers
     from app.research.prior_art import plan
     from app.research.prior_art.entities import entity_key
     from app.research.selection import _offering_page
@@ -1413,16 +1464,22 @@ async def _scan(spec, provider):
         "who": spec["icp"]["who"], "queries": spec["queries"], "recency": spec.get("recency", "qdr:m3")}}]
     actual_micro, succeeded, failed = 0, 0, 0
     source_failures = {}
+    search_issue = None
     local = is_local()
+    widening = local and spec["scan"] in {"demand", "competitors"} and bool(spec.get("broader_queries"))
+    stop_calls = False
+
+    def provider_blocked(exc):
+        return getattr(getattr(exc, "response", None), "status_code", getattr(exc, "status_code", None)) in {401, 402, 403, 429}
 
     async def fetch(callback, price, action, *, summary="", source_url=None):
-        nonlocal actual_micro, succeeded, failed
+        nonlocal actual_micro, succeeded, failed, search_issue, stop_calls
         try:
             with activity.track(spec, action=action, tool=provider.name, evidence_level="desk_research", evidence_summary=summary, source_url=source_url) as receipt:
                 try:
                     response = await callback()
                 except EXPECTED_PAGE_READ_ERRORS as exc:
-                    if not local or action != "fetch":
+                    if not local or action != "fetch" or (price and provider_blocked(exc)):
                         raise
                     response, reason = None, enrich.source_failure_reason(exc)
                 else:
@@ -1438,7 +1495,17 @@ async def _scan(spec, provider):
                 if action == "fetch" and not receipt["evidence_summary"]:
                     receipt["outcome"] = "empty"
         except Exception as exc:
-            log_founder_exception(exc, spec["venture_id"], "experiment." + action)
+            if local and isinstance(exc, CreditError):
+                stop_calls = True
+                search_issue = "Your spending limit or billing status stopped this scan. Check your model and spending settings."
+            elif local and (action == "search" or price) and provider_blocked(exc):
+                stop_calls = True
+                search_issue = "Your provider declined further requests. Check its limits and your connection before retrying."
+            elif local and action == "search" and isinstance(exc, local_providers.SearchEngineLimited):
+                search_issue = (local_providers.SEARCH_BUDGET_EXHAUSTED
+                                if isinstance(exc, local_providers.SearchBudgetExhausted) else local_providers.SEARCH_LIMITED)
+            else:
+                log_founder_exception(exc, spec["venture_id"], "experiment." + action)
             if local and action == "fetch":
                 source_failures[source_url] = enrich.source_failure_reason(exc)
             failed += 1
@@ -1453,23 +1520,54 @@ async def _scan(spec, provider):
         context = {**icp, "audience": icp["who"], "mode": "B2C" if journey._consumer(icp) else "B2B",
                    "_window_start": params.get("window_start"), "_window_end": params.get("window_end")}
         seen, sources, alternatives, inspected = set(), [], [], []
+        if spec.get("competitor_topic"):
+            icp = {**icp, "problem": spec["competitor_topic"]}
+            context["problem"] = icp["problem"]
         prior = plan.fallback({"problem": icp["problem"], "customer": icp["who"]})
 
+        pending, searched, visited = [], set(), set()
+
         async def gather(queries, recency, page_limit, read_context):
-            hits, pages = [], 0
+            batches, hits, pages = [], [], 0
             for query in queries:
+                if search_issue:
+                    break
+                key = " ".join(query.casefold().split())
+                if widening and key in searched:
+                    continue
+                searched.add(key)
                 batch = await fetch(lambda: provider.search(query, **({"tbs": recency} if recency else {})), spec["search_micro"], "search", summary=query)
-                for hit in batch or []:
+                batches.append(batch or [])
+            # Share the page budget across queries before reading lower-ranked results.
+            for rank in zip_longest(*batches):
+                for hit in rank:
+                    if hit is None:
+                        continue
                     url = journey._signal_url(hit.get("url") or "")
                     if url and url not in seen:
                         seen.add(url)
                         hits.append({**hit, "url": url})
+            # First-pass search hits can outnumber the approved page reads.
+            # Use leftover candidates if wider queries fail or repeat the same URLs.
+            if widening:
+                hits.extend(pending)
+                pending.clear()
+                first, rest, ranked = [], [], visited.copy()
+                for hit in hits:
+                    host = urlsplit(hit["url"]).hostname
+                    (rest if host in ranked else first).append(hit)
+                    ranked.add(host)
+                hits = first + rest
             for hit in hits:
+                if stop_calls:
+                    break
                 text, metadata = str(hit.get("content") or hit.get("snippet") or ""), hit.get("metadata") or {}
                 host = urlsplit(hit["url"]).hostname or ""
                 blocked_reader = is_local() and provider.name == "duckduckgo" and any(
                     host == blocked or host.endswith("." + blocked) for blocked in _NO_SCRAPE_HOSTS)
+                deferred = widening and pages >= page_limit and not blocked_reader
                 if pages < page_limit and not blocked_reader:
+                    visited.add(host)
                     scraped = await fetch(lambda: provider.scrape(hit["url"]), spec["scrape_micro"], "fetch", source_url=hit["url"])
                     pages += 1
                     if local and scraped is None:
@@ -1480,7 +1578,10 @@ async def _scan(spec, provider):
                             inspected.append({"url": hit["url"], "title": hit.get("title") or urlsplit(hit["url"]).hostname})
                 if spec["scan"] == "competitors":
                     evidence = {**hit, "snippet": text}
-                    if entity_key(hit["url"]) and _offering_page(evidence) and relevant_company_lead(prior, evidence):
+                    product = (not local or (any(row["url"] == hit["url"] for row in inspected)
+                        and not urlsplit(hit["url"]).path.lower().endswith(".pdf")
+                        and re.search(r"\b(?:software|integration|platform|start (?:a )?free trial|book a demo|pricing)\b", text, re.I)))
+                    if product and entity_key(hit["url"]) and _offering_page(evidence) and relevant_company_lead(prior, evidence):
                         alternatives.append({"url": hit["url"], "title": hit.get("title") or urlsplit(hit["url"]).hostname})
                 extractor = {"complaint": _complaint, "posting": _posting, "review_theme": _review,
                              "price": _price, "workaround": _workaround, "postmortem": _postmortem,
@@ -1489,9 +1590,14 @@ async def _scan(spec, provider):
                 source = await asyncio.to_thread(extractor, icp, hit, text, metadata, utcnow(), read_context)
                 if source:
                     sources.append(source)
+                elif deferred and host not in visited:
+                    pending.append(hit)
 
         await gather(params["queries"][:MAX_SEARCHES], params["recency"], min(spec["pages"], MAX_PAGES), context)
-        broadened = bool(spec.get("broader_queries") and succeeded) and len(sources) < WEAK_EVIDENCE
+        # A transient built-in search failure can still leave independent free
+        # queries available. Never repeat paid searches or override a limit.
+        can_search = not search_issue and (succeeded or (widening and provider.name == "duckduckgo"))
+        broadened = bool(spec.get("broader_queries") and can_search) and len(sources) < WEAK_EVIDENCE
         if broadened:
             today = utcnow()
             await gather(spec["broader_queries"], "qdr:y", BROADER_PAGES, {**context,
@@ -1499,14 +1605,21 @@ async def _scan(spec, provider):
         buckets.append({"key": variant["key"], "label": variant["label"], "params": params,
                         "sources": sources, "alternatives": alternatives, "retrieved_sources": len(seen), "broadened": broadened,
                         **({"inspected_sources": inspected} if is_local() else {})})
-    if not succeeded or (source_failures and not any(bucket["inspected_sources"] for bucket in buckets)):
+    evidence = any(bucket.get("inspected_sources") or bucket["sources"] for bucket in buckets)
+    if not succeeded or ((source_failures or search_issue) and not evidence):
         result = {"error": ("You could not retrieve any sources. In Settings > Keys and connections > Your search and reader, choose Built-in or check your selected provider settings, then retry your scan."
                             if is_local() else "Your experiment could not retrieve any sources. You can retry."),
                   "actual_micro": actual_micro, "failed_sources": failed}
+        if search_issue:
+            result["error"] = search_issue
         if is_local() and not _local_enabled("research"):
             result["error"] = _local_blocked_message("research")
     else:
         result = await asyncio.to_thread(_scan_result, spec, buckets, actual_micro, failed)
+        if local and failed and spec["scan"] in {"demand", "competitors"}:
+            result["insight"] += f"\nThis is a partial result. {failed} request{'s' if failed != 1 else ''} failed."
+        if search_issue:
+            result["insight"] += "\n" + search_issue
     if spec["scan"] == "search_demand":
         from app.connections.traffic import add_search_demand
         result = await asyncio.to_thread(add_search_demand, spec, result)

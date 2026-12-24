@@ -42,32 +42,15 @@ async function decode(ctx: AudioContext, b64: string): Promise<AudioBuffer> {
 }
 
 export function CharlieIntroWelcome({ onConnect, sampleEntry }: { onConnect: () => void; sampleEntry?: ReactNode }) {
-  const hostRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    let disposed = false;
-    let unmount: (() => void) | undefined;
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    void mountMascot(host, reduced).then(mounted => {
-      if (disposed) mounted.dispose();
-      else unmount = mounted.dispose;
-    }).catch(() => {});
-    return () => { disposed = true; unmount?.(); };
-  }, []);
-
   return (
-    <div className={styles.root} style={{ colorScheme: "light", background: "#fff", color: "#111827" }} role="dialog" aria-modal={true} aria-label="Meet Charlie" aria-describedby="charlie-local-description">
-      <div className={styles.backdrop} style={{ background: "#fff" }} />
-      <div className={styles.stage}>
-        <div className={styles.mascot} style={{ width: SIZE, height: SIZE }}>
-          <div ref={hostRef} className={styles.renderer} aria-hidden="true">{mascotPoster()}</div>
-        </div>
-        <div className={styles.caption} style={{ color: "inherit" }}>
-          <p id="charlie-local-description">Supymem runs on your machine to help you research, create content, and grow your venture. You choose the work and connect your own model with your own keys.</p>
-          <button type="button" className={styles.tap} style={{ background: "#111827", color: "#fff" }} autoFocus onClick={onConnect}>Connect a model</button>
-          {sampleEntry}
-        </div>
+    <div className={styles.root} style={{ colorScheme: "light", background: "#fff", color: "#111827" }}
+      role="dialog" aria-modal={true} aria-labelledby="charlie-local-title" aria-describedby="charlie-local-description">
+      <div className={styles.welcome}>
+        <img width={80} height={80} src="/charlie/charlie-mark.png" alt="" onError={event => { event.currentTarget.style.display = "none"; }} />
+        <h1 id="charlie-local-title">Meet Charlie</h1>
+        <p id="charlie-local-description">Charlie uses your idea, research and experiment results to recommend what to try next. Your workspace stays on this computer. Your model receives the context it needs.</p>
+        <button type="button" className={styles.tap} style={{ background: "#111827", color: "#fff" }} autoFocus onClick={onConnect}>Connect a model</button>
+        {sampleEntry}
       </div>
     </div>
   );

@@ -7,9 +7,7 @@ import base64
 import hashlib
 import ipaddress
 import json
-import logging
 import os
-import tempfile
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from app.core.local_mode import is_local, is_offline
 from app.core.local_process import check_private, file_lock, open_private
-from app.core.local_secrets import ConnectionSecretRequired, acknowledge_legacy, get_secret, legacy_secret, read_settings, update_settings
+from app.core.local_secrets import ConnectionSecretRequired, acknowledge_legacy, legacy_secret, read_settings
 
 Provider = Literal["openai", "azure_openai", "anthropic", "openai_compatible"]
 Role = Literal["chat", "planning", "extraction", "vision", "realtime"]
@@ -211,6 +209,8 @@ def _load(root: Path) -> dict:
             keys = (stored_secrets or {}).get("model", {})
             if keys.get(_VERIFIED_PROBE):
                 document[_VERIFIED_PROBE] = keys[_VERIFIED_PROBE]
+            elif (live := local_secrets._read_private(root / "live")) and len(live) == 64:
+                document[_VERIFIED_PROBE] = live.decode("ascii")
             for provider, fields in document["providers"].items():
                 if provider in keys:
                     fields["api_key"] = keys[provider]
@@ -286,12 +286,23 @@ def _write(root: Path, document: dict) -> None:
             _, stored_values, stored_secrets = local_secrets._load(settings_root)
         previous = stored_values.get("model", {}).get("providers", {})
         secrets.update({provider: "" for provider in previous if provider not in metadata["providers"]})
+        # A blank key only needs a vault write when clearing a previously saved key.
+        secrets = {k: v for k, v in secrets.items() if v or (stored_secrets or {}).get("model", {}).get(k)}
         verified = document.get(_VERIFIED_PROBE)
-        if _matches_probe(document, document["provider"], verified):
-            secrets[_VERIFIED_PROBE] = verified
-        elif (stored_secrets or {}).get("model", {}).get(_VERIFIED_PROBE):
+        selected = document["provider"]
+        # A loopback model without a key can record a successful test in its live marker.
+        # A fingerprint derived from a credential must stay encrypted.
+        live = b"1"
+        if _matches_probe(document, selected, verified):
+            if document["providers"][selected].get("api_key"):
+                secrets[_VERIFIED_PROBE] = verified
+            else:
+                live = verified.encode("ascii")
+        if _VERIFIED_PROBE not in secrets and (stored_secrets or {}).get("model", {}).get(_VERIFIED_PROBE):
             secrets[_VERIFIED_PROBE] = ""
         local_secrets._update_settings("model", metadata, secrets)
+        if selected:
+            local_secrets._atomic_write(root / "live", live)
     except ConnectionSecretRequired as exc:
         raise LocalProviderError(str(exc)) from None
     except (OSError, ValueError, TypeError):
@@ -512,9 +523,6 @@ def _store_settings(values: dict, *, sample: bool = False) -> dict:
         _write(root, document)
         _tested_drafts.pop(root, None)
         (root / "sample").unlink(missing_ok=True)
-        from app.core.local_secrets import _atomic_write
-
-        _atomic_write(root / "live", b"1")
     return configured_providers()
 
 
@@ -723,25 +731,46 @@ def _sample_selected() -> bool:
 @router.post("/local/providers/sample")
 async def sample_provider(request: Request):
     await _settings_body(request)
-    temporary = None
+    from app.core.local_secrets import _atomic_write
+
     try:
         root = _root()
         with _locked(root):
-            with tempfile.NamedTemporaryFile(dir=root, delete=False) as stream:
-                temporary = Path(stream.name)
-                stream.write(b"1")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, root / "sample")
-            temporary = None
+            _atomic_write(root / "sample", b"1")
         return JSONResponse(_provider_view(), headers={"Cache-Control": "no-store"})
     except LocalProviderError as exc:
         raise HTTPException(422, str(exc)) from None
     except (OSError, ValueError):
         raise HTTPException(422, "Your sample settings could not be saved. Check your data folder permissions, then retry.") from None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+
+
+@router.post("/local/providers/models")
+async def list_provider_models(request: Request):
+    """List the account's choices without saving a draft or making an inference."""
+    from app.llm.founder_provider import compatible_provider_models
+    from llm_gateway.errors import ProviderCallError
+
+    if _sample_mode():
+        raise HTTPException(409, "Save your own AI settings before contacting a provider.")
+    try:
+        draft = _validated_settings(await _provider_body(request))
+        if draft.provider == "azure_openai":
+            raise HTTPException(422, "Enter the deployment name from your Azure resource.")
+        candidate = _candidate(draft, _model_document())
+        # Model discovery must also work before the founder has chosen a model.
+        candidate["models"].setdefault("chat", "discovery")
+        settings = _effective(draft.provider, {"providers": {draft.provider: candidate}})
+        if not _usable(settings):
+            raise HTTPException(422, "Enter the required service address and API key first.")
+        config = _provider_config(settings)
+        config.timeout_seconds = PROVIDER_PROBE_TIMEOUT_SECONDS
+        async with asyncio.timeout(PROVIDER_PROBE_TIMEOUT_SECONDS):
+            names = await compatible_provider_models(config, check_selected=False)
+    except LocalProviderError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (ProviderCallError, ValueError, RuntimeError, TimeoutError):
+        raise HTTPException(502, "Couldn’t list models. Check the connection or enter a model name.") from None
+    return JSONResponse({"models": (names or [])[:1000]}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/local/providers/test")

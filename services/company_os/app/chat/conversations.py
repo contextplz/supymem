@@ -6,6 +6,7 @@ import hashlib
 import json
 
 from sqlalchemy import and_, select, or_
+from app.core.local_mode import is_local
 from app.db.models import ChatConversation, ChatMessage, Venture
 from app.db.session import serialize_writes
 from app.state import db
@@ -95,6 +96,25 @@ def _venture(session, venture_id):
     return row
 
 
+def add_local_default(session, venture: Venture, owner_id: str) -> None:
+    """Only fresh ventures get this marker. Never infer ownership from earlier shared messages."""
+    if is_local():
+        session.flush([venture])
+        session.add(ChatConversation(id=new_id("cnv"), venture_id=venture.id, workspace_id=venture.workspace_id,
+            creator_person_id=owner_id, visibility="private", title="New chat",
+            creation_key=f"local-default:{venture.id}", created_at=venture.created_at, updated_at=venture.created_at))
+
+
+def _local_default(session, venture, actor):
+    if not is_local() or not actor:
+        return None
+    return session.scalar(select(ChatConversation).where(
+        ChatConversation.creation_key == f"local-default:{venture.id}",
+        ChatConversation.venture_id == venture.id, ChatConversation.workspace_id == venture.workspace_id,
+        ChatConversation.visibility == "private", ChatConversation.creator_person_id == actor,
+        ChatConversation.archived_at.is_(None)))
+
+
 def _legacy(session, venture, *, create=True):
     # Shared worker replies can join an existing write transaction.
     if create and session.get_bind().dialect.name == "postgresql":
@@ -118,7 +138,8 @@ def _legacy(session, venture, *, create=True):
 
 
 def _conversation(session, venture, conversation_id, actor, *, create=True):
-    row = session.get(ChatConversation, conversation_id) if conversation_id else _legacy(session, venture, create=create)
+    row = session.get(ChatConversation, conversation_id) if conversation_id else (
+        _local_default(session, venture, actor) or _legacy(session, venture, create=create))
     if (row is None or row.venture_id != venture.id or row.workspace_id != venture.workspace_id
             or (row.visibility == "private" and (not actor or row.creator_person_id != actor))):
         raise ValueError("chat_conversation_not_found")
@@ -178,6 +199,10 @@ def list_conversations(venture_id: str, *, current: str | None = None, archived:
         serialize_writes(session, key="chat-conversations:" + venture_id)
         venture = _venture(session, venture_id)
         legacy = _legacy(session, venture)
+        default = None if archived else _local_default(session, venture, actor)
+        included = {current} if current else set()
+        if default:
+            included.add(default.id)
         has_messages = select(ChatMessage.id).where(
             ChatMessage.venture_id == venture_id,
             or_(ChatMessage.conversation_id == ChatConversation.id,
@@ -188,18 +213,19 @@ def list_conversations(venture_id: str, *, current: str | None = None, archived:
             ChatConversation.workspace_id == venture.workspace_id,
             or_(ChatConversation.visibility == "legacy_shared", ChatConversation.creator_person_id == actor),
             ChatConversation.archived_at.is_not(None) if archived else ChatConversation.archived_at.is_(None),
-            or_(has_messages, ChatConversation.id == current),
+            or_(has_messages, ChatConversation.id.in_(included)),
         )
         rows = session.scalars(query.order_by(ChatConversation.pinned_at.is_not(None).desc(),
             ChatConversation.updated_at.desc(), ChatConversation.id.desc()).limit(100)).all()
-        if current and all(row.id != current for row in rows):
-            current_row = session.scalar(query.where(ChatConversation.id == current))
-            if current_row:
-                rows.append(current_row)
-                rows.sort(key=lambda row: (row.pinned_at is not None, row.updated_at, row.id), reverse=True)
+        missing = included.difference(row.id for row in rows)
+        if missing:
+            rows.extend(session.scalars(query.where(ChatConversation.id.in_(missing))))
+            rows.sort(key=lambda row: (row.pinned_at is not None, row.updated_at, row.id), reverse=True)
         items = [serialize(row) for row in rows]
         result = {"venture_id": venture_id, "workspace_id": venture.workspace_id, "actor_id": actor,
             "legacy_conversation_id": legacy.id, "items": items}
+        if default:
+            result["default_conversation_id"] = default.id
         session.commit()
         return result
 

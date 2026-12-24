@@ -115,7 +115,10 @@ def begin(meter) -> None:
     month = _month()
     with _database() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        if meter.model_binding is not None and connection.execute(
+        # A resumed private app revision must not pay for another call, even
+        # if the first process stopped before saving the generated source.
+        once = meter.model_binding is not None or (meter.purpose == "build.model" and meter.request_id)
+        if once and connection.execute(
             "SELECT 1 FROM calls WHERE workspace_id IS ? AND venture_id IS ? AND purpose = ? AND request_id = ?",
             (meter.workspace_id, meter.venture_id, meter.purpose, meter.request_id)).fetchone():
             raise CreditsUnavailable("You already started this request. Check your task result before trying again.")

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, authenticatedFetch } from "@/lib/client";
+import { saveBlob } from "@/lib/saveBlob";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
 import type { PageBuilderProfile } from "@/lib/pageBuild";
 
@@ -119,23 +120,22 @@ export function LocalSiteControls({ ventureId, appId, buildId, selection, savedP
     if (!controller || controller.signal.aborted || flight.current || !canExport) return;
     flight.current = true;
     setBusy(true); setError("");
+    const current = () => scope.current === controller && !controller.signal.aborted;
     try {
       const query = source ? `?job_id=${encodeURIComponent(source.job_id)}&variant=${source.variant}` : "";
       const path = `${base}/export.${kind === "zip" ? "zip" : "html"}${query}`;
       const response = await authenticatedFetch(path, { signal: controller.signal });
       if (!response.ok) {
         const message = failure(await response.json());
-        if (!controller.signal.aborted) setError(message);
+        if (current()) setError(message);
         return;
       }
       const blob = await response.blob();
-      if (controller.signal.aborted || scope.current !== controller) return;
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url; anchor.download = kind === "zip" ? "landing-page.zip" : "landing.html";
-      anchor.click(); URL.revokeObjectURL(url);
-    } catch { if (!controller.signal.aborted) setError("Open Website and build your page before exporting, then retry."); }
-    finally { if (!controller.signal.aborted && scope.current === controller) { flight.current = false; setBusy(false); } }
+      if (!current()) return;
+      const saved = await saveBlob(blob, kind === "zip" ? "landing-page.zip" : "landing.html", current);
+      if (!saved && current()) setError("Could not save your page. Check available disk space and try exporting again.");
+    } catch { if (current()) setError("Could not export your page. Try exporting again from Website."); }
+    finally { if (current()) { flight.current = false; setBusy(false); } }
   }
 
   return <section id="local-publishing" aria-label="Your publishing account">

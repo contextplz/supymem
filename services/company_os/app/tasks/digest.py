@@ -83,7 +83,7 @@ def _receipt(session, task, step):
             raise ValueError("digest_checkpoint_unavailable")
         receipt = skills.verify_result(session, step.skill, {**json.loads(step.inputs_json), "_job_id": job.id},
             workspace_id=task.workspace_id, venture_id=task.venture_id)
-    elif step.skill == "tasks.waitlist_summary":
+    elif step.skill in {"tasks.waitlist_summary", "tasks.founder_review"}:
         from app.tasks.reports import verify_report
         receipt = verify_report(session, task_id=task.id, run_id=step.run_id,
             workspace_id=task.workspace_id, venture_id=task.venture_id)

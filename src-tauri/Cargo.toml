@@ -44,6 +44,9 @@ uuid = { version = "1", features = ["v4"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 
+[target.'cfg(windows)'.dependencies]
+dunce = "1"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

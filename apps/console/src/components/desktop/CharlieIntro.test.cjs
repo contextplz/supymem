@@ -23,76 +23,25 @@ const mascotMocks = { "@/components/primitives/ErrorNotice": { ErrorNotice: "p" 
 const flush = async () => { for (let count = 0; count < 20; count++) await Promise.resolve(); };
 const elements = node => !node || typeof node !== "object" ? [] : [node, ...[node.props?.children].flat(5).flatMap(elements)];
 
-test("local welcome shows your on-device explanation and real swing without requesting voice across domains", async () => {
-  for (const domain of ["industrial maintenance teams", "neighborhood cooking clubs"]) {
-    for (const reduced of [false, true]) {
-      const effects = [], mounts = [], requests = [], choices = [];
-      let disposed = 0;
-      const jsx = (type, props) => {
-        if (props?.ref) props.ref.current = {style: {}, appendChild() {}};
-        return {type, props};
-      };
-      const {CharlieIntroWelcome} = compiled("CharlieIntro.tsx", {
-        ...mascotMocks,
-        react: {useRef: current => ({current}), useEffect: run => effects.push(run)},
-        "react/jsx-runtime": {jsx, jsxs: jsx},
-        "@/lib/client": {api: url => {requests.push(url); throw new Error("No voice key");}},
-        "@/lib/desktop": {}, "@/lib/controlOutcome": {}, "@/lib/usageControl": {},
-        "@/lib/charlieGreeting": helpers, "./CharlieIntro.module.css": {default: {}},
-        "@/lib/mascotPlayer.js": {mountMascot: async (_host, motion, size) => {
-          mounts.push({motion, size});
-          return {setState() {}, dispose: () => {disposed++;}};
-        }},
-      });
-      global.window = {matchMedia: () => ({matches: reduced})};
-      const tree = CharlieIntroWelcome({onConnect: () => choices.push(domain)});
-      const nodes = elements(tree);
-      const cleanup = effects.map(run => run());
-      await flush();
-      assert.deepEqual(mounts, [{motion: reduced, size: 320}]);
-      assert.ok(nodes.some(node => node.type === "img" && node.props.src === "/charlie/poster.png"));
-      const description = nodes.find(node => node.type === "p").props.children;
-      assert.match(description, /Supymem.*your machine/);
-      assert.match(description, /your.*keys/);
-      assert.equal(description.split(/[.!?]+/).filter(sentence => sentence.trim()).length, 2);
-      assert.doesNotMatch(description, /Voice unavailable|\u2014/);
-      assert.equal(tree.props.style.colorScheme, "light");
-      assert.ok(nodes.some(node => node.props?.role === "dialog" && node.props["aria-modal"] === true));
-      const buttons = nodes.filter(node => node.type === "button");
-      assert.equal(buttons.length, 1);
-      assert.equal(buttons[0].props.children, "Connect a model");
-      buttons[0].props.onClick();
-      assert.deepEqual(choices, [domain]);
-      assert.deepEqual(requests, []);
-      cleanup.forEach(stop => stop?.());
-      assert.equal(disposed, 1);
-    }
-  }
-});
-
-test("local welcome disposes a mascot that finishes loading after you leave", async () => {
-  let resolve, cleanup;
-  let disposed = 0;
-  const jsx = (type, props) => {
-    if (props?.ref) props.ref.current = {};
-    return {type, props};
-  };
+test("desktop setup explains the model choice and works without optional artwork or voice", () => {
+  let connected = false;
+  const jsx = (type, props) => ({type, props});
   const {CharlieIntroWelcome} = compiled("CharlieIntro.tsx", {
-    ...mascotMocks,
-    react: {useRef: current => ({current}), useEffect: run => {cleanup = run;}},
-    "react/jsx-runtime": {jsx, jsxs: jsx}, "@/lib/client": {}, "@/lib/desktop": {},
-    "@/lib/controlOutcome": {}, "@/lib/usageControl": {}, "@/lib/charlieGreeting": helpers,
-    "./CharlieIntro.module.css": {default: {}},
-    "@/lib/mascotPlayer.js": {mountMascot: () => new Promise(done => {resolve = done;})},
+    ...mascotMocks, react: {}, "react/jsx-runtime": {jsx, jsxs: jsx},
+    "@/lib/client": {}, "@/lib/desktop": {}, "@/lib/controlOutcome": {}, "@/lib/usageControl": {},
+    "@/lib/charlieGreeting": helpers, "./CharlieIntro.module.css": {default: {}},
   });
-  global.window = {matchMedia: () => ({matches: false})};
-  CharlieIntroWelcome({onConnect() {}});
-  const stop = cleanup();
-  await flush();
-  stop();
-  resolve({dispose: () => {disposed++;}});
-  await flush();
-  assert.equal(disposed, 1);
+  const tree = CharlieIntroWelcome({onConnect: () => { connected = true; }, sampleEntry: jsx("button", {children: "Sample"})});
+  const nodes = elements(tree);
+  assert.equal(tree.props.role, "dialog");
+  assert.ok(nodes.some(node => node.props.id === tree.props["aria-labelledby"] && node.type === "h1"));
+  const description = nodes.find(node => node.type === "p");
+  assert.equal(description.props.id, tree.props["aria-describedby"]);
+  assert.match(description.props.children, /experiment results.*computer.*model receives/);
+  const buttons = nodes.filter(node => node.type === "button");
+  assert.deepEqual(buttons.map(button => button.props.children), ["Connect a model", "Sample"]);
+  buttons[0].props.onClick();
+  assert.equal(connected, true);
 });
 
 test("missing exported artwork and demo media leave your controls usable in unrelated domains", async () => {
@@ -112,7 +61,7 @@ test("missing exported artwork and demo media leave your controls usable in unre
     const intro = harness([{ok: true, status: 200, data: {text: `You help ${domain}`, greeted_at: null}}]);
     try {
       await intro.settle();
-      const trees = [dock.CharlieFace({}), dock.CharlieMascot({}), guide.CapabilityGuide({ventureId: domain}), intro.render()];
+      const trees = [dock.CharlieFace({}), guide.CapabilityGuide({ventureId: domain}), intro.render()];
       for (const tree of trees) for (const image of elements(tree).filter(node => node.type === "img")) {
         const target = {style: {}};
         assert.equal(typeof image.props.onError, "function", `${domain}: ${image.props.src}`);
@@ -131,7 +80,8 @@ test("missing exported artwork and demo media leave your controls usable in unre
     const html = readFileSync(path.join(root, file), "utf8");
     if (file.startsWith("src-tauri/")) {
       assert.doesNotMatch(html, /\bonerror=/);
-      assert.doesNotMatch(html, /\burl\s*\(|<(?:img|script|link)\b/i);
+      assert.doesNotMatch(html, /https?:|<(?:img|script|link)\b/i);
+      assert.match(html, /url\("\.\/logo\.png"\)/);
       assert.match(html, /role="status"[^>]*>Your app is getting ready/);
       assert.match(html, /quit and reopen your app to retry/i);
     }
@@ -340,7 +290,7 @@ function harness(results = [{ok: true, status: 200, data: {text: "Hey Ada", gree
 }
 
 test("local setup owns the silent welcome while only hosted desktop requests the spoken intro across domains", async () => {
-  const {CharlieMascot} = compiled("../chat/CharlieDock.tsx", {
+  const {CharlieFace} = compiled("../chat/CharlieDock.tsx", {
     react: {useRef: () => ({current: null}), useEffect() {}},
     "react/jsx-runtime": {jsx: (type, props) => ({type, props}), jsxs: (type, props) => ({type, props})},
     "next/link": {}, "@/lib/founderUI": {}, "@/lib/charlieMascot": {}, "./CharlieDock.module.css": {default: {}},
@@ -354,7 +304,7 @@ test("local setup owns the silent welcome while only hosted desktop requests the
         assert.equal(h.nodes().some(node => node.props?.role === "dialog"), enabled, `${text}: local=${local}, desktop=${desktop}`);
         assert.equal(h.calls.filter(call => call.url.endsWith("/audio")).length, enabled ? 1 : 0);
         assert.deepEqual(h.audioCalls, []);
-        assert.ok(elements(CharlieMascot({})).some(node => node.type === "img" && node.props.src === "/charlie/poster.png"));
+        assert.ok(elements(CharlieFace({})).some(node => node.type === "img" && node.props.src === "/charlie/charlie-mark.png"));
         if (!enabled) {
           await h.reconnect(); await h.change();
           assert.equal(h.nodes().length, 0);

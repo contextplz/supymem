@@ -191,6 +191,29 @@ def test_collection_error_and_duplicates_fail_closed(monkeypatch):
             shards.collect_nodeids([sys.executable, "-m", "pytest"], PATHS, EXTRA)
 
 
+def test_public_shard_reports_failures_before_an_interrupted_summary(tmp_path):
+    import shlex
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/public-ci.yml").read_text())
+    step = next(s for s in workflow["jobs"]["python"]["steps"] if s.get("name") == "Local SQLite unit shard")
+    flags = next(arg for arg in shlex.split(step["run"]) if arg.startswith("--run-args="))
+    script = Path("scripts/ci_pytest_shard.py")
+    (tmp_path / "scripts").mkdir()
+    shutil.copyfile(ROOT / script, tmp_path / script)
+    (tmp_path / "test_sample.py").write_text(
+        "import os\n"
+        "def test_a_pass(): pass\n"
+        "def test_b_fail(): assert False\n"
+        "def test_c_interrupt(): os._exit(21)\n"
+    )
+    result = subprocess.run([sys.executable, str(script), "--splits", "1", "--group", "1",
+                             flags, "--", "test_sample.py"], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 21, result.stdout + result.stderr
+    assert "3 collected; shard 1/1 runs 3" in result.stdout
+    assert "test_a_pass" not in result.stdout
+    assert "FAILED test_sample.py::test_b_fail (call," in result.stdout
+
+
 def test_successful_empty_shard_attests_full_collection(evidence, monkeypatch):
     ids = [next(i for i in IDS if shards.assign_group(i, 3) != 0)]
     monkeypatch.setattr(shards, "collect_nodeids", lambda *args: ids)

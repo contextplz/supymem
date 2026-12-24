@@ -192,6 +192,7 @@ def test_explicit_private_first_page_request_does_not_route_to_a_rewrite(monkeyp
 
 @pytest.mark.parametrize("audience", ["maintenance managers at regional mills with 200 to 500 employees",
                                        "parents organizing hiking trips with children aged 6 to 12"])
+@pytest.mark.usefixtures("founder_conversation")
 def test_pending_customer_question_accepts_addressed_audience_answers(env, audience):
     import json
 
@@ -421,6 +422,16 @@ def env(tmp_path, monkeypatch):
         made = client.post("/ventures", json={"raw_idea": "a lobby lock waitlist for apartment buildings"})
         assert made.status_code == 201, made.text
         yield client, made.json()["id"], made.json()["workspace_id"]
+
+
+@pytest.fixture()
+def founder_conversation(env):
+    """Direct test writes and HTTP messages must share the founder's conversation."""
+    from tests.company_os_harness import founder_chat
+
+    client, vid, _ = env
+    with founder_chat(client.get(f"/ventures/{vid}/chat/conversations").json()):
+        yield
 
 
 def _chat(client, vid, text):
@@ -937,6 +948,7 @@ def _saved_clarification(env, *, chat_entry, question="What do landlords use tod
     ("An app that helps families plan accessible holidays", "parents planning holidays",
      "I don't know, maybe parents planning holidays could try it first because they need accessible activities?"),
 ])
+@pytest.mark.usefixtures("founder_conversation")
 def test_tentative_question_mark_reply_is_saved_as_the_pending_answer(env, monkeypatch, idea, audience, answer):
     from sqlalchemy import select
     from app.chat.idea_bridge import pending_question
@@ -978,6 +990,7 @@ def test_tentative_question_mark_reply_is_saved_as_the_pending_answer(env, monke
     ("A photo-sharing app for hiking clubs", "hiking club members",
      "text 40 users of hiking clubs in Porto today", "don't automate"),
 ])
+@pytest.mark.usefixtures("founder_conversation")
 def test_filler_prefixed_requests_never_answer_a_pending_gstack_question(env, monkeypatch, idea, audience, command, guard_copy):
     from sqlalchemy import select
     from app.chat.idea_bridge import pending_question
@@ -1052,6 +1065,7 @@ def test_filler_prefixed_requests_never_answer_a_pending_gstack_question(env, mo
     ("They use paper notebooks and call tenants one at a time", True),
     ("We currently track tenant requests in Excel and send reminders by email", True),
 ])
+@pytest.mark.usefixtures("founder_conversation")
 def test_only_plausible_messages_answer_the_saved_question(env, monkeypatch, text, is_answer):
     from sqlalchemy import select
 
@@ -1158,6 +1172,7 @@ def test_task_edit_replies_translate_display_text_not_stored_values(env, monkeyp
 
 
 @pytest.mark.parametrize("question", ["What do warehouse operators use today?", "What do parents use to plan dinners?"])
+@pytest.mark.usefixtures("founder_conversation")
 def test_nonsense_answer_parks_the_question_without_saving_junk(env, monkeypatch, question):
     client, vid, _ = env
     from app.chat.idea_bridge import pending_question
@@ -1173,6 +1188,7 @@ def test_nonsense_answer_parks_the_question_without_saving_junk(env, monkeypatch
 
 
 @pytest.mark.parametrize("question", ["What do warehouse operators use today?", "What do parents use to plan dinners?"])
+@pytest.mark.usefixtures("founder_conversation")
 def test_nonsense_answer_parks_even_when_question_is_not_pending_in_idea_bridge(env, question):
     client, vid, _ = env
     from app.chat.idea_bridge import pending_question
@@ -1238,6 +1254,7 @@ def test_reported_calls_keep_the_founders_dollar_amount_without_a_card(env, extr
 
 @pytest.mark.parametrize("audience,amount", [("independent repair shops", "$29/month"), ("weekend hikers", "$11/month")])
 @pytest.mark.parametrize("followup", ["yes, log the results", "log them"])
+@pytest.mark.usefixtures("founder_conversation")
 def test_log_followup_records_the_previous_message_not_nothing(env, extracted, audience, amount, followup):
     client, vid, _ = env
     _open_experiment(vid, f"{audience} would pay {amount} for timely reminders")
@@ -1537,3 +1554,50 @@ def test_authenticated_actions_pass_the_resolved_local_actor(env, monkeypatch, o
     with pytest.raises(HTTPException):
         asyncio.run(execute_action(venture_id, "gtm.status", payload={"show_saved": True}, actor_subject="usr_action_outsider"))
     assert actors == [subject_person_id(None)]
+
+
+def test_example_worksheet_keeps_derived_amounts_only_for_current_synthetic_request():
+    load_company_os_app()
+    from types import SimpleNamespace
+    from app.chat.router import scrub_hallucinations
+
+    ctx = SimpleNamespace(governance={"autonomy": "L1"}, website={})
+    request = "Reconcile these three synthetic cases. Billed $576, allowed $560."
+    body = "Overcharge $16. No proof for $80.\n\n```csv\ncode,USD\nL1,$80\nL2,$16.00\nL3,$0\n```"
+    result = scrub_hallucinations(body, ctx, request, request=request)
+    assert result.endswith(body) and "Illustrative" in result
+    for current in ("What did we earn?", "We sell synthetic fabrics.", "Reconcile actual invoices"):
+        assert "$16" not in scrub_hallucinations(body, ctx, request, request=current)
+    assert "$16" not in scrub_hallucinations("Your platform usage costs $16.", ctx, request, request=request)
+    assert "I published" not in scrub_hallucinations("I published this. " + body, ctx, request, request=request)
+    mixed = "| Amount |\n| $16 |\n\nYour platform usage costs $975."
+    result = scrub_hallucinations(mixed, ctx, request, request=request)
+    assert "$16" in result and "$975" not in result
+
+
+def test_financial_worksheet_survives_reply_and_history_formatting():
+    load_company_os_app()
+    from app.chat.store import _clean
+    from app.chat.idea_bridge import written_request
+    from app.org.characters import stamp_speaker
+
+    csv = "```csv\nshipment,proof,billed,remedy\nL2,yes,576,16 credit\nTOTAL,,576,\n```"
+    text = "576.00 − 560.00 = 16.00.\n\n" + csv + "\n\nThis uses 3 credits."
+    saved = _clean(stamp_speaker(text, None), assistant=True)
+    assert csv in saved
+    assert "576.00 - 560.00 = 16.00" in saved
+    assert "3 credits" not in saved
+    assert written_request("Please correct the freight worksheet. Recalculate using the same rules.")
+    assert not written_request("Please correct my audience.")
+
+
+def test_example_worksheet_explains_decimal_csv_in_dollars():
+    load_company_os_app()
+    from types import SimpleNamespace
+    from app.chat.router import scrub_hallucinations
+
+    ctx = SimpleNamespace(governance={"autonomy": "L1"}, website={})
+    request = "Recompute these synthetic shipments. Base $400 plus 20% fuel. $450 fee for 50 bills."
+    body = "```csv\nshipment,overcharge_usd\nL2,16.00\n```\n$576 - $560 = $16. Fuel $96. Break-even $9 per bill."
+    result = scrub_hallucinations(body, ctx, request, request=request)
+    assert result.endswith(body) and "Illustrative" in result

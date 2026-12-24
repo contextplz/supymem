@@ -187,10 +187,14 @@ def test_readiness_sync_with_failed_work_and_saved_next_moves(env, monkeypatch, 
         assert readiness.sync(env)["opened"] == 2
         assert readiness.sync(env) == {"opened": 0, "resolved": 0}
         card = next_moves.compose(env)
+        # The pivot is already in history. Show it again only when the founder asks.
+        assert "recommendation" not in card
         if is_local():
-            assert isinstance(card["recommendation"], dict) and card["recommendation"]["id"]
-        else:
-            assert "recommendation" not in card
+            assert card["actions"][0]["action"] == "gtm.status"
+            assert recommendation["id"] and recommendation["action"] == "experiment.review"
+            requested = next_moves.compose(env, requested=True)
+            assert requested["recommendation"] == recommendation
+            assert any(move.get("action") == recommendation["action"] for move in requested["actions"])
         assert {"saved_next_moves", "saved_nudge"} <= {message["id"] for message in list_messages(env)}
     assert not caplog.records
     assert {request["blocking_ref"] for request in service.list_open(env)} == {"setup:gmail", "setup:send"}

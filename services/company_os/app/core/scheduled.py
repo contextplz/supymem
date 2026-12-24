@@ -81,22 +81,21 @@ def authorize_founder(payload):
 
 def claim_founder(kind, payload):
     from app.inbox import store
-    from app.core.ratelimit import RateLimitedJob
+    from app.core.ratelimit import ScheduledBusy
     store.ensure_schema(db().kw["bind"])
     with db()() as session:
         store.lock(session, payload["founder_id"])
         row = store.state(session, payload["founder_id"], payload["workspace_id"])
         values = json.loads(row.data_json)
         state = values.setdefault("scheduled_jobs", {}).setdefault(kind, {})
+        if payload.get("window") and state.get("checkpoint", "") >= payload["window"]:
+            return None
         moment = store.naive()
         until = store.naive(datetime.fromisoformat(state["lease_until"])) if state.get("lease_until") else moment
         if until > moment:
-            wait = (until - moment).total_seconds()
-            error = RateLimitedJob(min(5, math.ceil(wait)))
-            error.args = ("scheduled_founder_busy",)
-            raise error
-        if payload.get("window") and state.get("checkpoint", "") >= payload["window"]:
-            return None
+            # A newer tick can still run as soon as the owner finishes. When this
+            # one wakes, a newer successful checkpoint will supersede it.
+            raise ScheduledBusy(math.ceil((until - moment).total_seconds()))
         token = new_id("sfj")
         state.update(lease_id=token, lease_until=(moment + timedelta(minutes=15)).isoformat())
         store.save(row, values)

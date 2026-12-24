@@ -192,7 +192,46 @@ pub fn ensure_venture_workspace(
     venture_id: &str,
     folder_name: Option<&str>,
 ) -> Result<PathBuf, String> {
-    ensure_in(&projects_root(), data_dir, venture_id, folder_name)
+    let projects = projects_root();
+    if crate::local_stack::is_local() {
+        return existing_local_workspace(&projects, data_dir, venture_id, folder_name);
+    }
+    ensure_in(&projects, data_dir, venture_id, folder_name)
+}
+
+// Match desktop_runtime.paths.venture_workspace_root. A venture's app and its
+// landing page have different slugs, even when the last-opened record is shared.
+fn local_workspace_root(projects: &Path, data_dir: &Path, slug: &str) -> Result<PathBuf, String> {
+    if slug.is_empty() || slug.len() > 64 || slugify(slug) != slug {
+        return Err("Open Builds and retry loading your reviewed project folder.".into());
+    }
+    match std::fs::symlink_metadata(projects.join(slug)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(data_dir.join("workspaces")),
+        Err(_) => Err("Check access to your project folder and refresh Builds.".into()),
+        Ok(_) => Ok(projects.to_owned()),
+    }
+}
+
+fn existing_local_workspace(
+    projects: &Path,
+    data_dir: &Path,
+    venture_id: &str,
+    slug: Option<&str>,
+) -> Result<PathBuf, String> {
+    let missing = "Your project folder is not ready. Open Builds and refresh your build.";
+    if !valid_venture_id(venture_id) { return Err(missing.into()); }
+    let (root, cwd) = if let Some(slug) = slug {
+        let root = local_workspace_root(projects, data_dir, slug)?;
+        let cwd = root.join(slug);
+        (root, cwd)
+    } else {
+        let cwd = read_remembered_path(data_dir, venture_id).ok_or(missing)?;
+        let root = if cwd.parent() == Some(projects) { projects.to_owned() } else { data_dir.join("workspaces") };
+        (root, cwd)
+    };
+    validate_workspace(&root, &cwd, venture_id)?;
+    if !cwd.is_dir() || !marker_path(&cwd).is_file() { return Err(missing.into()); }
+    Ok(cwd)
 }
 
 fn ensure_in(
@@ -209,11 +248,10 @@ fn ensure_in(
 }
 
 pub fn ensure_reviewed_workspace(data_dir: &Path, venture_id: &str, workspace_slug: &str) -> Result<PathBuf, String> {
-    if !valid_venture_id(venture_id)
-        || slugify(workspace_slug) != workspace_slug || workspace_slug.is_empty() || workspace_slug.len() > 64 {
+    if !valid_venture_id(venture_id) {
         return Err("Open Builds and retry loading your reviewed project folder.".into());
     }
-    let root = projects_root();
+    let root = local_workspace_root(&projects_root(), data_dir, workspace_slug)?;
     ensure_at(&root, data_dir, venture_id, root.join(workspace_slug))
 }
 
@@ -230,7 +268,7 @@ fn ensure_at(root: &Path, data_dir: &Path, venture_id: &str, cwd: PathBuf) -> Re
 }
 
 fn validate_workspace(root: &Path, cwd: &Path, venture_id: &str) -> Result<(), String> {
-    let next_step = "Your project folder could not be verified. Open Builds, select your venture's result folder, and move it back under Documents/Supymem/ventures without links before retrying.";
+    let next_step = "Your project folder could not be verified. Restore the original folder without links, then refresh Builds.";
     if cwd.parent() != Some(root) { return Err(next_step.into()); }
     for path in cwd.ancestors() {
         match std::fs::symlink_metadata(path) {
@@ -280,14 +318,18 @@ fn macos_editor_command(bundle: &Path, cwd: &Path) -> Command {
     command
 }
 
-pub fn editor_command(app: &str, cwd: &Path) -> Option<Command> {
+pub const PROJECT_EDITORS: [&str; 2] = ["Cursor", "Visual Studio Code"];
+
+pub fn editor_path(app: &str) -> Option<PathBuf> {
+    if !PROJECT_EDITORS.contains(&app) {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         let bundle = format!("{app}.app");
         let roots = [Some(PathBuf::from("/Applications")), dirs::home_dir().map(|home| home.join("Applications"))];
-        let bundle = roots.into_iter().flatten().map(|root| root.join(&bundle))
-            .find(|path| path.is_absolute() && path.is_dir())?;
-        Some(macos_editor_command(&bundle, cwd))
+        roots.into_iter().flatten().map(|root| root.join(&bundle))
+            .find(|path| path.is_absolute() && path.is_dir())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -312,6 +354,16 @@ pub fn editor_command(app: &str, cwd: &Path) -> Option<Command> {
             ["/usr/bin", "/usr/local/bin"].into_iter().map(|root| Path::new(root).join(bin))
                 .find(|path| path.is_file())?
         };
+        Some(launcher)
+    }
+}
+
+pub fn editor_command(app: &str, cwd: &Path) -> Option<Command> {
+    let launcher = editor_path(app)?;
+    #[cfg(target_os = "macos")]
+    { Some(macos_editor_command(&launcher, cwd)) }
+    #[cfg(not(target_os = "macos"))]
+    {
         let mut command = editor_launch_command(&launcher);
         command.arg(cwd);
         Some(command)
@@ -327,8 +379,13 @@ pub fn read_venture_landing(
         return Err("Open Builds, select your venture, then retry its local preview.".into());
     }
     let root = projects_root();
-    let cwd = resolve_in(&root, data_dir, venture_id, folder_name);
-    validate_workspace(&root, &cwd, venture_id)?;
+    let cwd = if crate::local_stack::is_local() {
+        existing_local_workspace(&root, data_dir, venture_id, folder_name)?
+    } else {
+        let cwd = resolve_in(&root, data_dir, venture_id, folder_name);
+        validate_workspace(&root, &cwd, venture_id)?;
+        cwd
+    };
     if !cwd.is_dir() {
         return Err("Your project folder is not ready yet. Open Builds and start your requested build, then retry the preview.".into());
     }
@@ -481,6 +538,17 @@ pub fn safe_preview_file(root: &Path, req_path: &str) -> Option<std::path::PathB
 mod tests {
     use super::*;
 
+    #[test]
+    fn project_editors_only_open_known_installed_apps() {
+        let workspace = Path::new("/tmp/warehouse ü");
+        for name in ["Terminal", "Finder", "codex", "/Applications/Cursor", "../Cursor", "Cursor.app"] {
+            assert!(editor_command(name, workspace).is_none());
+        }
+        for name in PROJECT_EDITORS {
+            assert_eq!(editor_path(name).is_some(), editor_command(name, workspace).is_some());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn editor_launch_uses_system_open_and_drops_inherited_credentials() {
@@ -558,6 +626,43 @@ mod tests {
         let again = resolve_in(&projects, &data, "ven_rq", Some("Other"));
         assert_eq!(again, cwd);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn open_local_build_uses_the_exact_worker_directory_without_creating_or_repointing_it() {
+        let tmp = scratch();
+        let data = tmp.join("data");
+        let projects = tmp.join("projects");
+        let primary = data.join("workspaces/dispatch-console");
+        let site = projects.join("dispatch-site");
+        let id = "ven_dispatch";
+        for dir in [&primary, &site] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(marker_path(dir), id).unwrap();
+            std::fs::write(dir.join("index.html"), "keep").unwrap();
+        }
+        remember_workspace(&data, id, &site).unwrap();
+        let open = |slug| existing_local_workspace(&projects, &data, id, slug);
+        assert_eq!(open(Some("dispatch-console")).unwrap(), primary);
+        assert!(!projects.join("dispatch-console").exists());
+        assert_eq!(open(Some("dispatch-site")).unwrap(), site);
+        assert_eq!(open(None).unwrap(), site);
+        assert!(open(Some("unstarted")).is_err());
+        assert!(!data.join("workspaces/unstarted").exists());
+        assert!(!projects.join("unstarted").exists());
+        assert!(open(Some("../dispatch-console")).is_err());
+        std::fs::write(marker_path(&primary), "ven_other").unwrap();
+        assert!(open(Some("dispatch-console")).is_err());
+        assert_eq!(std::fs::read_to_string(primary.join("index.html")).unwrap(), "keep");
+        assert_eq!(read_remembered_path(&data, id).unwrap(), site);
+        std::fs::create_dir_all(projects.join("empty")).unwrap();
+        assert!(open(Some("empty")).is_err());
+        assert!(!projects.join("empty/.supymem-venture").exists());
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(&site, data.join("workspaces/linked")).unwrap();
+            assert!(open(Some("linked")).is_err());
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

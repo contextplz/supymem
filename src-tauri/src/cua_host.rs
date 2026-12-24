@@ -21,6 +21,7 @@ pub struct CuaTaskHost {
     socket: PathBuf,
 }
 
+#[cfg(test)]
 fn manifest(pid: u32, window_id: u32) -> Result<String, String> {
     manifest_surfaces(&[(pid, window_id)])
 }

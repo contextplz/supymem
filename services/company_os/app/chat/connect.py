@@ -52,8 +52,32 @@ def gmail_status(brief: dict[str, Any]) -> str:
     return text
 
 
+def _local_mail_setup() -> dict[str, Any]:
+    """Describe saved settings and permissions without opening a mailbox."""
+    from app.core.local_capabilities import capability
+
+    states = {"off": "Off", "needs_setup": "Needs setup", "ready": "Allowed"}
+    lines = []
+    try:
+        permissions = [capability(name) for name in ("read_replies", "send_email")]
+    except Exception as exc:
+        raise ConnectionStatusUnavailable(exc) from exc
+    for item in permissions:
+        details = " · Add " + ", ".join(item["missing"]) if item["missing"] else ""
+        lines.append(f"**{item['title']}** · {states[item['state']]}{details}")
+    lines.append("In Your mail account, choose Gmail, Outlook or Other. "
+                 "Use Test incoming mail or Test outgoing mail to check each sign-in. "
+                 "I haven’t read or sent any messages for this check.")
+    return {"kind": "navigation", "body_md": "\n\n".join(lines), "citations": [], "actions": [
+        {"label": "Open mail settings", "href": "/settings/local#smtp-title", "style": "primary"},
+        {"label": "Review permissions", "href": "/settings/local/capabilities", "style": "ghost"},
+    ]}
+
+
 def gmail_status_reply(venture_id: str, brief: dict[str, Any]) -> dict[str, Any]:
     try:
+        if is_local():
+            return _local_mail_setup()
         body = gmail_status(brief)
     except ConnectionStatusUnavailable as exc:
         from app.chat.recovery import founder_failure
@@ -114,6 +138,8 @@ def service_from(text: str) -> str | None:
     for slug, (_, pat) in _services().items():
         if re.search(rf"(?:{pat})", text or "", re.I):
             return slug
+    if is_local() and re.search(r"\b(?:connect|link|set up) (?:my |our )?(?:e-?mail|mail|outlook|imap|smtp)[.!?]*$", text or "", re.I):
+        return "gmail"
     return None
 
 
@@ -355,6 +381,8 @@ def handle(venture_id: str, text: str) -> dict[str, Any]:
 
     if reason := unavailable_message("connections", "smtp" if is_local() and slug == "gmail" else slug or ""):
         return {"kind": "text", "body_md": reason, "actions": [], "citations": []}
+    if is_local() and slug == "gmail":
+        return gmail_status_reply(venture_id, {})
     open_page = {"label": f"Open {nav.label('connections')}", "href": nav.path("connections", venture_id), "style": "ghost"}
     if slug is None:
         names = ", ".join(n for k, (n, _) in _services().items()
@@ -399,8 +427,6 @@ def handle(venture_id: str, text: str) -> dict[str, Any]:
                 safety="I could not confirm whether this account is connected. Check Connections before reconnecting.")
         if connected:
             shared = " Your Gmail connection works across all ventures you own, with one daily limit of 15 emails including follow-ups." if slug == "gmail" else ""
-            if is_local() and slug == "gmail":
-                shared = " Your email uses your saved SMTP settings. Open Find customers to request outreach."
             if multi:
                 shared = " You can manage your inboxes and default sender in Connections."
             return {"kind": "text", "citations": [], "actions": [{**open_page, "style": "ghost"},
@@ -414,12 +440,6 @@ def handle(venture_id: str, text: str) -> dict[str, Any]:
 
     started = hub.connect_provider(wid, slug, **options)
     url = started.get("redirect_url") or started.get("authorize_url")
-    if is_local() and slug == "gmail" and not url:
-        message = ("Your email is connected through your saved SMTP settings. Open Find customers and ask me to send your reviewed outreach."
-                   if started.get("ok") else "Your email could not be connected. Open Settings > Keys and connections > Your mail account, check your SMTP host, sender email and mail app password, then retry.")
-        return {"kind": "text" if started.get("ok") else "navigation", "citations": [],
-                "actions": [{"label": "Open Keys and connections", "href": "/settings/local", "style": "ghost"}],
-                "body_md": message}
     if is_local() and (started.get("ok") is False or not started.get("ok") and not url):
         from app.connections import local_config
         from app.secrets.detect import looks_like_secret
@@ -479,8 +499,8 @@ def status(venture_id: str) -> dict[str, Any]:
                 and (not connection.get("connected") or not connection.get("configured", True))):
             ready = bool(connection.get("ready") or connection.get("ok"))
             if slug == "smtp":
-                next_step = ("Your email settings are saved. Use Send test email on Keys and connections to check delivery." if ready
-                    else connection.get("hint") or "Add your email server, sender and password on Keys and connections, then use Send test email.")
+                next_step = ("Your outgoing settings are saved. Use Test outgoing mail to check sign-in." if ready
+                    else connection.get("hint") or "Add your outgoing mail details on Keys and connections.")
             elif ready:
                 next_step = "Your settings are saved. Review them on Keys and connections before connecting your apps."
             else:
@@ -494,7 +514,8 @@ def status(venture_id: str) -> dict[str, Any]:
                 if fields and "connected_apps" in missing:
                     next_step += " " + local_config.blocked_message("connected_apps")
             lines.append(f"- **{name}**: {'Configured' if ready else 'Needs setup'}. {next_step}")
-            actions.append({"label": f"{'Review' if ready else 'Set up'} {name}", "href": "/settings/local", "style": "ghost"})
+            actions.append({"label": f"{'Review' if ready else 'Set up'} {name}",
+                            "href": "/settings/local#smtp-title" if slug == "smtp" else "/settings/local", "style": "ghost"})
             continue
         if slug == "gmail" and connection.get("multi_gmail_v1"):
             for account in connection.get("accounts") or []:

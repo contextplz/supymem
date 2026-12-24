@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
-import { CharlieMascot } from "@/components/chat/CharlieDock";
+import { CharlieFace } from "@/components/chat/CharlieDock";
 import { CharlieIntroWelcome } from "@/components/desktop/CharlieIntro";
 import { installedModelsMessage, localProviders, providerConfigured, providerInstructions, providerModels, saveProvider, testProvider, trySampleMode, type LocalProvider } from "./localProviders";
 import { LocalSettings } from "../settings/local/LocalSettings";
+import { ModelChooser } from "./ModelChooser";
 import { waitForChatRequest } from "@/lib/chatStop";
 import { api, apiLive } from "@/lib/client";
 import type { LocalSection, SettingsCatalog } from "../settings/local/sections";
@@ -272,7 +273,7 @@ export function LocalSetup({ error: initialError = "", onConfigured }: { error?:
 
   return (
     <main style={{ maxWidth: 560, margin: "48px auto", padding: 24, colorScheme: "light", background: "#fff", color: "#111827", borderRadius: 16 }}>
-      <CharlieMascot />
+      <CharlieFace />
       {guide && <><p role="status">{verified ? "Connection test passed" : "Needs a connection test"}</p><p>{guide.description}</p><p>Unlocks: {guide.unlocks.join(", ")}</p><p>{guide.data_sent}</p>
         {selected.keyRequired && <a href={guide.provider_urls?.[selected.id] || guide.url} target="_blank" rel="noopener noreferrer">{guide.help_text}</a>}</>}
       <p>Charlie, your AI co-founder</p>
@@ -296,6 +297,9 @@ export function LocalSetup({ error: initialError = "", onConfigured }: { error?:
         <p id="key-help">{selected.keyHelp}</p>
         <label htmlFor="model">{selected.id === "azure_openai" ? "Chat model (deployment name)" : "Your model"}</label>
         <input id="model" name="model" required value={model} onChange={event => { setModel(event.target.value); setVerified(false); }} autoComplete="off" disabled={busy} aria-invalid={invalidFields.includes("model")} aria-describedby={invalidFields.includes("model") ? "local-setup-error" : undefined} />
+        <ModelChooser provider={selected.provider} address={baseUrl} apiKey={apiKey}
+          disabled={busy || (selected.keyRequired && !savedKey && !apiKey.trim())}
+          onChoose={id => { setModel(id); setVerified(false); }} />
         {selected.id === "azure_openai" && <><label htmlFor="catalog_model">Azure model ID (if different from your deployment name)</label>
           <input id="catalog_model" name="catalog_model" value={catalogModel} onChange={event => { setCatalogModel(event.target.value); setVerified(false); }} autoComplete="off" disabled={busy} /></>}
         {selected.addressRequired && <label htmlFor="base_url">{selected.id === "azure_openai" ? "Service URL" : "Your service address"}</label>}

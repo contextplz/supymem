@@ -16,17 +16,59 @@ function load(filename, overrides = {}) {
   } }).outputText, {
     exports: exported, AbortSignal, AbortController, Error, URL, Response, setTimeout, clearTimeout, process: { env: {} }, ...overrides,
     require: id => id === "./localProviders" && setupProviders ? { ...setupProviders, ...overrides.modules?.[id] } : overrides.modules?.[id] ?? (id === "@/components/chat/CharlieDock" ? {
-      CharlieMascot: () => React.createElement("img", { src: "/charlie/poster.png", alt: "Charlie" }),
+      CharlieFace: () => React.createElement("img", { src: "/charlie/charlie-mark.png", alt: "Charlie" }),
     } : id === "@/components/primitives/ErrorNotice" ? {
       ErrorNotice: ({ error, id }) => error ? React.createElement("p", { role: "alert", id }, error) : null,
     } : id === "@/components/desktop/CharlieIntro" ? { CharlieIntroWelcome: () => null
     } : id === "next/navigation" ? { usePathname: () => "/", useRouter: () => ({ push() {} })
-    } : id === "../settings/local/LocalSettings" ? { LocalSettings: () => null }
+    } : id === "./ModelChooser" ? { ModelChooser: () => null }
+      : id === "../settings/local/LocalSettings" ? { LocalSettings: () => null }
       : id === "@/lib/client" ? { api: async () => ({ ok: true, data: { sections: [] } }) }
       : id === "@/lib/chatStop" ? require("../../lib/chatStop.ts") : require(id)),
   });
   return exported;
 }
+
+test("listing models uses only the draft provider and never saves or tests it", async () => {
+  const calls = [];
+  const { listModels } = load("localProviders.ts", { fetch: async (path, options) => {
+    calls.push([path, options.method, JSON.parse(options.body)]);
+    return Response.json({models: ["usable", "bad name", 5, "local:13b"]});
+  } });
+  const draft = {provider: "openai_compatible", base_url: "http://localhost:11434/v1"};
+  assert.deepEqual([...await listModels(draft, new AbortController().signal)], ["usable", "local:13b"]);
+  assert.deepEqual(calls, [["/api/local/providers/models", "POST", draft]]);
+});
+
+test("a model list from a previous account cannot replace the current choices", async () => {
+  const states = [], pending = {current: null}, requests = [], picked = [];
+  let cursor, effect;
+  const { ModelChooser } = load("ModelChooser.tsx", {modules: {
+    react: {
+      useState(value) { const id = cursor++; states[id] ??= value; return [states[id], next => { states[id] = next; }]; },
+      useRef() { return pending; }, useEffect(fn) { effect = fn; },
+    },
+    "./localProviders": {listModels: (body, signal) => new Promise(resolve => requests.push({body, signal, resolve}))},
+  }});
+  const render = address => {
+    cursor = 0;
+    return ModelChooser({provider: "openai_compatible", address, disabled: false, onChoose: id => picked.push(id)}).props.children;
+  };
+  const a = "https://a.invalid", b = "https://b.invalid";
+  const button = render(a)[1], clear = effect();
+  button.props.onClick(); button.props.onClick();
+  assert.equal(requests.length, 1);
+  clear();
+  render(b); effect(); render(b)[1].props.onClick();
+  assert.equal(requests[0].signal.aborted, true);
+  requests[1].resolve(["second"]); requests[0].resolve(["first"]);
+  await new Promise(resolve => setImmediate(resolve));
+  const [select, refresh] = render(b);
+  assert.equal(select.props.children[1][0].props.value, "second");
+  select.props.onChange({target: {value: "second"}});
+  assert.deepEqual(picked, ["second"]);
+  assert.equal(refresh.props.children, "Refresh models");
+});
 
 test("saved ventures open with key recovery instead of first-run setup", async () => {
   for (const domain of ["industrial purchasing", "family meal planning"]) for (const failure of [false, true]) {
@@ -392,7 +434,7 @@ test("setup is unavailable when hosted and uses the same local mode normalizatio
       "next/navigation": { notFound: () => { throw new Error("not found"); } },
       "./LocalSetup": { LocalProviderGate: () => null },
     } });
-    if (mode?.trim().toLowerCase() === "local") assert.ok(page.default());
+    if (mode?.trim().toLowerCase() === "local") assert.match(renderToStaticMarkup(page.default()), /Open your workspace/);
     else assert.throws(() => page.default(), /not found/);
   }
 });
@@ -521,7 +563,7 @@ function setupHarness(domain, overrides = {}) {
     "@/lib/client": {api: async path => ({ok: true, data: path.endsWith('/settings/catalog') ? {sections: []}
       : path.endsWith('/llm-catalog') ? {default_models: Object.fromEntries(providers.localProviders.map(option => [option.id, [`${domain} model`]]))}
       : {configured: false, values: {}, secrets_set: {}}})},
-    "@/components/chat/CharlieDock": { CharlieMascot: () => React.createElement("img", { src: "/charlie/poster.png", alt: "Charlie" }) },
+    "@/components/chat/CharlieDock": { CharlieFace: () => React.createElement("img", { src: "/charlie/charlie-mark.png", alt: "Charlie" }) },
   } });
   const render = () => { cursor = 0; return components.LocalSetup({ onConfigured: overrides.onConfigured ?? (() => {}), sampleMode: overrides.sampleMode ?? false }); };
   const form = () => render().props.children.find(node => node?.type === "form");
@@ -691,8 +733,8 @@ test("your picker uses supported providers, catalog defaults and optional laptop
       assert.equal(setup.field("model").props.value, domain);
     }
     const html = renderToStaticMarkup(setup.render());
-    assert.match(html, /charlie\/poster.png/);
-    assert.match(readFileSync(join(__dirname, "LocalSetup.tsx"), "utf8"), /CharlieMascot/);
+    assert.match(html, /charlie\/charlie-mark.png/);
+    assert.match(readFileSync(join(__dirname, "LocalSetup.tsx"), "utf8"), /CharlieFace/);
     assert.doesNotMatch(html, /\.env|LLM_|\u2014/);
   }
 });

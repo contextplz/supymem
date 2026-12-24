@@ -51,8 +51,16 @@ def test_conn_regression_disconnect_uses_current_server_snapshot(monkeypatch, au
     assert not any(action.get("confirmation") for action in reply["actions"])
 
 
+@pytest.fixture
+def managed_mail(monkeypatch):
+    """Exercise the managed OAuth branch. Local SMTP and IMAP have their own mail-flow tests."""
+    from app.chat import connect
+    monkeypatch.setattr(connect, "is_local", lambda: False)
+
+
 @pytest.mark.parametrize("audience", ["Industrial procurement teams", "Family cycling groups"])
-def test_conn_regression_gmail_explanation_never_routes_to_social(env, monkeypatch, audience):
+def test_conn_regression_gmail_explanation_never_routes_to_social(env, monkeypatch, audience, managed_mail):
+    from app.chat import connect
     from app.chat.intent import classify_intent, split_speech_acts
     from app.chat.guard import _outreach_requests
     from app.connections import hub
@@ -162,7 +170,9 @@ def env(tmp_path, monkeypatch, request):
     monkeypatch.setenv("CONNECT_POLL_SECONDS", "0")
     main = load_company_os_app()
     from app import state as state_mod
+    from app.core import local_secrets
 
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **_: None)
     state_mod.reset_db_factory()
     state_mod.MEM.clear()
     with company_os_test_client(main.create_app()) as client:
@@ -204,7 +214,6 @@ def test_connection_intents_do_not_confuse_account_changes_with_status(domain):
 def test_requested_disconnect_revokes_once_and_preserves_other_tenants(env, provider, monkeypatch):
     import json
     from app import main
-    from app.chat.execute import execute_action
     from app.content import composio_social
     from app.db.models import ContentAccount, GtmEmailAccount, Venture, Workspace
     from app.state import db
@@ -327,7 +336,7 @@ def test_revoke_failure_keeps_account_credentials_for_retry(env, provider, monke
 
 @pytest.mark.parametrize("env", ["warehouse forecasting for distributors", "meal planning for home cooks"], indirect=True)
 @pytest.mark.parametrize("provider", ["gmail", "google_calendar"])
-def test_reconnect_starts_authorization_even_when_old_account_is_connected(env, provider, monkeypatch):
+def test_reconnect_starts_authorization_even_when_old_account_is_connected(env, provider, monkeypatch, managed_mail):
     from app.chat import connect
     from app.connections import hub
 
@@ -403,7 +412,8 @@ def test_calendar_uses_existing_managed_oauth_and_hub_status(env, monkeypatch):
     assert "ca_calendar_fixture" not in connect.status(env)["body_md"]
 
 
-def test_gmail_card_has_link_numbered_steps_and_real_navigation(env, monkeypatch):
+def test_gmail_card_has_link_numbered_steps_and_real_navigation(env, monkeypatch, managed_mail):
+    from app.chat import connect
     from app.chat.execute import execute_action
     from app.connections import hub
 

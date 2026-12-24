@@ -44,7 +44,7 @@ test('Cursor and OpenCode with verified connections offer requested builds', asy
     for (const name of ['Cursor', 'OpenCode']) {
       const article = nodes(view.render()).find(node => node.type === 'article' && node.props['aria-label'] === name);
       const html = renderToStaticMarkup(article);
-      assert.match(html, />Ready</);
+      assert.match(html, />Available</);
       assert.doesNotMatch(html, /Builds unavailable|cannot yet build/);
       assert.equal(nodes(article).find(node => node.type === 'input').props.disabled, false);
       assert.match(html, /Check connection/);
@@ -308,7 +308,7 @@ test("tiles show three plain states with sign-in help behind a disclosure", asyn
   assert.deepEqual(view.native_calls, ["list_local_tools"]);
   const html = view.html();
   for (const label of ["Claude Code", "Codex", "Cursor"]) assert.match(html, new RegExp(`Allow Charlie to use ${label}`));
-  assert.match(html, /Ready/); assert.match(html, /Sign in needed/); assert.match(html, /Not installed/);
+  assert.match(html, /Available/); assert.match(html, /Sign in needed/); assert.match(html, /Not installed/);
   assert.match(html, /Install OpenCode, then re-detect/);
   assert.match(html, /Use your Claude subscription for builds you request/);
   assert.match(html, /How to sign in/);
@@ -355,4 +355,75 @@ test("consent and revoke post per provider and show the saved server state", asy
   await nodes(failing.render()).find(node => node.type === "input").props.onChange({ target: { checked: true } });
   assert.match(failing.html(), /could not be saved/);
   assert.equal(nodes(failing.render()).find(node => node.type === "input").props.checked, false);
+});
+
+test("model-only founders see a direct path and an optional OpenCode account setup", async () => {
+  const view = await load({ desktop: false, local: true, ui: flagOn({}), native:
+    ["claude", "codex", "cursor", "opencode"].map(name => tool(name, { installed: false, cli_path: null })) });
+  const html = view.html();
+  assert.match(html, /Build with my model/);
+  assert.match(html, /OpenAI.*Anthropic.*GitHub Copilot/);
+  assert.match(html, /GitHub Copilot Free/);
+  assert.match(html, /opencode\.ai\/docs/);
+  assert.doesNotMatch(html, /Install claude,|Install codex,|subscription for OpenCode/);
+});
+
+test("switching a tool off clears stale permission advice and confirms a changed saved choice", async () => {
+  let consent = { codex: false };
+  const view = await load({ desktop: false, local: true, native:
+    ["claude", "codex", "cursor", "opencode"].map(name => tool(name, { installed: true, signed_in: true, coding_available: true })),
+    ui: async (path, init) => {
+      if (path === "/api/ui-config") return { ok: true, data: { coding_agents: { consent } } };
+      const body = JSON.parse(init.body);
+      consent = { codex: body.allow };
+      return { ok: true, data: { consent } };
+    } });
+  const card = () => nodes(view.render()).find(node => node.props?.["aria-label"] === "Codex");
+  const check = () => nodes(card()).find(node => node.type === "button").props.onClick();
+  const toggle = checked => nodes(card()).find(node => node.type === "input").props.onChange({target: {checked}});
+  await check();
+  assert.match(renderToStaticMarkup(card()), /Turn on Allow/);
+  await toggle(true);
+  assert.match(renderToStaticMarkup(card()), />Ready</);
+  assert.doesNotMatch(renderToStaticMarkup(card()), /Turn on Allow/);
+  await check();
+  await toggle(false);
+  assert.match(renderToStaticMarkup(card()), />Available</);
+  assert.doesNotMatch(renderToStaticMarkup(card()), /Your connection is ready/);
+});
+
+test("a failed check after Allow preserves the saved toggle and offers a recheck", async () => {
+  let saved = false;
+  const view = await load({ local: true, desktop: false, ui: async path => {
+    if (path === "/api/ui-config") return flagOn({})(path);
+    if (path.endsWith("/consent")) {
+      saved = true;
+      return { ok: true, data: { consent: { codex: true } } };
+    }
+    if (saved) return { ok: false };
+    return { ok: true, data: { tools: ["codex", "claude", "cursor"].map(name => tool(name, { candidate: "new" })) } };
+  } });
+  const box = () => nodes(view.render()).find(node => node.props?.["aria-label"] === "Allow Charlie to use Codex");
+  await box().props.onChange({ target: { checked: true } });
+  assert.equal(box().props.checked, true);
+  assert.equal(box().props.disabled, false);
+  assert.match(view.html(), /could not be checked/);
+  assert.doesNotMatch(view.html(), /could not be saved|Approval needed/);
+});
+
+test("a rejected connection explains how to sign in to that exact tool without retaining consent", async () => {
+  const logins = { claude: "claude auth login", codex: "codex login", cursor: "cursor-agent login", opencode: "opencode auth login" };
+  for (const [name, login] of Object.entries(logins)) {
+    const view = await load({ local: true, desktop: false, native:
+      Object.keys(logins).map(id => tool(id, { candidate: "pending" })),
+      ui: async path => path === "/api/ui-config" ? flagOn({})(path) : { ok: false, status: 409, data: { detail: "private details" } }
+    });
+    const toggle = () => nodes(view.render()).filter(node => node.type === "input")[Object.keys(logins).indexOf(name)];
+    await toggle().props.onChange({ target: { checked: true } });
+    assert.equal(toggle().props.checked, false);
+    const alert = view.html().match(/role="alert">([^<]*)</)?.[1] || "";
+    assert.ok(alert.includes(login), alert);
+    if (name === "opencode") assert.match(alert, /GitHub Copilot/);
+    assert.doesNotMatch(view.html(), /private details/);
+  }
 });

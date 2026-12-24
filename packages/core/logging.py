@@ -141,7 +141,8 @@ def _redacting_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
     record = _BASE_FACTORY(*args, **kwargs)
     _redact_record(record)
     if _local_secret_values() is not None:
-        record.getMessage = _local_message.__get__(record)
+        # Keep the configured factory and bind redaction only on this record.
+        record.__dict__["getMessage"] = _local_message.__get__(record)
     return record
 
 

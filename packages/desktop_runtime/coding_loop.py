@@ -70,7 +70,10 @@ def _make_restore_directory(path: Path, *, exist_ok=False):
 def _restore(workspace: Path, files: dict[str, bytes], *, git=False, preserve_source=False):
     """Restore trusted metadata, or the complete owned tree when replacing source."""
     guarded = {name.casefold() for name in GUARDED}
-    protected = lambda part: part.startswith(".") or part.casefold() in guarded
+
+    def protected(part: str) -> bool:
+        return part.startswith(".") or part.casefold() in guarded
+
     with directory_fd(workspace):
         pass
     for name in files:
@@ -110,21 +113,27 @@ def _restore(workspace: Path, files: dict[str, bytes], *, git=False, preserve_so
             _make_restore_directory(workspace / ".git" / name, exist_ok=True)
 
 
-def _guard(workspace: Path, before: dict[str, bytes], *, preserve_source=False) -> bool:
+def _guard(workspace: Path, before: dict[str, bytes], *, preserve_source=False, lock_manifest=False) -> bool:
     try:
         after = workspace_files(workspace, include_git=True)
     except (ValueError, OSError):
         _restore(workspace, before, git=True, preserve_source=preserve_source)
         return True
     guarded = {name.casefold() for name in GUARDED}
-    protected = lambda name: any(part.casefold() in guarded or part.startswith(".") for part in Path(name).parts)
+
+    def protected(name: str) -> bool:
+        return any(part.casefold() in guarded or part.startswith(".") for part in Path(name).parts)
+
     changed = any(before.get(name) != after.get(name) for name in before.keys() | after.keys() if protected(name))
     changed = changed or any(len(Path(name).parts) > 1 and Path(name).name.casefold() == "package.json" for name in after)
-    try:
-        package = json.loads(after.get("package.json", b'{"type":"module"}'))
-        changed = changed or package != {"type": "module"}
-    except (ValueError, UnicodeDecodeError):
-        changed = True
+    if lock_manifest:
+        changed = changed or before["package.json"] != after.get("package.json")
+    else:
+        try:
+            package = json.loads(after.get("package.json", b'{"type":"module"}'))
+            changed = changed or package != {"type": "module"}
+        except (ValueError, UnicodeDecodeError):
+            changed = True
     if changed:
         # Restoring metadata happens before any trusted git command can read a
         # provider-written include, hook or gitfile.
@@ -266,6 +275,36 @@ def start_product_preview(worker, coding: OwnedCoding, build: dict) -> dict:
     return receipt
 
 
+def _check_existing_package(raw: bytes) -> None:
+    """An existing project can keep inert package metadata. No scripts or dependencies."""
+    try:
+        package = json.loads(raw)
+        if (isinstance(package, dict) and package.keys() <= {"name", "version", "private", "description", "license", "type"}
+                and package.get("type", "module") in ("module", "commonjs")
+                and all(isinstance(value, (str, bool)) for value in package.values())):
+            return
+    except (ValueError, RecursionError):
+        pass
+    raise ValueError("coding_project_unsupported")
+
+
+def _check_syntax(changes: list[dict], files: dict[str, bytes]) -> list[str]:
+    """Only parse changed sources. Never import or run project code."""
+    checked = []
+    for change in changes:
+        name = change["path"]
+        if name not in files:
+            continue
+        if name.lower().endswith(".py"):
+            compile(files[name].decode("utf-8-sig"), name, "exec", dont_inherit=True)
+        elif name.lower().endswith(".json"):
+            json.loads(files[name])
+        else:
+            continue
+        checked.append(name)
+    return checked
+
+
 def _run_utility(worker, manifest, gateway, coding, deadline):
     descriptor = manifest["coding_loop_verification"]
     started = time.monotonic()
@@ -279,6 +318,8 @@ def _run_utility(worker, manifest, gateway, coding, deadline):
     _checkpoint(workspace, "Save your workspace before the requested change")
     before = coding._git_state(workspace)
     protected = workspace_files(workspace, include_git=True)
+    if "package.json" in protected:
+        _check_existing_package(protected["package.json"])
     coding.tracker.watch_workspace(workspace)
     coding.loop_mode, coding.max_turns = True, descriptor.get("max_turns")
     coding.line_callback = lambda line: _event(worker, text, workspace) if (
@@ -289,7 +330,7 @@ def _run_utility(worker, manifest, gateway, coding, deadline):
     finally:
         if not _quiescent(workspace, coding.tracker):
             raise ValueError("coding_sandbox_denied")
-        if _guard(workspace, protected):
+        if _guard(workspace, protected, lock_manifest="package.json" in protected):
             raise ValueError("coding_sandbox_denied")
         try:
             changes = coding._verify_changes(workspace, before, allow_empty=True)
@@ -304,10 +345,15 @@ def _run_utility(worker, manifest, gateway, coding, deadline):
     worker.progress("running_coding", loop_phase="check")
     if not changes["changed_files"]:
         raise ValueError("coding_change_set_invalid")
+    try:
+        changes["syntax_checked"] = _check_syntax(changes["changed_files"], files)
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        _restore(workspace, protected, git=True)
+        raise ValueError("coding_syntax_invalid") from None
     commit = _checkpoint(workspace, "Save your checked changes")
     hashes = {name: hashlib.sha256(body).hexdigest() for name, body in files.items()}
     digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
-    summary = "Your files passed the workspace checks. Open the result folder to review the changes and your tool's test notes."
+    summary = "Your files passed the workspace checks. The code’s behavior was not verified."
     receipt = {"execution_id": gateway.execution_id, "index": 0, "phase": "code", "outcome": "pass",
         "summary": summary, "commit_sha": commit, "file_manifest_sha256": digest,
         "caps_used": {"iterations": 1, "wall_seconds": min(descriptor["max_wall_seconds"], int(time.monotonic() - started))},

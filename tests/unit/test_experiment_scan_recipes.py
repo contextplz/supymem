@@ -232,7 +232,10 @@ def test_empty_scans_are_honest_and_give_a_specific_next_step(research_snapshot,
                 assert "does not tell you there is no demand" in result["insight"]
             else:
                 assert "Absence of evidence" in result["insight"]
-            assert 'Say "find customers"' in result["insight"]
+            if spec["scan"] == "pricing":
+                assert "what each seller charges" in result["insight"] and "find customers" not in result["insight"]
+            else:
+                assert 'Say "find customers"' in result["insight"]
             assert "You have evidence" not in result["insight"] and "You have public reasons" not in result["insight"]
 
 
@@ -253,7 +256,10 @@ def test_result_copy_is_plain_and_keeps_evidence_details(research_snapshot, monk
             "support:", "refute:", "measured", "min_events", "source request failed", ">=", "<=",
             "you have evidence of workaround", "you have public reasons"))
         assert body.count("Next:") == 1
-        assert 'Say "find customers"' in body
+        if spec["scan"] == "pricing":
+            assert "what each seller charges" in body and "find customers" not in body
+        else:
+            assert 'Say "find customers"' in body
         assert result["outcome"] == "inconclusive" and not result["sources"]
         assert result["failed_sources"] == 1 and result["actual_micro"] == 7
         assert "events" in result["measured"] and "by_variant" in result
@@ -565,6 +571,31 @@ def test_review_mining_clusters_once_and_counts_only_sourced_cross_competitor_th
     assert len(model_calls) == 1
 
 
+def test_pricing_reads_top_results_across_competitors_within_page_budget(research_snapshot):
+    from app.experiments import autonomous
+
+    names = ["Amber", "Birch", "Cedar"]
+    research_snapshot["journey"]["icp"]["competitors"] = [{"name": name} for name in names]
+    reads = []
+
+    async def search(query, **kwargs):
+        name = next(name for name in names if name in query)
+        return [{"url": f"https://prices.example/{name}/{rank}" if rank != 1 else "https://prices.example/shared",
+                 "title": name, "snippet": ""} for rank in range(6)]
+
+    async def scrape(url):
+        reads.append(url)
+        return "Pricing: €20 per month per user." if url.endswith("/0") else "Read our documentation."
+
+    provider = SimpleNamespace(name="firecrawl", search_micro=1, scrape_micro=1, search=search, scrape=scrape)
+    spec = next(item for item in autonomous.select_runnable(research_snapshot, provider) if item["scan"] == "pricing")
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert reads[:3] == [f"https://prices.example/{name}/0" for name in names]
+    assert len(set(reads)) == len(reads) == autonomous.MAX_PAGES
+    assert reads.count("https://prices.example/shared") == 1
+    assert result["measured"]["priced_products"] == 3
+
+
 def test_pricing_ladder_preserves_explicit_units_and_rejects_financial_metrics(market, run_recipe):
     from app.experiments import autonomous
     from core.clock import utcnow
@@ -648,3 +679,243 @@ def test_shortened_hypothesis_never_ends_on_a_connector(who, problem):
     else:
         assert len(text) <= 160
     assert not re.search(r"\b(?:from|their|the|of|to|with|for|and)\s+(?:give|gives)\b", text)
+
+
+@pytest.mark.parametrize("request_text,expected", [
+    ("Run a private competitor pricing review. Research market alternatives. No outreach.", "pricing"),
+    ("Run a price comparison for our alternatives", "pricing"),
+    ("Run a scan of customer reviews mentioning price increases", "reviews"),
+    ("Run a review scan for competitor complaints about pricing", "reviews"),
+    ("Run a demand review for this idea", "demand"),
+])
+def test_scan_topic_wins_over_generic_review(request_text, expected):
+    from tests.company_os_harness import load_company_os_app
+    load_company_os_app()
+    from app.chat.experiments import scan_request
+
+    assert scan_request(request_text) == expected
+
+
+def test_pricing_uses_the_products_own_offer_not_calculator_costs_or_demo_hosting():
+    from tests.company_os_harness import load_company_os_app
+    load_company_os_app()
+    from app.experiments import autonomous
+    from core.clock import utcnow
+
+    icp = {"problem": "bakery production planning", "competitors": []}
+    hit = {"title": "Bakery production planning", "url": "https://seller.example/"}
+    demo = {**hit, "title": hit["title"] + " · Built with Example", "url": "https://builder.example/p/demo"}
+    quote = "You can start building on the free tier with a preview URL; production hosting and a custom domain start at Starter ($25/mo)."
+    assert autonomous._price(icp, demo, quote, {}, utcnow(), {}) is None
+    page = "Current monthly waste cost$936\nLabor cost: $40/month\nThe Pro plan costs $49/month."
+    result = autonomous._price(icp, hit, page, {}, utcnow(), {})
+    assert [point["price"] for point in result["price_points"]] == ["$49"]
+
+
+def test_compound_fees_and_review_sites_cannot_supply_a_standalone_price():
+    from tests.company_os_harness import load_company_os_app
+    load_company_os_app()
+    from app.experiments import autonomous
+    from app.research.pricing import pricing_point
+    from core.clock import utcnow
+
+    url = "https://supplier.example/"
+    assert pricing_point("$89/yr subscription + ~$1.79 per bag (US)", "Pickup", url) is None
+    icp = {"problem": "bakery production planning", "competitors": []}
+    review = {"title": "Bakery production planning review 2026", "url": url}
+    assert autonomous._price(icp, review, "Subscription $89 per year.", {}, utcnow(), {}) is None
+    seller = {**review, "title": "Bakery production planning"}
+    result = autonomous._price(icp, seller, "Subscription $89 per year. Includes 20 exports per bag.", {}, utcnow(), {})
+    assert result["price_point"]["billing_unit"] == "not stated"
+    free = autonomous._price(icp, {**seller, "url": url + "other"}, "Start with a free plan.", {}, utcnow(), {})
+    spec = {**autonomous.RECIPES["pricing"], "id": "scan", "scan": "pricing", "icp": icp}
+    report = autonomous._scan_result(spec, [{"sources": [result, free], "retrieved_sources": 2}], 0, 0)
+    assert report["measured"]["priced_products"] == 1
+    assert report["outcome"] == "inconclusive"
+    reply = autonomous.result_reply({**spec, "result": report})
+    assert all(action.get("action") != "experiment.page.prepare" for action in reply["actions"])
+
+
+def test_local_scan_explains_search_limits_without_recommending_an_unrelated_action(research_snapshot):
+    from app.experiments import autonomous
+    from app.research.local_providers import SearchEngineLimited, SEARCH_LIMITED
+
+    if not autonomous.is_local():
+        pytest.skip("Built-in search belongs to desktop workspaces.")
+
+    async def search(query, **kwargs):
+        raise SearchEngineLimited("provider exception details")
+
+    provider = SimpleNamespace(name="duckduckgo", search_micro=0, scrape_micro=0, search=search)
+    spec = next(item for item in autonomous.select_runnable(research_snapshot, provider) if item["scan"] == "pricing")
+    assert asyncio.run(autonomous._scan(spec, provider))["error"] == SEARCH_LIMITED
+    line = autonomous._outcome_line(spec, {"priced_products": 0, "events": 0})
+    assert "what each seller charges" in line and "these people" not in line
+
+
+def test_local_retry_after_search_provider_change(research_snapshot, monkeypatch):
+    from app.experiments import autonomous
+    from app.state import db
+    from app.db.supymem_models import Experiment
+
+    vid = research_snapshot["venture_id"]
+    monkeypatch.setattr(autonomous, "is_local", lambda: True)
+    monkeypatch.setattr(autonomous, "_snapshot", lambda _: research_snapshot)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    monkeypatch.setattr(autonomous, "autopilot_enabled", lambda: True)
+    provider = SimpleNamespace(name="duckduckgo", search_micro=0, scrape_micro=0)
+    monkeypatch.setattr(autonomous, "_provider", lambda: provider)
+    def proposal():
+        return next(s for s in autonomous.available(vid) if s["scan"] == "competitors")
+    old = proposal()
+    with db()() as session:
+        row = session.get(Experiment, old["id"])
+        row.state = "running"
+        row.context = json.dumps(dict(json.loads(row.context), claimed=True, error="limited", retryable=True))
+        session.commit()
+    provider.name, provider.search_micro = "openai", 100
+    new = proposal()
+    assert new["id"] != old["id"] and new["ceiling_micro"] > 0
+    prepared = autonomous.prepare(vid, old["id"])
+    action, = prepared["actions"]
+    assert action["payload"]["experiment_id"] == new["id"]
+    assert action["payload"]["ceiling_micro"] == new["ceiling_micro"]
+    assert action["payload"]["fingerprint"] == new["fingerprint"]
+    assert action["style"] != "primary" and "OpenAI" in prepared["body_md"]
+    searches = len(new["queries"]) + len(new.get("broader_queries", []))
+    assert f"up to {searches} public queries" in prepared["body_md"]
+
+
+def test_requested_competitor_scope_survives_queue_and_rejects_non_products(research_snapshot, monkeypatch):
+    from app.chat import experiments
+    from app.experiments import autonomous
+
+    vid = research_snapshot["venture_id"]
+    monkeypatch.setattr(autonomous, "_snapshot", lambda _: research_snapshot)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    monkeypatch.setattr(autonomous, "autopilot_enabled", lambda: True)
+    topic = "carrier invoice audits" if research_snapshot["journey"]["icp"]["mode"] == "company" else "cycling route planning"
+    queries = []
+    async def search(query, **options):
+        queries.append(query)
+        return [{"url": "https://guide.example/manual.pdf", "title": topic},
+                {"url": "https://forum.example/community/refunds", "title": topic},
+                {"url": "https://vendor.example/product", "title": topic + " software"}]
+    async def scrape(url):
+        return topic + (" software. Start a free trial." if "vendor." in url else " user discussion.")
+    provider = SimpleNamespace(name="openai", search_micro=100, scrape_micro=0, search=search, scrape=scrape)
+    monkeypatch.setattr(autonomous, "_provider", lambda: provider)
+    reply = experiments.scan_prepare(vid, f"Run a competitor scan. Find existing tools for {topic}. Keep this private.")
+    action, = reply["actions"]
+    spec = next(s for s in autonomous.available(vid) if s["id"] == action["payload"]["experiment_id"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert queries and all(topic in q and "private" not in q for q in queries)
+    assert [item["url"] for item in result["by_variant"][0]["alternatives"]] == ["https://vendor.example/product"]
+    assert result["complaints"] == 0
+
+
+@pytest.mark.parametrize("scan", ["competitors", "demand"])
+def test_scan_uses_remaining_pages_without_repeating_failed_reads(research_snapshot, monkeypatch, scan):
+    from app.experiments import autonomous
+
+    monkeypatch.setattr(autonomous, "is_local", lambda: True)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    calls, reads = [], []
+    rows = [{"url": f"https://site{i}.example/info", "title": f"Site {i}"} for i in range(12)]
+
+    async def search(query, **kwargs):
+        calls.append(query)
+        if query == "new query":
+            raise TimeoutError()
+        return rows
+
+    async def scrape(url):
+        reads.append(url)
+        if url in {row["url"] for row in rows[:6]}:
+            raise TimeoutError()
+        return "Readable account of a problem"
+
+    def complaint(icp, hit, text, metadata, now, context):
+        return {**hit, "quote": text} if text.startswith("Readable") else None
+
+    monkeypatch.setattr(autonomous, "_complaint", complaint)
+    provider = SimpleNamespace(name="openai", search_micro=10, scrape_micro=1, search=search, scrape=scrape)
+    spec = next(s for s in autonomous.select_runnable(research_snapshot, provider) if s["scan"] == scan)
+    spec.update(queries=["first"], variants=[], broader_queries=["new query", "first"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["first", "new query"]
+    assert reads == [item["url"] for item in rows[:9]]
+    assert result["complaints"] == 3 and result["measured"]["retrieved_sources"] == 12
+    assert result["failed_sources"] == 7 and len(result["source_failures"]) == 6
+    assert "partial result" in result["insight"] and result["actual_micro"] <= spec["ceiling_micro"]
+
+
+def test_scan_handles_search_failure_without_overriding_limits(research_snapshot, monkeypatch):
+    from app.experiments import autonomous
+    from app.research import local_providers
+
+    monkeypatch.setattr(autonomous, "is_local", lambda: True)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    calls = []
+    blocked = False
+
+    async def search(query, **kwargs):
+        calls.append(query)
+        if blocked and query == "blocked":
+            raise local_providers.SearchBudgetExhausted("private details")
+        if not blocked and query == "first":
+            raise TimeoutError()
+        return [{"url": "https://source.example/info", "title": "A user account"}]
+
+    async def scrape(url):
+        return "I need help reconciling this invoice."
+
+    monkeypatch.setattr(autonomous, "_complaint", lambda icp, hit, text, *rest: {**hit, "quote": text})
+    provider = SimpleNamespace(name="duckduckgo", search_micro=0, scrape_micro=0, search=search, scrape=scrape)
+    spec = next(s for s in autonomous.select_runnable(research_snapshot, provider) if s["scan"] == "demand")
+    spec.update(queries=["first"], variants=[], broader_queries=["other"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["first", "other"] and result["complaints"] == 1
+    calls.clear()
+    blocked = True
+    spec.update(queries=["first", "blocked", "not allowed"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["first", "blocked"] and result["complaints"] == 1
+    assert local_providers.SEARCH_BUDGET_EXHAUSTED in result["insight"] and "private details" not in str(result)
+    calls.clear()
+    spec.update(queries=["blocked", "not allowed"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["blocked"] and result["error"] == local_providers.SEARCH_BUDGET_EXHAUSTED
+
+
+@pytest.mark.parametrize("blocker", ["quota", "billing"])
+def test_partial_paid_scan_keeps_evidence_and_stops_at_provider_block(research_snapshot, monkeypatch, blocker):
+    import httpx
+    from app.experiments import autonomous
+
+    monkeypatch.setattr(autonomous, "is_local", lambda: True)
+    monkeypatch.setattr(autonomous, "_local_enabled", lambda _: True)
+    calls = []
+    async def search(query, **kwargs):
+        calls.append(query)
+        return [{"url": "https://a.example/first"}, {"url": "https://a.example/second"},
+                {"url": "https://b.example/different"}]
+
+    async def scrape(url):
+        calls.append(url)
+        if len(calls) == 2:
+            return "A qualifying account of a problem"
+        if blocker == "billing":
+            raise autonomous.CreditsUnavailable("private details")
+        request = httpx.Request("GET", "https://reader.example")
+        raise httpx.HTTPStatusError("private details", request=request, response=httpx.Response(429, request=request))
+
+    monkeypatch.setattr(autonomous, "_complaint", lambda icp, hit, text, *rest: {**hit, "title": "Account", "quote": text} if text else None)
+    provider = SimpleNamespace(name="firecrawl", search_micro=10, scrape_micro=1, search=search, scrape=scrape)
+    spec = next(s for s in autonomous.select_runnable(research_snapshot, provider) if s["scan"] == "demand")
+    spec.update(queries=["first"], variants=[], broader_queries=["never"])
+    result = asyncio.run(autonomous._scan(spec, provider))
+    assert calls == ["first", "https://a.example/first", "https://b.example/different"]
+    assert result["complaints"] == 1 and result["actual_micro"] == 11
+    assert "partial result" in result["insight"] and "private details" not in str(result)
+    assert ("spending limit" if blocker == "billing" else "provider") in result["insight"]

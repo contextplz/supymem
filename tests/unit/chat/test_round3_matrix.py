@@ -80,8 +80,10 @@ def test_five_matrix_messages_route_without_generic_task(venture):
                 assert "Who are you trying to reach" in reply["body_md"]
             assert not any(a.get("href") for a in reply.get("actions") or [])
         if intent == "build.tool.start" and is_local():
-            assert "Coding tools" in reply["body_md"]
-            assert reply["actions"][0]["href"] == "/settings/local#coding-tools"
+            # This fixture has a model configured, but its offline response contains no app.
+            assert "The model returned incomplete code. Ask for one smaller workflow." in reply["body_md"]
+            assert not reply.get("action_started")
+            assert reply["actions"] == [{"label": "Open builds", "href": f"/v/{venture_id}/builds", "style": "primary"}]
         assert reply["kind"] != "next_up"
         assert "Queued **" not in reply["body_md"]
     with db()() as session:

@@ -53,9 +53,13 @@ export function mergeChat(current: ChatMessage[], saved: ChatMessage[], refresh 
     return Number.isFinite(difference) ? difference : 0;
   });
   const replies = new Map<string, ChatMessage>();
-  const pending = (message: ChatMessage) => /(?:_pending|_progress)$/.test(message.kind || "");
+  const completedSites = new Set<string>();
+  const pending = (message: ChatMessage) => message.kind === "experiment_running" || /(?:_pending|_progress)$/.test(message.kind || "");
   for (const message of chronological) {
-    if (message.role !== "assistant" || !rid(message)) continue;
+    if (message.role !== "assistant") continue;
+    if (message.site_goal_id && ["experiment_result", "experiment_blocked", "experiment_failed"].includes(message.kind || ""))
+      completedSites.add(message.site_goal_id);
+    if (!rid(message)) continue;
     const previous = replies.get(rid(message)!);
     if (!previous) replies.set(rid(message)!, message);
     else if (pending(previous)) replies.set(rid(message)!, {...message,
@@ -85,6 +89,8 @@ export function mergeChat(current: ChatMessage[], saved: ChatMessage[], refresh 
     || replies.get(rid(message)!)?.id === message.id).map(message =>
       message.role === "assistant" && rid(message) ? replies.get(rid(message)!)! : message);
   for (const reply of replies.values()) {
+    // An idle recommendation belongs after the work seen when it was written.
+    if (reply.kind === "next_moves" && !reply.client_request_id) continue;
     // A reply is only placed after an older row, so a replayed receipt stays before later results.
     const earlier = (id: string) => {
       const target = ordered.find(message => message.id === id);
@@ -99,11 +105,16 @@ export function mergeChat(current: ChatMessage[], saved: ChatMessage[], refresh 
       .find(id => id && id !== reply.id && earlier(id));
     if (!anchor) continue;
     const position = ordered.findIndex(message => message.id === reply.id);
+    // Reviews use the current direction even when launched from an old result.
+    // A clarification, by contrast, belongs beside the question that opened it.
+    if (reply.kind === "founder_review" && ordered.some(message => message.id === anchor && message.role === "assistant")) continue;
     ordered.splice(position, 1);
     ordered.splice(ordered.findIndex(message => message.id === anchor) + 1, 0, reply);
   }
   const previousById = new Map(current.map(message => [message.id, message]));
-  const stable = ordered.map(message => {
+  // Separate status requests can refer to the same website check. A receipt settles all of them.
+  const stable = ordered.filter(message => !(message.role === "assistant" && message.kind === "experiment_running"
+    && message.site_goal_id && completedSites.has(message.site_goal_id))).map(message => {
     const previous = previousById.get(message.id);
     return previous && JSON.stringify(previous) === JSON.stringify(message) ? previous : message;
   });

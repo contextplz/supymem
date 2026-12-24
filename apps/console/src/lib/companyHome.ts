@@ -4,7 +4,7 @@ import { getConnectionsStatus, type ConnectionsHubCard } from "./opsApi";
 
 export type HomeAgent = { id: string; name?: string; role?: string; kind?: string; title?: string; department?: string; status?: string; charge?: string; work?: { did?: string; doing?: string; live_state?: string | null } };
 export type ArchiveItem = { id: string; folder: string; title: string; href: string; status?: string | null; created_at?: string | null; updated_at?: string | null; document?: boolean; kind?: string; agent_role?: string | null; agent_id?: string | null; integration?: string | null };
-export type HomeData = { ventureId: string; subject?: string | null; epoch?: number; workspaceId?: string; name?: string; cardType?: string | null; cardColor?: string | null; cardArt?: string | null; email?: string; profileName?: string; revenue?: {day: string; amount: number}[]; createdAt?: string; appCount?: number; ideaConfirmed?: boolean; firstBuild?: boolean; agents: HomeAgent[] | null; cards: ConnectionsHubCard[] | null; archives: ArchiveItem[] | null; pins: string[] | null; openWork: number | null; waitlist: number | null; views: number | null; signups: number | null; days: { day: string; visits: number }[]; funnel?: { steps: string[]; counts: Record<string, number> }; errors: string[] };
+export type HomeData = { ventureId: string; subject?: string | null; epoch?: number; workspaceId?: string; name?: string; currentIdea?: string; cardType?: string | null; cardColor?: string | null; cardArt?: string | null; email?: string; profileName?: string; revenue?: {day: string; amount: number}[]; createdAt?: string; appCount?: number; ideaConfirmed?: boolean; firstBuild?: boolean; agents: HomeAgent[] | null; cards: ConnectionsHubCard[] | null; archives: ArchiveItem[] | null; pins: string[] | null; openWork: number | null; waitlist: number | null; views: number | null; signups: number | null; days: { day: string; visits: number }[]; funnel?: { steps: string[]; counts: Record<string, number> }; errors: string[] };
 const empty = (ventureId: string): HomeData => ({ ventureId, agents: null, cards: null, archives: null, pins: null, openWork: null, waitlist: null, views: null, signups: null, days: [], errors: [] });
 
 export function departmentFor(agent: HomeAgent): string {
@@ -111,7 +111,7 @@ export function useCompanyHomeData(ventureId?: string, loadDetails = true) {
             const cached = JSON.parse(window.localStorage.getItem(pinsKey) || "null");
             if (Array.isArray(cached) && cached.length <= 32 && cached.every(pin => typeof pin === "string" && pin.length > 0 && pin.length <= 120 && !/[\x00-\x1f\x7f]/.test(pin))) publish({pins: cached});
           } catch {}
-          publish({ workspaceId: venture.workspace_id, name: venture.name, createdAt: venture.created_at, cardType: venture.card_type, cardColor: venture.card_color, cardArt: venture.card_art });
+          publish({ workspaceId: venture.workspace_id, name: venture.name, currentIdea: venture.current_idea, createdAt: venture.created_at, cardType: venture.card_type, cardColor: venture.card_color, cardArt: venture.card_art });
           void read(`${base}/ui-pins`).then(result => {
             if (result.venture_id !== ventureId || !Array.isArray(result.pins) || !result.pins.every(pin => typeof pin === "string")) throw new Error("pins");
             if (!active()) return;

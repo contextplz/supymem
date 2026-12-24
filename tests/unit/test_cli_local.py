@@ -37,6 +37,18 @@ def local_cli(tmp_path, monkeypatch, request):
         monkeypatch.delenv(name, raising=False)
     with service_modules("company_os"):
         module = importlib.import_module("app.cli_local")
+        if sys.platform == "darwin":
+            from app.core import local_secrets
+
+            # Keep per-folder Keychain behavior without touching the developer's Keychain.
+            accounts = {}
+
+            def password(account, value=None):
+                if value is not None:
+                    accounts[account] = value
+                return accounts.get(account)
+
+            monkeypatch.setattr(local_secrets, "_macos_password", password)
         yield module, root, database, request.param
 
 
@@ -129,7 +141,9 @@ def test_desktop_startup_backs_up_every_version_and_preserves_files(local_cli, m
     (root / "uploads" / "work.txt").write_text(domain)
     providers = root / "vault/providers"
     providers.mkdir(parents=True)
-    (providers / "settings.json").write_text("{}")
+    from app.core.local_secrets import _atomic_write
+
+    _atomic_write(providers / "settings.json", b'{"provider":null,"providers":{}}')
     monkeypatch.setenv("SUPYMEM_APP_VERSION", "1.0.0")
     from app.db.local_sqlite import migrate_sqlite
 
@@ -197,6 +211,8 @@ def test_desktop_export_import_round_trip_excludes_keys_and_preserves_recovery(l
     from app.core import local_secrets
 
     local_secrets.update_settings("smtp", {}, {"password": domain + " private key"})
+    local_secrets._atomic_write(root / "local-key.keychain-recovery.bin", b"test recovery reference")
+    local_secrets._atomic_write(root / "local-key.keychain-recovery-0123456789abcdef.bin", b"second reference")
     (root / "vault").mkdir(exist_ok=True)
     (root / "vault" / "secrets.bin").write_bytes(b"fixture encrypted vault")
     from app.core import local_data
@@ -216,9 +232,11 @@ def test_desktop_export_import_round_trip_excludes_keys_and_preserves_recovery(l
     (root / "uploads" / "work.txt").write_text("later work")
     with sqlite3.connect(database) as connection:
         connection.execute("UPDATE notes SET body='later work'")
+    local_secrets._atomic_write(root / "local-key.keychain-recovery.bin", b"destination reference")
     local_data.queue_import(archive)
     assert (root / "uploads" / "work.txt").read_text() == "later work"
     local_data.apply_pending()
+    assert (root / "local-key.keychain-recovery.bin").read_bytes() == b"destination reference"
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT body FROM notes").fetchall() == [(domain,)]
     assert (root / "uploads" / "work.txt").read_text() == domain

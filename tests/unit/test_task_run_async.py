@@ -82,24 +82,30 @@ def test_worker_executes_research_but_does_not_close_unverified_concierge_work(v
 
 
 def test_worker_failure_reopens_task_posts_chat_and_fails_the_job(vid_task, monkeypatch):
-    from app.db.models import PlannedTask
+    from app.db.models import Job, PlannedTask
     from app.planning import execute
     from app.state import db
+    from tests.security.test_durable_journey_boundary import run_queued
 
     client, vid, tid = vid_task
-    from app.core.jobs import FatalError
 
     async def broken(*a, **k):
         raise RuntimeError("provider down")
 
     monkeypatch.setattr(execute, "execute_planned_task", broken)
-    assert client.post(f"/ventures/{vid}/tasks/{tid}/run").status_code == 202
-    with pytest.raises(FatalError, match="handler_failed:RuntimeError"):
-        asyncio.run(execute.run_task_job({"venture_id": vid, "task_id": tid}))
+    queued = client.post(f"/ventures/{vid}/tasks/{tid}/run")
+    assert queued.status_code == 202
+    job_id = queued.json()["job_id"]
+    assert run_queued("task.run", through_job_id=job_id) == job_id
     with db()() as s:
+        job = s.get(Job, job_id)
+        assert job.status == "failed_dead" and job.last_error == "handler_failed:RuntimeError"
         row = s.get(PlannedTask, tid)
-        assert row.status == "open" and row.last_error.startswith("run_failed:")
-    assert "couldn’t finish" in client.get(f"/ventures/{vid}/chat").text
+        assert row.status == "open" and row.last_error == "run_failed:handler_failed:RuntimeError"
+    chat = client.get(f"/ventures/{vid}/chat")
+    assert chat.status_code == 200
+    failed, = (item for item in chat.json()["items"] if item["kind"] == "task_run_failed")
+    assert "couldn’t finish" in failed["body_md"] and "provider down" not in failed["body_md"]
     # A retry after the failure queues a fresh job.
     assert client.post(f"/ventures/{vid}/tasks/{tid}/run").status_code == 202
     assert len(_jobs(tid)) == 2

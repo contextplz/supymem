@@ -17,7 +17,7 @@ export const SETTINGS: Record<string, string[]> = {
 };
 
 export const SECTION_TITLES: Record<string, string> = {
-  search: "Your search and reader", providers: "Your AI provider", smtp: "Your outgoing mail",
+  search: "Your search and reader", providers: "Your AI provider", smtp: "Your mail account",
   publishing: "Your page publishing accounts", composio: "Your app connections",
 };
 

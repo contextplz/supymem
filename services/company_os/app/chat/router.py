@@ -12,7 +12,7 @@ from dataclasses import replace
 from decimal import Decimal
 from llm_gateway.errors import ProviderCallError
 
-from app.chat.actions import ChatAction, beta_blocked, get_action
+from app.chat.actions import ChatAction, get_action
 from app.chat.blockers import with_explain
 from app.chat.confirm import ConfirmationCard
 from app.chat.context import ChatContext, assemble
@@ -168,7 +168,58 @@ def _founder_analytics_summary(brief: dict) -> tuple[str, bool]:
     return " ".join(parts), has_waitlist_count or state in {"no_app", "recorded", "empty"}
 
 
-def _known_amounts(venture_id: str, text: str, reply: dict | None = None) -> str:
+_DATASET = re.compile(r"\b(?:worksheets?|spreadsheets?|csv|data|cases?|examples?|scenarios?|invoices?|bills?|"
+                      r"shipments?|transactions?|records?|rows?|orders?)\b", re.I)
+_FICTIONAL = re.compile(r"\b(?:fictional|synthetic|hypothetical|simulated|mock|imaginary|made[- ]up)\b", re.I)
+_REAL_DATA = re.compile(r"\b(?:real|actual|live|verified)\s+(?:\w+\s+){0,2}" + _DATASET.pattern
+                        + r"|\b(?:not|no|ignore|instead of)\s+(?:the\s+)?" + _FICTIONAL.pattern, re.I)
+_EXAMPLE_LABEL = "**Illustrative figures from example data. Verify calculations before use.**"
+_CLAUSE_BREAK = re.compile(r"(?<=\n)|(?<=[.!?;])(?=\s)")
+_REAL_MONEY = re.compile(r"\b(?:account|platform|usage|your model|revenue|spend|balance|earnings?|earned|"
+                         r"income|paid|payments?|collected|received(?=\s+\$)|(?:you|we) made)\b", re.I)
+_BUYER_COMMITMENT = re.compile(r"\b(?:will|would|agreed to|committed to|willing(?:ness)? to) pay\b", re.I)
+
+
+def _negated_claim(text: str, position: int) -> bool:
+    clause = re.split(r"[.!?;\n]|\b(?:but|however)\b", text[:position], flags=re.I)[-1]
+    return bool(_NEGATED.search(clause))
+
+
+def _example_request(text: str, editing: bool = False) -> bool:
+    from app.chat.idea_bridge import worksheet_edit
+
+    if _REAL_DATA.search(text):
+        return False
+    if _FICTIONAL.search(text):
+        return any(_FICTIONAL.search(part) and _DATASET.search(part) for part in _CLAUSE_BREAK.split(text))
+    return editing and worksheet_edit(text) and not _REAL_MONEY.search(text)
+
+
+def _amount_history(venture_id: str, user_id: str | None = None) -> tuple[list[str], bool]:
+    """Keep example inputs out of real claims, even across consecutive worksheet edits."""
+    from app.chat.store import list_messages
+
+    try:
+        history = list_messages(venture_id, limit=30)
+    except Exception as exc:  # Never fail a reply over an unavailable allowlist.
+        log_founder_exception(exc, venture_id, "chat.scrub.messages")
+        return [], False
+    stated = []
+    example = sheet = False
+    for turn in history:
+        text = turn.get("content") or turn.get("body_md") or ""
+        if turn.get("role") in {"user", "founder"}:
+            example = _example_request(text, sheet)
+            sheet = False
+            if not example:
+                stated.append(text)
+        else:
+            sheet = example and turn.get("role") == "assistant" and text.startswith(_EXAMPLE_LABEL)
+            example = False
+    return stated, bool(example and user_id and history[-1].get("id") == user_id)
+
+
+def _known_amounts(venture_id: str, text: str, reply: dict | None = None, *, history: list[str] | None = None) -> str:
     """Founder amounts plus verified spend and cap from the owned reasoning run."""
     bits = [text]
     if reply and reply.get("kind") in {"deep_answer_pending", "deep_answer"}:
@@ -183,13 +234,7 @@ def _known_amounts(venture_id: str, text: str, reply: dict | None = None) -> str
                         bits.append(f"${current['spend_micro'] / 1_000_000:.2f} ${current['cap_micro'] / 1_000_000:.2f}")
         except Exception as exc:
             log_founder_exception(exc, venture_id, "chat.scrub.reasoning")
-    try:
-        from app.chat.store import list_messages
-
-        bits += [str(m.get("body_md") or "") for m in list_messages(venture_id, limit=30)
-                 if m.get("role") in {"user", "founder"}]
-    except Exception as exc:  # noqa: BLE001 - never fail a reply over a scrub allowlist
-        log_founder_exception(exc, venture_id, "chat.scrub.messages")
+    bits.extend(history if history is not None else _amount_history(venture_id)[0])
     try:
         from app.db.models import Venture
         from app.ventures.founder_facts import FOUNDER_SOURCES, read
@@ -209,7 +254,8 @@ def _known_amounts(venture_id: str, text: str, reply: dict | None = None) -> str
                  for r in ledger.list_for_venture(venture_id)]
     except Exception as exc:  # noqa: BLE001
         log_founder_exception(exc, venture_id, "chat.scrub.experiments")
-    return " ".join(bits)
+    # Example inputs are not receipts for actual spending or customer payments.
+    return " ".join(bit for bit in bits if not _example_request(bit))
 
 
 _INTERNAL_FIELD_RE = re.compile(r"`?\b[a-z]+(?:_[a-z]+)*\s*=\s*(?:True|False|None)\b`?")
@@ -230,23 +276,37 @@ def strip_invented_rules(body: str) -> str:
     return " ".join(kept).strip() + " Starting a new venture never archives or replaces this one."
 
 
-def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "") -> str:
+def scrub_hallucinations(body: str, ctx: ChatContext, known: str = "", *, request: str = "", example_edit: bool = False) -> str:
     """Strip unverified dollar amounts / past-tense publish claims at L1; stated and proposed product prices stay.
 
     Internal field assignments such as ``paused=True`` never reach a founder at any autonomy level."""
     body = strip_invented_rules(_INTERNAL_FIELD_RE.sub("that setting", body))
     if (ctx.governance.get("autonomy") or "L1") == "L1":
+        # The founder establishes that this is an example. The model's formatting cannot.
         given = _stated_dollars(known)
         proposed = {match.start("amount") for match in _PROPOSED_PRICE_RE.finditer(body)}
-        body = _DOLLAR_RE.sub(lambda match: given.get(Decimal(match[0].replace(",", "")[1:]),
-            match[0] if match.start() in proposed else "[amount unavailable]"), body)
+        worksheet = _example_request(request, example_edit)
+        if worksheet and not body.startswith(_EXAMPLE_LABEL):
+            # Computed results need not repeat a cell (e.g. break-even per bill).
+            # Scope the whole illustration, never the founder's actual account.
+            body = _EXAMPLE_LABEL + "\n\n" + body
+
+        def check_line(line: str) -> str:
+            if worksheet and not _REAL_MONEY.search(line) and all(
+                _negated_claim(line, claim.start()) for claim in _BUYER_COMMITMENT.finditer(line)
+            ):
+                return line
+            return _DOLLAR_RE.sub(lambda match: given.get(Decimal(match[0].replace(",", "")[1:]),
+                match[0] if not worksheet and match.start() in proposed else "[amount unavailable]"), line)
+
+        # A calculated result and an unsupported payment claim may share a paragraph.
+        body = "".join(map(check_line, _CLAUSE_BREAK.split(body))) if worksheet else check_line(body)
         if not ctx.website.get("published"):
             identifiers = [match.span() for match in re.finditer(r"https?://[^\s<>]+|[^\s<>@]+@[^\s<>@]+\.[A-Za-z]{2,}", body)]
             def publication_claim(match):
                 if any(start <= match.start() < end for start, end in identifiers):
                     return match.group(0)
-                clause = re.split(r"[.!?;\n]|\b(?:but|however)\b", body[:match.start()], flags=re.IGNORECASE)[-1]
-                return match.group(0) if _NEGATED.search(clause) else "prepared"
+                return match.group(0) if _negated_claim(body, match.start()) else "prepared"
 
             body = _PUBLISHED_CLAIM.sub(publication_claim, body)
     return body
@@ -604,6 +664,28 @@ def _same_card(left, right) -> bool:
             and left["confirmation"].get("resulting_state", {}) == right["confirmation"].get("resulting_state", {}))
 
 
+async def _saved_task_command(venture_id: str, text: str, source_message_id: str) -> dict | None:
+    from fastapi import HTTPException
+    from app.tasks import chat as task_chat
+    from app.chat.store import idempotent_message
+
+    try:
+        authority = task_chat.reply_authority(venture_id, text, source_message_id=source_message_id)
+        existing = idempotent_message(venture_id, "assistant", authority.assistant_key,
+                                     output_authority=authority.output_authority)
+        if existing is not None:
+            authority.update(existing)
+            return authority
+        return await task_chat.handle_message(venture_id, text, source_message_id=source_message_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_founder_exception(exc, venture_id, "task.reply")
+        # A Task may have saved a funded response before its handler failed.
+        # Retain the existing request journal; never dial an ordinary fallback.
+        raise HTTPException(409, detail={"error": {"code": "chat_request_outcome_unknown"}}) from None
+
+
 async def _dispatch_intent(
     venture_id: str, ctx: ChatContext, intent: str, text: str, speaker: dict | None,
     actor_subject: str | None = None, source_message_id: str | None = None,
@@ -613,6 +695,11 @@ async def _dispatch_intent(
     from app.chat.execute import start_requested_work, _action_capability, local_capability_reply
     from app.chat.experiments import scan_request
     from app.chat import hosting
+    # The words inside a saved title are data, even if they sound like a new request.
+    if intent == "cancel" and source_message_id is not None:
+        reply = await _saved_task_command(venture_id, text, source_message_id)
+        return reply or {"kind": "needs_you", "body_md": "I couldn't verify this stop request. Nothing stopped.",
+                         "actions": [], "citations": []}
     if is_local() and intent in {"start_product_build", "pagebuilder.build"} and hosting.matches(text):
         intent = "hosting"
     page_advice = (is_local() and intent in {"start_product_build", "pagebuilder.build"}
@@ -753,7 +840,7 @@ async def _prepare_intent(
         if named is None:
             return {"kind": "text", "body_md": f"You are chatting with {current_name}. To rename it, say \"rename this venture to <name>\". Your venture name was not changed.",
                     "actions": [], "citations": []}
-        return await execute_action(venture_id, intent, payload={"name": named.group("name").strip().strip("\"'")},
+        return await execute_action(venture_id, intent, payload={"name": named.group("name").strip().strip("\"'“”‘’")},
                                     actor_subject=actor_subject)
     if intent in {"journey.skip_step", "journey.jump_to", "journey.restore_step", "venture.set_website"}:
         from app.ventures.journey_overrides import parse, plan_after_skip, prepare
@@ -1022,27 +1109,9 @@ async def _prepare_intent(
     if intent != "experiment_from_review" and (prepared_experiment := await asyncio.to_thread(experiments.named_prepare, venture_id, text)) is not None:
         return prepared_experiment
     if source_message_id is not None:
-        from fastapi import HTTPException
-        from app.tasks import chat as task_chat
-        from app.chat.store import idempotent_message
-
-        try:
-            authority = task_chat.reply_authority(venture_id, text, source_message_id=source_message_id)
-            existing = idempotent_message(venture_id, "assistant", authority.assistant_key,
-                                         output_authority=authority.output_authority)
-            if existing is not None:
-                authority.update(existing)
-                return authority
-            handled = await task_chat.handle_message(venture_id, text, source_message_id=source_message_id)
-            if handled is not None:
-                return handled
-        except HTTPException:
-            raise
-        except Exception as exc:
-            log_founder_exception(exc, venture_id, "task.reply")
-            # A Task may have saved a funded response before its handler failed.
-            # Retain the existing request journal; never dial an ordinary fallback.
-            raise HTTPException(409, detail={"error": {"code": "chat_request_outcome_unknown"}}) from None
+        handled = await _saved_task_command(venture_id, text, source_message_id)
+        if handled is not None:
+            return handled
     if intent.startswith("experiment_"):
         return await experiments.dispatch(venture_id, intent, text)
     if intent == "email_revision":
@@ -1915,6 +1984,83 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         )
         return {**reply, "id": saved.get("id")}
 
+    if is_local() and not question_id and not reply_to_question:
+        from app.chat import pilot_control
+        from app.experiments.ledger import advice_only, advisory_report
+
+        # A rehearsal can be a real request to monitor simulated observations.
+        pilot_command = pilot_control.command(text)
+        read_only = advice_only(text) if pilot_command else advisory_report(text)
+        if read_only:
+            from app.chat import experiments
+            from app.chat.guard import guard_reply
+
+            append_message(venture_id, role="user", body_md=text, kind="scenario_advice")
+            guarded = guard_reply(venture_id, text)
+            body = guarded["body_md"] if guarded else await experiments.advise(venture_id, text, request_id)
+            return append_message(venture_id, role="assistant", kind="scenario_advice",
+                                  body_md=stamp_speaker(body, manager_speaker(venture_id)))
+        if pilot_command:
+            return await pilot_control.reply(venture_id, text, pilot_command)
+
+    if is_local():
+        from app.ventures import market_plan
+        if plan := market_plan.answer(venture_id, text):
+            append_message(venture_id, role="user", body_md=text, kind="market_plan_request")
+            return append_message(venture_id, role="assistant", body_md=plan,
+                actions=[{"label": "Idea history", "href": f"/v/{venture_id}/idea/current"}])
+
+    if is_local() and not question_id:
+        from app.chat import site_trial
+        from app.intake.smart import website_test_metric
+
+        if not reply_to_question and site_trial.draft_requested(text):
+            append_message(venture_id, role="user", body_md=text)
+            reply = local_capability_reply("content") or await site_trial.private_draft(venture_id, text)
+            return append_message(venture_id, role="assistant", body_md=reply["body_md"],
+                                  kind="website_draft", citations=reply.get("citations"), actions=reply.get("actions"))
+
+        # A typed request can reopen the saved test while a question is visible.
+        # A question chip never starts a test or a build.
+        trial = site_trial.requested(venture_id, text)
+        if trial and (not reply_to_question or website_test_metric(trial)):
+            from app.chat.conversations import resolve
+            from app.core.local_mode import is_sample_workspace
+
+            chat = resolve(venture_id)
+            append_message(venture_id, role="user", body_md=text,
+                           kind="questionnaire_request" if (INPUT.get() or {}).get("questionnaire_waiting") else "text")
+            if not chat.workspace_id or is_sample_workspace(chat.workspace_id):
+                return append_message(venture_id, role="assistant", body_md="Use your own venture for live website tests.")
+            reply = (local_capability_reply("run_for_me_experiments") or local_capability_reply("research")
+                     or await site_trial.requested_run(venture_id, text, trial))
+            return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply.get("kind", "text"),
+                                  actions=reply.get("actions"), citations=reply.get("citations"))
+
+    if is_local() and not question_id and not reply_to_question:
+        from app.chat.form_draft import maybe_draft
+        if (draft := await maybe_draft(venture_id, text)) is not None:
+            return draft
+
+    if is_local() and not question_id and not reply_to_question and text.strip().casefold().startswith("pilot result:"):
+        from app.chat.conversations import resolve
+        from app.chat.store import list_messages
+        from app.tasks import routines
+
+        note = text.split(":", 1)[1].strip()
+        if resolve(venture_id).visibility != "private":
+            return append_message(venture_id, role="assistant", body_md="Open New chat to record a private pilot result.")
+        if not note or len(note) > 3900:
+            return append_message(venture_id, role="assistant", body_md="After Pilot result: describe what happened in 1 to 3,900 characters.")
+        if not routines.enabled():
+            return append_message(venture_id, role="assistant", body_md="Enable routines in Settings to review pilot results.")
+        previous = next((m for m in reversed(list_messages(venture_id)) if m.get("kind") == "pilot_result"), None)
+        record = "Pilot result: " + note
+        if not previous or previous["body_md"] != record:
+            append_message(venture_id, role="user", body_md=record, kind="pilot_result")
+        reply = await execute_action(venture_id, "routines.create", payload={"goal": "Run a founder review now."}, actor_subject=actor_subject)
+        return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"], actions=reply["actions"])
+
     if not question_id and not reply_to_question and text.strip().casefold().startswith("record page counts:"):
         import json
         append_message(venture_id, role="user", body_md=text)
@@ -2052,8 +2198,30 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"],
                               actions=reply["actions"], citations=reply.get("citations"))
 
-    from app.chat.idea_proposal import clear_approval
+    from app.chat.idea_proposal import KEEP_ORIGINAL, clear_approval, current_edit_action, restore_edit
     from app.chat.store import list_messages
+
+    if is_local() and (keep := KEEP_ORIGINAL.fullmatch(text.strip())):
+        from app.intake.evidence import INPUT_KIND
+
+        INPUT.get()["questionnaire_escaped"] = False
+        action = await asyncio.to_thread(current_edit_action, venture_id, waiting, question_id)
+        append_message(venture_id, role="user", body_md=text)
+        if not action:
+            preview = await asyncio.to_thread(restore_edit, venture_id, waiting, question_id)
+            if preview:
+                return append_message(venture_id, role="assistant", kind=preview["kind"],
+                                      body_md=preview["body_md"], actions=preview["actions"])
+            return append_message(venture_id, role="assistant", kind="needs_you",
+                actions=[{"label": "Review saved idea", "action": "idea.review"}],
+                body_md="I couldn’t match that to a current edit in this chat. Review the saved idea before continuing. Nothing was started.")
+        if not keep.group("review") or INPUT_KIND.get() == "voice":
+            return append_message(venture_id, role="assistant", kind="idea_clarification_ready", actions=[action],
+                body_md="The proposal is unchanged. Choose the button when you’re ready to start the review.")
+        reply = await execute_action(venture_id, action["action"], payload=action["payload"], actor_subject=actor_subject)
+        return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"],
+                              actions=reply["actions"], citations=reply.get("citations"))
+
     # A card on screen or a question being replied to owns a bare "confirm"; naming the idea or summary always means the idea.
     latest = next((m for m in reversed(list_messages(venture_id, limit=5)) if m.get("role") == "assistant"), None)
     card_showing = any(isinstance(action, dict) and action.get("confirmation") for action in (latest or {}).get("actions") or [])
@@ -2258,6 +2426,10 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
     if routine:
         if saved_user is None:
             append_message(venture_id, role="user", body_md=text)
+        from app.chat.conversations import resolve as resolve_conversation
+        if is_local() and resolve_conversation(venture_id).visibility != "private":
+            return append_message(venture_id, role="assistant",
+                body_md="Routines belong to a private chat. Select New chat in the sidebar, then repeat your request there. Nothing changed.")
         reply = await execute_action(venture_id, routine[0], payload=routine[1], actor_subject=actor_subject)
         return append_message(venture_id, role="assistant", body_md=reply["body_md"], kind=reply["kind"], actions=reply["actions"], citations=reply.get("citations"))
 
@@ -2542,8 +2714,11 @@ async def _handle_message(venture_id: str, text: str, *, actor_subject: str | No
         reply["actions"] = [action for action in reply.get("actions", [])
                             if isinstance(action, dict) and action.get("kind") == "recovery_link"]
     # gtm_review is rendered from saved journey state (real send counts), not model text.
-    body = (reply["body_md"] if exact_material or task_reply or saved_outreach or (len(acts) == 1 and acts[0][0] in {"saved_work", "gtm_review"})
-            else scrub_hallucinations(reply["body_md"], ctx, _known_amounts(venture_id, text, reply)))
+    body = reply["body_md"]
+    if not (exact_material or task_reply or saved_outreach or (len(acts) == 1 and acts[0][0] in {"saved_work", "gtm_review"})):
+        history, example = _amount_history(venture_id, saved_user["id"])
+        known = _known_amounts(venture_id, "" if example else text, reply, history=history)
+        body = scrub_hallucinations(body, ctx, known, request=text, example_edit=example)
     body = stamp_speaker(body, speaker, preserve_exact=exact_material)
     try:
         saved = append_message(

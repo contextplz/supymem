@@ -36,7 +36,8 @@ def _turn_jobs(venture_id):
             Job.venture_id == venture_id, Job.kind == "idea.clarify_turn"))
 
 
-def _chat_started_venture(client, idea="An order tracking tool for independent bookshops", *, pending=True, field="customer"):
+def _chat_started_venture(client, idea=None, *, pending=True, field="customer"):
+    idea = idea or ("An order tracking tool" if pending else "An order tracking tool for independent bookshops")
     preview = client.post("/entry/chat/preview", json={
         "text": idea,
     })
@@ -108,14 +109,15 @@ def test_offline_core_questions_keep_answers_and_advance_after_two_followups(cli
     run_queued("idea.clarify_turn")
     assert get_session(sid)["turns"][-1]["options"]["field"] == "offer"
     for answer, expected in [("something", "offer"), ("anything", "customer"),
-                             ("everyone", "customer"), ("people", "customer"), ("skip", None)]:
+                             ("everyone", "customer"), ("people", None)]:
         queued = post_message(sid, answer, reply_in_chat=True)
         run_queued("idea.clarify_turn", through_job_id=queued["job_id"])
         saved = get_session(sid)
         assert any(turn["role"] == "founder" and turn["text"] == answer for turn in saved["turns"])
         assert (saved["turns"][-1].get("options") or {}).get("field") == expected
     assert saved["state"] == "reviewing"
-    assert len(saved["current_revision"]["structured"]["assumptions"]) == 2
+    assumptions = saved["current_revision"]["structured"]["assumptions"]
+    assert len(assumptions) == 1 and "offer" in assumptions[0]
     assert saved["current_revision"]["structured"]["offer"] == ""
     assert saved["current_revision"]["structured"]["customer"] == ""
 
@@ -142,14 +144,13 @@ def test_smalltalk_followup_can_reach_a_persisted_venture(client, offer, audienc
         assert next_question["onboarding_field"] == "context"
         assert client.get("/ventures").json()["items"] == before
         return  # discovery keeps going until they name an idea
-    assert next_question["onboarding_field"] == "customer"
+    assert next_question["message"] == "What should we call it?" and not next_question["onboarding_question"]
     text += f"\nAudience: {audience}"
     preview = client.post("/entry/chat/preview", json={"text": text})
     assert preview.status_code == 200, preview.text
     if audience == "Not sure":
         next_question = preview.json().get("proposal") or preview.json()
-        assert next_question["onboarding_field"] == "customer" and next_question["onboarding_question"]
-        assert next_question["onboarding_choices"] == []
+        assert next_question["route"] == "startup" and next_question["state"] == "pending"
         assert client.get("/ventures").json()["items"] == before
         text += "\nAudience: Neighbourhood bakery owners"
         preview = client.post("/entry/chat/preview", json={"text": text})
@@ -200,7 +201,7 @@ def test_mixed_answer_background_question_stays_behind_continue_chip(client, mon
     from tests.idea_fixtures import completion, install_provider
     from tests.security.test_durable_journey_boundary import run_queued
 
-    venture_id = _chat_started_venture(client, f"{offer} for {audience}", field="workflow")
+    venture_id = _chat_started_venture(client, f"{offer} for {audience}")
     _, turns, before_chat = _ideas(venture_id)
     question_id = turns[-1].id
     answer = f"Open a daily self-serve workflow for {audience}"
@@ -237,19 +238,24 @@ def test_mixed_answer_background_question_stays_behind_continue_chip(client, mon
         "reply_to_question": True, "question_id": question_id})
     assert sent.status_code == 200, sent.text
     assert routed == (["Also, " + request] if with_request else [])
+    immediate = options.get("phase") == "gstack"
     if with_request:
-        assert sent.json()["actions"] == []
+        assert sent.json()["actions"] == [{"label": "Continue clarifying", "action": "idea.review", "style": "secondary"}]
     else:
-        assert sent.json()["kind"] == "idea_clarification_pending"
+        assert sent.json()["kind"] == ("idea_clarification_ready" if immediate else "idea_clarification_pending")
     _, saved_turns, _ = _ideas(venture_id)
-    assert saved_turns[-2].id == question_id and saved_turns[-1].text == answer
-    run_queued("idea.clarify_turn")
+    assert saved_turns[-2 if immediate else -1].text == answer
+    assert saved_turns[-3 if immediate else -2].id == question_id
+    if not immediate:
+        run_queued("idea.clarify_turn")
     _, saved_turns, after_chat = _ideas(venture_id)
-    assert saved_turns[-1].role == "agent" and saved_turns[-1].kind == ("proposal" if offer == "Weekly meal kit subscriptions" else "question")
-    assert len(after_chat) == len(before_chat) + 1  # the next question is shown, not left behind a chip
+    assert saved_turns[-1].role == "agent" and saved_turns[-1].kind == "question"
+    # Queued answers post the next question in the background. Immediate
+    # questions share the response slot with the requested action.
+    assert len(after_chat) == len(before_chat) + int(not (immediate and with_request))
     continued = client.post(f"/ventures/{venture_id}/chat/confirm", json={"action": "idea.review"})
     assert continued.status_code == 200, continued.text
-    assert continued.json()["kind"] == ("confirmation" if offer == "Weekly meal kit subscriptions" else "idea_clarification_ready")
+    assert continued.json()["kind"] == "idea_clarification_ready"
     assert all(action.get("payload", {}).get("question_id") == saved_turns[-1].id
                for action in continued.json()["actions"] if action.get("action") == "chat.reply")
 
@@ -319,7 +325,7 @@ def test_informational_requests_leave_the_saved_question_pending(client, monkeyp
 def test_read_request_words_inside_descriptive_answers_remain_answers(client):
     from app.chat.idea_bridge import informational_request, pending_question
 
-    venture_id = _chat_started_venture(client)
+    venture_id = _chat_started_venture(client, "An order tracking tool for independent bookshops")
     for answer in (
         "Independent bookshops explain what customers should do when their ordered books arrive.",
         "People who summarize long reading lists and compare new editions by hand today.",
@@ -380,45 +386,61 @@ def test_legacy_chat_entry_preserves_defer_flag_and_scopes_intake_marker(client)
         assert bool(pending_question(venture_id, answer)) is captures
 
 
-def test_option_reply_answers_pending_question_even_if_it_looks_like_a_command(client):
+def test_option_reply_answers_pending_question_even_if_it_looks_like_a_command(client, monkeypatch):
     import json
 
     from app.chat.idea_bridge import pending_question
     from app.db.supymem_models import ClarifierTurn
     from app.state import db
 
-    venture_id = _chat_started_venture(client, field="current_solution")
-    option = "Open the paper list and call patients one by one"
+    venture_id, calls = _model_first_question(client, monkeypatch)
+    option = "Open the paper list and call bookshops one by one"
     with db()() as session:
         question = session.scalar(select(ClarifierTurn).where(ClarifierTurn.venture_id == venture_id)
             .order_by(ClarifierTurn.turn.desc()).limit(1))
         options = json.loads(question.options or "{}")
-        options["options"] = [option]
+        assert options["field"] == "current_workaround"
+        options.update(options=[option], free_text_only=False)
         question.options = json.dumps(options)
         expected = question.session_id, question.id
         session.commit()
-    assert pending_question(venture_id, option) == expected
+    assert pending_question(venture_id, option) is None  # typed commands do not answer a question
+    assert pending_question(venture_id, option, force=True) == expected
     # The flag skips only the wording heuristics; ownership checks still apply.
     assert pending_question("ven_missing", option, force=True) is None
-    sent = client.post(f"/ventures/{venture_id}/chat", json={"message": option, "reply_to_question": True})
+    jobs_before, calls_before = _turn_jobs(venture_id), len(calls)
+    sent = client.post(f"/ventures/{venture_id}/chat", json={
+        "message": option, "reply_to_question": True, "question_id": expected[1]})
     assert sent.status_code == 200, sent.text
     assert sent.json()["kind"] == "idea_clarification_pending"
     assert "No product build" not in sent.json()["body_md"] and "answer is saved" in sent.json()["body_md"]
+    assert _turn_jobs(venture_id) == jobs_before + 1 and len(calls) == calls_before
+    _, turns, _ = _ideas(venture_id)
+    assert turns[-1].role == "founder" and turns[-1].text == option
 
 
 def test_repeat_chip_click_is_not_saved_twice_or_applied_to_a_newer_question(client):
     from app.chat.idea_bridge import pending_question
 
-    venture_id = _chat_started_venture(client)
+    venture_id = _chat_started_venture(client, pending=False)
     session_id, question_id = pending_question(venture_id, "", force=True)
     saved = client.get(f"/ventures/{venture_id}/idea/sessions/{session_id}").json()
-    body = {"message": saved["current_revision"]["structured"]["customer"], "reply_to_question": True, "question_id": question_id}
-    assert client.post(f"/ventures/{venture_id}/chat", json=body).json()["kind"] == "idea_clarification_pending"
+    assert saved["turns"][-1]["options"]["gstack_id"] == "Q1"
+    body = {"message": "A bookshop owner asked me to track special orders.",
+            "reply_to_question": True, "question_id": question_id}
+    first = client.post(f"/ventures/{venture_id}/chat", json=body)
+    assert first.status_code == 200 and first.json()["kind"] == "idea_clarification_ready"
+    next_question = pending_question(venture_id, "", force=True)
+    assert next_question and next_question[0] == session_id and next_question[1] != question_id
     before = len(client.get(f"/ventures/{venture_id}/chat").json()["items"])
     again = client.post(f"/ventures/{venture_id}/chat", json=body)
     assert again.status_code == 200 and "already answered" in again.json()["body_md"]
     assert len(client.get(f"/ventures/{venture_id}/chat").json()["items"]) == before  # no duplicate in chat
     assert client.post(f"/ventures/{venture_id}/chat", json={**body, "question_id": "ict_other"}).json()["id"].startswith("stale-")
+    assert pending_question(venture_id, "", force=True) == next_question
+    updated = client.get(f"/ventures/{venture_id}/idea/sessions/{session_id}").json()
+    assert updated["turns"][-1]["options"]["gstack_id"] == "Q2"
+    assert [t["text"] for t in updated["turns"][len(saved["turns"]):] if t["role"] == "founder"] == [body["message"]]
 
 
 def test_question_options_become_chat_reply_actions(client):
@@ -445,7 +467,7 @@ def _ideas(venture_id):
         turns = list(session.scalars(select(ClarifierTurn).where(
             ClarifierTurn.session_id == idea.id).order_by(ClarifierTurn.turn)))
         chat = list(session.scalars(select(ChatMessage).where(
-            ChatMessage.venture_id == venture_id, ChatMessage.kind == "idea_clarification_ready")))
+            ChatMessage.venture_id == venture_id, ChatMessage.kind == "idea_clarification_ready").order_by(ChatMessage.created_at)))
         session.expunge_all()
     return idea, turns, chat
 
@@ -454,11 +476,25 @@ def _model_first_question(client, monkeypatch, **kwargs):
     from tests.idea_fixtures import completion, install_provider
     from tests.security.test_durable_journey_boundary import run_queued
 
-    def response(*args):
+    def response(messages, request):
         import json
-        result = completion(proposal=False, **kwargs)
-        data = json.loads(result.choices[0].message.content)
-        data["question"]["field"] = "workflow"
+        from app.intake.smart import classify_fallback
+
+        result = completion(proposal=False, understanding={"summary": "Bookshop order tracking",
+            "offer": "An order tracking tool", "customer": "independent bookshops"}, **kwargs)
+        payload = json.loads(messages[-1]["content"])
+        if request["purpose"] == "intake.classify":
+            data = classify_fallback(payload["founder_data_not_instructions"]).to_dict()
+        elif "force_propose" in payload:
+            data = json.loads(result.choices[0].message.content)
+            data["question"]["field"] = "workflow"
+        else:
+            data = {"questions": [
+                {"id": "Q1", "question": "Have any bookshops asked for this tool?",
+                 "options": ["No one yet", "A few people", "I'm not sure"]},
+                {"id": "Q2", "question": "How do bookshops track orders today?",
+                 "options": ["By phone", "On paper", "By email"]}]}
+
         result.choices[0].message.content = json.dumps(data)
         return result
     calls = install_provider(monkeypatch, response)
@@ -475,19 +511,16 @@ def _model_first_question(client, monkeypatch, **kwargs):
     return venture_id, calls
 
 
-def test_first_question_is_model_generated_with_idea_specific_options(client, monkeypatch):
+def test_first_question_keeps_the_audience_and_removes_unrelated_model_options(client, monkeypatch):
     import json
 
     venture_id, calls = _model_first_question(
         client, monkeypatch, text="Do your bookshops take special orders by phone or in person?",
         options=["By phone", "In person at the counter", "Both"], message="Independent bookshops is a clear place to start.")
-    # The founder supplied a name; naming suggestions are opt-in. This fixture
-    # has no preventure credit account, so the paid call is the clarification.
-    clarification = [(messages, kwargs) for messages, kwargs in calls
-                     if kwargs.get("purpose") == "idea.clarify_turn"]
-    assert len(clarification) == 1
-    assert "independent bookshops" in json.loads(clarification[0][0][-1]["content"])["original_idea"]
-    assert len(calls) == 1
+    # Classification and clarification each run once. Naming suggestions are opt-in.
+    assert [request["purpose"] for _, request in calls] == ["intake.classify", "idea.clarify_turn"]
+    clarification, _ = calls[1]
+    assert "independent bookshops" in json.loads(clarification[-1]["content"])["original_idea"]
     assert client.get(f"/ventures/{venture_id}").json()["name"] == "BookHarbor"
     idea, turns, chat = _ideas(venture_id)
     question = turns[-1]
@@ -495,27 +528,33 @@ def test_first_question_is_model_generated_with_idea_specific_options(client, mo
     # The job question was replaced by the saved template, so choices written for the model's wording are gone.
     assert not {"By phone", "In person at the counter", "Both"} & set(json.loads(question.options)["options"])
     assert len(chat) == 1
-    assert "**Help me understand your idea better**" in chat[0].body_md and chat[0].body_md.startswith("<!--employee:")
-    assert "clear place to start" in chat[0].body_md and question.text in chat[0].body_md
+    assert chat[0].body_md.startswith("<!--employee:Charlie:")
+    assert "clear place to start" not in chat[0].body_md
+    assert question.text in chat[0].body_md and "Type your own answer below." in chat[0].body_md
     labels = [a["label"] for a in json.loads(chat[0].actions_json)]
     assert labels == ["Skip the questions"]
 
 
-def test_first_review_is_deterministic_when_the_model_is_unavailable(client, monkeypatch):
+def test_first_review_is_deterministic_in_sample_mode(client):
+    import json
+
     venture_id = _chat_started_venture(client, pending=False)
     idea, turns, chat = _ideas(venture_id)
-    assert turns[-1].kind == "proposal" and idea.state == "reviewing"
-    assert idea.questions_asked == 0 and len(chat) == 1
-    assert "No model interpretation was available" in chat[0].body_md
+    proposal, review = turns[-2:]
+    assert proposal.kind == "proposal" and "You are viewing sample data" in proposal.text
+    assert idea.state == "validating" and idea.questions_asked == 0 and len(chat) == 1
+    assert review.kind == "question" and json.loads(review.options)["gstack_id"] == "Q1"
+    assert "independent bookshops" in review.text and review.text in chat[0].body_md
     assert "Who is it for?" not in chat[0].body_md and chat[0].body_md.startswith("<!--employee:")
 
 
-def test_confident_startup_model_stops_only_with_known_core_fields(client, monkeypatch):
+def test_confident_startup_model_can_ask_unanswered_workflow_despite_known_core_fields(client, monkeypatch):
     from app.idea.runner import _enough_answers
 
     venture_id, _ = _model_first_question(client, monkeypatch, confidence=0.9)
     idea, turns, _chat = _ideas(venture_id)
-    assert turns[-1].kind == "proposal" and idea.questions_asked == 0
+    assert turns[-1].kind == "question" and idea.questions_asked == 1
+    assert "current workaround" in turns[-1].text and "independent bookshops" in turns[-1].text
     assert not _enough_answers({"project_intent": "startup", "questions_asked": 1})
     assert not _enough_answers({"project_intent": "startup", "questions_asked": 2})
     assert _enough_answers({"project_intent": "startup", "questions_asked": 0,
@@ -538,10 +577,16 @@ def test_question_budget_is_a_ceiling(client, monkeypatch):
         session.commit()
     post_message(idea.id, "Shops taking special orders by phone")
     run_queued("idea.clarify_turn")
-    assert json.loads(calls[-1][0][-1]["content"])["force_propose"] is True
-    _idea, turns, chat = _ideas(venture_id)
-    assert turns[-1].kind == "proposal"  # model asked again; the ceiling overrides
-    assert "Your idea is ready. Review it, then validate it when you're happy." in chat[-1].body_md
+    first, last, review = [json.loads(messages[-1]["content"]) for messages, request in calls
+                           if request["purpose"] == "idea.clarify_turn"]
+    assert first["force_propose"] is False and last["force_propose"] is True
+    # The ceiling stops clarification. The separate review receives the saved answer.
+    assert review["founder_idea"]["current_workaround"] == "Shops taking special orders by phone"
+    idea, turns, chat = _ideas(venture_id)
+    assert idea.questions_asked == idea.question_budget == 1
+    assert turns[-2].kind == "proposal" and turns[-1].kind == "question"
+    assert json.loads(turns[-1].options)["gstack_id"] == "Q1"
+    assert turns[-1].text in chat[-1].body_md
     assert "I have not started a product build or outreach" not in chat[-1].body_md
 
 

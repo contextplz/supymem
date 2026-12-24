@@ -7,13 +7,14 @@ import { pageResultKind } from "./PageResultLink";
 import { BuildPageCard } from "@/components/site/BuildPageCard";
 import { LandingPreviewFrame } from "@/components/cockpit/LandingPreviewFrame";
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { FounderUIContext } from "@/lib/founderUI";
 import { ChatMessageRow, ChatMessageText, ChatPanel, ChatWorking, useChatSelection } from "./ChatPanel";
 import { readReloadScroll } from "@/components/desktop/ConsoleBuildUpdate";
 import { StartupReview } from "./StartupReview";
 import { MemoryConflict, memoryConflict } from "./MemoryConflict";
 import { MarketBeliefs } from "./MarketBeliefs";
+import { PilotPanel } from "@/components/builds/PilotPanel";
 import { ExplorationCard } from "./ExplorationCard";
 import { InboxBriefing } from "./InboxBriefing";
 import { useInboxBriefing } from "@/components/settings/useInboxBriefing";
@@ -31,7 +32,7 @@ import { chatRouteAction, inChatActions, isChatNavigationAction } from "@/lib/ch
 import { isMacReviewHref } from "@/lib/usageControl";
 import { desktopInvokeOrThrow, isDesktopShell } from "@/lib/desktop";
 import { EmployeePortrait, parseEmployeeStamp } from "@/components/office/avatars";
-import { CharlieMascot } from "./CharlieDock";
+import { CharlieFace } from "./CharlieDock";
 import { setCharlieMascot } from "@/lib/charlieMascot";
 import { useOfficeOptional } from "@/components/office/OfficeProvider";
 import {
@@ -47,6 +48,7 @@ import {
 } from "@/lib/chatComposer";
 import { MentionField } from "./MentionField";
 import { MacTasksEntry } from "./MacTasksEntry";
+import { MacDocumentAction } from "./MacDocumentAction";
 import { DictateButton } from "./DictateButton";
 import { IntakeAttachments, useIntakeAttachments } from "./IntakeAttachments";
 import { composeIdeaAnswer, leavesIdeaQuestion, questionSelectionMode, savedIdeaChoiceAnswer, toggleIdeaChoice } from "@/lib/ideaAnswer";
@@ -64,7 +66,7 @@ import { DesktopNoticeBanner } from "@/components/desktop/DesktopNoticeBanner";
 import { chatStopApplies, emergencyStop } from "@/lib/emergencyStop";
 import { useComputerUseActive } from "@/lib/useComputerUseActive";
 import { answeredState, confirmationState, settleClick } from "@/lib/chatAnswered";
-import { isNearBottom, readScrollAnchor, restoreScrollAnchor, scrollDecision } from "@/lib/chatScroll";
+import { alignLongReply, isNearBottom, readScrollAnchor, restoreScrollAnchor, scrollDecision } from "@/lib/chatScroll";
 import { historyScrollPosition, type HistoryScrollAnchor } from "@/lib/chatHistoryScroll";
 import styles from "./ChatDock.module.css";
 import { ErrorNotice } from "@/components/primitives/ErrorNotice";
@@ -76,7 +78,7 @@ import { ChatActionPendingError } from "@/lib/chatConfirmError";
 import { jobFinished, type ResearchProgress as Progress } from "@/lib/durableJobs";
 import { ResearchProgress } from "@/components/primitives/ResearchProgress";
 import { AgentsTray, browseProgressFor, collapseAgentStatuses, useAgentJobs } from "./AgentsTray";
-import { chatActionIdentity, founderAction, isQuestionReply, latestPageMessage, liveActions, planChatActions } from "./chatActionPolicy";
+import { chatActionIdentity, founderAction, questionRequestKind, isQuestionReply, latestPageMessage, liveActions, planChatActions } from "./chatActionPolicy";
 
 type SearchProgress = Progress & { job_id: string };
 
@@ -131,7 +133,7 @@ function actionKey(message: ChatMessage | undefined, action: NonNullable<ChatMes
 }
 
 export function ChatDock({
-  messages,
+  messages: rawMessages,
   streaming,
   onSend,
   onVoiceSend,
@@ -163,6 +165,8 @@ export function ChatDock({
   voiceScreen,
   onQuestionBack,
   draftPrefill,
+  initialSuggestion,
+  takePrivatePrompt,
   visible = true,
 }: {
   messages: ChatMessage[];
@@ -196,10 +200,18 @@ export function ChatDock({
   onReloadHistory?: () => void | Promise<void>;
   voiceScreen?: VoiceScreen;
   onQuestionBack?: () => void | Promise<void>;
+  initialSuggestion?: string;
+  takePrivatePrompt?: (needsNewChat: boolean) => string | undefined;
   draftPrefill?: {id: string; text: string; questionId?: string};
   visible?: boolean;
 }) {
   const local = useLocalMode();
+  // Local optimistic sends and older saved lookups lack the server marker.
+  const messages = useMemo(() => local ? rawMessages.map(message => {
+    if ((message.role !== "user" && message.role !== "founder") || (message.kind && message.kind !== "text")) return message;
+    const kind = questionRequestKind(message.body_md ?? message.text ?? "");
+    return kind ? {...message, kind} : message;
+  }) : rawMessages, [local, rawMessages]);
   const featureVisible = useFeatureVisibility();
   const visibleAction = (action: NonNullable<ChatMessage["actions"]>[number]) =>
     featureVisible("actions", action.confirmation?.action || action.action || action.name || "")
@@ -211,7 +223,7 @@ export function ChatDock({
   scope.current = chatDraftKey(subject, ventureId, conversationId);
   const listRef = useRef<HTMLDivElement | null>(null);
   const historyAnchor = useRef<HistoryScrollAnchor | null>(null);
-  const viewportAnchor = useRef<{scope: string | null; anchor: ReturnType<typeof readScrollAnchor>} | null>(null);
+  const viewportAnchor = useRef<{scope: string | null; replyId?: string; anchor: ReturnType<typeof readScrollAnchor>} | null>(null);
   const firstMessageId = useRef<string | undefined>(undefined);
   const followLatest = useRef(true);
   const prevCount = useRef(0);
@@ -298,7 +310,7 @@ export function ChatDock({
   const setMentionPrefix = office?.setMentionPrefix;
   const narrow =
     typeof window !== "undefined" && window.matchMedia("(max-width: 600px)").matches;
-  const composer = useChatComposer(onSend, chatDraftKey(subject, ventureId, conversationId), !historyReady, inputRef, messages);
+  const composer = useChatComposer(onSend, chatDraftKey(subject, ventureId, conversationId), !historyReady, inputRef, messages, initialSuggestion);
   const computerUseActive = useComputerUseActive();
   // A message typed while the previous reply is still "Sending…" waits its turn instead of being dropped.
   const waiting = useRef<string[]>([]);
@@ -314,6 +326,23 @@ export function ChatDock({
   const stopEpoch = useRef(0);
   const workKey = JSON.stringify([subject, ventureId, voiceConversationId || conversationId]);
   const activity = useActivityRefresh(ventureId);
+  const hiddenChat = useRef<string | null>(null);
+  useEffect(() => {
+    // Returning from a company page does not fire a window focus event.
+    const reopened = visible && hiddenChat.current === workKey;
+    hiddenChat.current = visible ? null : workKey;
+    if (local && reopened && historyReady) void onReloadHistory?.();
+  }, [local, visible, workKey, historyReady, onReloadHistory]);
+  const [slowHistory, setSlowHistory] = useState(false);
+  const [retryingHistory, setRetryingHistory] = useState(false);
+  useEffect(() => {
+    setSlowHistory(false);
+    if (!visible || historyReady || historyError) return;
+    // A venture switch can fence out the initial read before the new route commits.
+    const retry = local && onReloadHistory ? window.setTimeout(() => void onReloadHistory(), 2500) : undefined;
+    const timer = window.setTimeout(() => setSlowHistory(true), 10000);
+    return () => { window.clearTimeout(retry); window.clearTimeout(timer); };
+  }, [visible, historyReady, historyError, ventureId, conversationId, local, onReloadHistory]);
   const watchWork = visible && (!local || historyReady || !!historyError);
   const stopWork = () => {
     stopEpoch.current++;
@@ -367,7 +396,7 @@ export function ChatDock({
     }
   }, [draftPrefill?.id]);
   useEffect(() => {
-    if (sending) return;
+    if (sending || composer.recovering || composer.refusal) return;
     const { next, queue } = takeNext(waiting.current);
     if (next === null) return;
     waiting.current = queue;
@@ -375,14 +404,30 @@ export function ChatDock({
     const keep = typing.current.draft; // sending a queued message must not wipe what is being typed now
     void sendNow(next);
     if (keep) typing.current.setDraft(keep);
-  }, [sending, sendNow]);
+  }, [sending, sendNow, composer.recovering, composer.refusal]);
   const [macOpen, setMacOpen] = useState(false);
   const dockHeight = size?.height ?? DOCK_HEIGHT_DEFAULT;
   const [visibleCount, setVisibleCount] = useState(24);
   const inboxBriefing = useInboxBriefing(ventureId);
   const agents = useAgentJobs(ventureId || "", watchWork, onReloadHistory);
-  const allMessages = collapseAgentStatuses(collapseSearchProgress(messages.filter(message => message.kind !== "entry_pending")), inboxBriefing.enabled, agents.jobs, ventureId);
+  // A temporary request status is already pinned above the composer.
+  const pinned = !hideComposer && !disabled && composer.refusal?.id.startsWith("local-uncertain-")
+    ? composer.refusal.id : null;
+  const allMessages = collapseAgentStatuses(collapseSearchProgress(messages.filter(message =>
+    message.kind !== "entry_pending" && message.id !== pinned)), inboxBriefing.enabled, agents.jobs, ventureId);
   const latestPage = latestPageMessage(messages);
+  const onBuilds = local && !!ventureId && pathname?.replace(/\/$/, "") === `/v/${encodeURIComponent(ventureId)}/builds`;
+  const latestPilot = local && !onBuilds ? allMessages.findLast(message => message.kind === "pilot_control" && message.role === "assistant")?.id : undefined;
+  // Builds keeps the chat mounted. Finish work started before navigation without polling an idle workspace.
+  const buildReply = onBuilds ? messages.findLast(m => m.role === "assistant" && m.id !== streaming?.messageId && !m.id.startsWith("local-"))?.id : undefined;
+  const lastBuildReply = useRef<{scope: string; id?: string} | null>(null);
+  useEffect(() => {
+    const prior = lastBuildReply.current;
+    lastBuildReply.current = onBuilds && historyReady ? {scope: workKey, id: buildReply} : null;
+    if (historyReady && buildReply && prior?.scope === workKey && prior.id !== buildReply) {
+      window.dispatchEvent(new CustomEvent("supymem:builds-changed", {detail: {ventureId}}));
+    }
+  }, [onBuilds, historyReady, workKey, buildReply, ventureId]);
   const firstVisibleIndex = followLatest.current && !isSelecting() ? -1 : allMessages.findIndex(message => message.id === firstVisibleId.current);
   const visibleMessages = allMessages.slice(firstVisibleIndex < 0 ? -visibleCount : Math.min(firstVisibleIndex, Math.max(0, allMessages.length - visibleCount)))
     .map(message => local ? { ...message, actions: message.actions?.filter(visibleAction),
@@ -410,6 +455,14 @@ export function ChatDock({
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!el || !visible) return;
+    if (viewportAnchor.current && viewportAnchor.current.scope !== scope.current) {
+      viewportAnchor.current = null;
+      historyAnchor.current = null;
+      followLatest.current = true;
+      prevCount.current = 0;
+      lastMessageId.current = undefined;
+      setNewBelow(false);
+    }
     firstVisibleId.current = visibleMessages[0]?.id;
     const reloadScroll = readReloadScroll(scope.current);
     if (reloadScroll) {
@@ -424,6 +477,7 @@ export function ChatDock({
       }
       el.scrollTop = reloadScroll.top;
       followLatest.current = isNearBottom(el);
+      viewportAnchor.current = {scope: scope.current, anchor: followLatest.current ? null : readScrollAnchor(el)};
       lastMessageId.current = messages.at(-1)?.id;
       prevCount.current = messages.length;
       try { window.sessionStorage.removeItem(`console.reload.scroll:${scope.current}`); } catch {}
@@ -450,16 +504,23 @@ export function ChatDock({
     lastMessageId.current = last?.id;
     firstMessageId.current = messages[0]?.id;
     prevCount.current = messages.length;
+    let replyId = viewportAnchor.current?.replyId;
     if (decision === "follow") {
-      followLatest.current = true;
-      el.scrollTop = el.scrollHeight;
+      // The live region records saved IDs after layout. Restoring a chat isn't a new answer.
+      const seen = announcedMessages.current;
+      const freshReply = last?.role === "assistant" && historyReady && !historyLoading
+        && seen.ready && seen.scope === workKey && !seen.ids.has(last.id) && last.id !== streaming?.messageId;
+      replyId = freshReply ? last.id : undefined;
+      followLatest.current = !replyId || !alignLongReply(el, replyId);
+      if (followLatest.current) el.scrollTop = el.scrollHeight;
       setNewBelow(false);
     } else {
       if (viewportAnchor.current?.scope === scope.current) restoreScrollAnchor(el, viewportAnchor.current.anchor);
       if (decision === "pill") setNewBelow(true);
     }
-    viewportAnchor.current = {scope: scope.current, anchor: followLatest.current && !isSelecting() ? null : readScrollAnchor(el)};
-  }, [messages, visibleCount, streaming?.text, liveLines?.length, composer.pending, historyReady, hasEarlier, historyLoading, onLoadEarlier, subject, ventureId, conversationId, isSelecting, visible]);
+    viewportAnchor.current = {scope: scope.current, replyId: followLatest.current ? replyId : undefined,
+      anchor: followLatest.current && !isSelecting() ? null : readScrollAnchor(el)};
+  }, [messages, visibleCount, streaming?.text, streaming?.messageId, workKey, liveLines?.length, composer.pending, historyReady, hasEarlier, historyLoading, onLoadEarlier, subject, ventureId, conversationId, isSelecting, visible]);
 
   // Cards load and the tray resizes after a render: keep the bottom in view, or the reader on the same bubble. Idle polls resize nothing.
   useEffect(() => {
@@ -471,8 +532,13 @@ export function ChatDock({
       if (next === size) return;
       size = next;
       if (isSelecting()) return;
-      if (followLatest.current) el.scrollTop = el.scrollHeight;
-      else if (viewportAnchor.current?.scope === scope.current) restoreScrollAnchor(el, viewportAnchor.current.anchor);
+      const saved = viewportAnchor.current;
+      if (!saved || saved.scope !== scope.current) return;
+      if (!followLatest.current) restoreScrollAnchor(el, saved.anchor);
+      else if (saved.replyId && alignLongReply(el, saved.replyId)) {
+        followLatest.current = false;
+        viewportAnchor.current = {scope: scope.current, anchor: readScrollAnchor(el)};
+      } else el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
     Array.from(el.children).forEach(child => observer.observe(child));
@@ -594,8 +660,16 @@ export function ChatDock({
   const answerFor = (_message: ChatMessage, selected: string[], text: string, assumed = true) =>
     composeIdeaAnswer(selected, text, assumed || selected.length > 0);
   const lastQuestionIndex = messages.findLastIndex((message) => questionOptionsFor(message).length > 0);
-  const activeQuestion = lastQuestionIndex >= 0 && !messages.slice(lastQuestionIndex + 1).some((message) => ["founder", "user"].includes(message.role))
+  const activeQuestion = lastQuestionIndex >= 0 && !answeredState(messages, lastQuestionIndex, [])
     ? messages[lastQuestionIndex] : null;
+  useEffect(() => {
+    if (!visible || !historyReady || !takePrivatePrompt) return;
+    const prompt = takePrivatePrompt(!conversationId || !!activeQuestion || !!composer.draft || composer.pending);
+    if (prompt) {
+      composer.suggest(prompt);
+      inputRef.current?.focus();
+    }
+  }, [visible, historyReady, takePrivatePrompt, conversationId, activeQuestion, composer.draft, composer.pending, composer.suggest]);
   if (collapsed) {
     return (
       <button type="button" className="ghost sm" onClick={onToggle}>
@@ -645,7 +719,7 @@ export function ChatDock({
       return true;
     }
     // A typed command ("skip these, find me people") is a new instruction, sent as normal chat.
-    if (activeQuestion && !leavesIdeaQuestion(body ?? composer.draft)) return submitChoices(activeQuestion, selectedFor(activeQuestion), body ?? composer.draft);
+    if (activeQuestion && !(local && questionRequestKind(body ?? composer.draft)) && !leavesIdeaQuestion(body ?? composer.draft)) return submitChoices(activeQuestion, selectedFor(activeQuestion), body ?? composer.draft);
     const planned = planSend(composer.pending, waiting.current, body ?? composer.draft);
     if (!planned.sendNow) {
       if (planned.queue.length !== waiting.current.length) {
@@ -730,7 +804,8 @@ export function ChatDock({
         if (!visible) return;
         const el = event.currentTarget;
         followLatest.current = isNearBottom(el);
-        viewportAnchor.current = {scope: scope.current, anchor: followLatest.current ? null : readScrollAnchor(el)};
+        viewportAnchor.current = {scope: scope.current, replyId: followLatest.current ? viewportAnchor.current?.replyId : undefined,
+          anchor: followLatest.current ? null : readScrollAnchor(el)};
         if (followLatest.current) setNewBelow(false);
       }}>
         {historyError && <ErrorNotice error={historyError} as="div" className={styles.msgSystem} source="chat.history" intent="chat_history">
@@ -757,12 +832,17 @@ export function ChatDock({
             </button>
           </div>
         )}
-        {messages.length === 0 && !streaming && !historyReady && (
-          <div className={styles.empty} role="status"><p>Loading conversation…</p></div>
+        {messages.length === 0 && !streaming && !historyReady && !historyError && (
+          <div className={styles.empty} role="status"><p>Loading conversation…</p>
+            {slowHistory && onReloadHistory && <button type="button" className="ghost sm" disabled={retryingHistory} onClick={async () => {
+              setRetryingHistory(true);
+              try { await onReloadHistory(); } finally { setRetryingHistory(false); }
+            }}>{retryingHistory ? "Retrying…" : "Retry history"}</button>}
+          </div>
         )}
         {messages.length === 0 && !streaming && !sending && historyReady && (
           <div className={styles.empty}>
-            <CharlieMascot active={visible} />
+            <CharlieFace />
             <p>Your conversation with Charlie starts here. Ask for help with your idea or finding potential customers.</p>
             {ventureId ? <><button type="button" className="primary sm" disabled={blocked} onClick={() => onAction ? void onAction("chat.reply", { text: "Find my first customers" }) : void composer.submit("Find my first customers")}>Find my first customers</button><p><ChatAnchor href={`/v/${encodeURIComponent(ventureId)}/guide`}>How to use Supymem</ChatAnchor></p></> : <ChatAnchor href="/new">Share your idea</ChatAnchor>}
           </div>
@@ -816,16 +896,17 @@ export function ChatDock({
           const portraitSeed = parsed.speaker?.id || parsed.speaker?.name || name;
           const ts = m.ts || (m as { created_at?: string }).created_at;
           const deduped = dedupeParagraphs(parsed.text);
+          const options = questionOptionsFor(m);
+          const latest = visibleIndex === visibleMessages.length - 1;
           const linkActions = [...(m.actions || []).filter((a) => !a.confirmation),
             ...(isQuestionReply(m) ? [] : m.next_moves?.actions || []),
             ...(ventureId && !isQuestionReply(m) ? chatRouteAction(m, ventureId) : [])].filter(action => action.action !== "idea.review" ||
               (action as { retry?: boolean }).retry === true || (action.payload as { retry?: boolean } | null)?.retry === true ||
-              (action.label !== "Continue clarifying" || visibleIndex === visibleMessages.length - 1) &&
-              !isQuestionReply(m)).flatMap(action =>
+              (action.label !== "Continue clarifying" || latest) && (!isQuestionReply(m) ||
+                (latest && m.kind === "idea_clarification_ready" && !options.length))).flatMap(action =>
               inChatActions([action], home, ventureId || undefined).map(converted => (action.href || isChatNavigationAction(converted))
                 && converted.action !== "gtm.status"
                 ? { ...converted, navigation: true } : converted));
-          const options = questionOptionsFor(m);
           const prefill = (options.find(action => (action.payload as { prefill?: string } | undefined)?.prefill)?.payload as { prefill?: string } | undefined)?.prefill;
           // ponytail: urgency and context prefills must match an offered answer; use question field metadata for richer matching.
           const showPrefill = !!prefill && (options.some(action => (action.text || action.label).trim().toLowerCase() === prefill.trim().toLowerCase()) ||
@@ -843,6 +924,11 @@ export function ChatDock({
           const actionPlan = planChatActions([...(m.actions || []).filter(action => action.confirmation), ...otherActions].map(action => founderAction(action, m.id, action.confirmation ? confirmationState(messages, m.id, action.confirmation.action || action.action || "", action.confirmation) : undefined, local)), questionSubmit,
             isQuestionReply(m), local);
           const confirmations = actionPlan.confirmations;
+          const followUp = m.kind === "founder_review"
+            ? { label: "Add pilot result", text: "Pilot result: " }
+            : m.kind === "experiment_result" && !otherActions.length && !confirmations.length && !m.next_moves?.body_md
+              ? { label: "Plan the next test", text: "What does this result mean? Suggest one private test with a clear pass or stop rule. Use only the saved evidence." }
+              : null;
           const questionExtras = options.length > 0 && !settled ? <>
             {recommendedChoices(options).length > 0 && <button type="button" className={cx(styles.actionLink, styles.actionGhost)} data-usage-control="chat_use_recommended" disabled={blocked}
               onClick={() => void submitChoices(m, recommendedChoices(options), composer.draft, true)}>I'm not sure, use your pick</button>}
@@ -882,7 +968,8 @@ export function ChatDock({
                     void trackAction(actionKey(m, a), actionName || "", {...payload, reply_to_message_id: m.id}, a.disabled_reason);
                   }}
                 >
-                  {pendingActions.has(actionKey(m, a)) ? "Starting…" : a.label}
+                  {!pendingActions.has(actionKey(m, a)) ? a.label :
+                    a.payload?.first_test_revision ? "Building and testing…" : "Starting…"}
                 </button>
                 <ErrorNotice error={a.disabled_reason || actionErrors[actionKey(m, a)]} source="chat.followup_action" />
               </div>
@@ -952,12 +1039,16 @@ export function ChatDock({
                       }}>Copy</button>
                   </div>
                 ) : (
-                  <ChatMessageText key={i} className={styles.msgText} text={seg.text} />
+                  <ChatMessageText key={i} className={styles.msgText} text={seg.text} assistant={m.role === "assistant"} />
                 ))}</InboxBriefing>}
                 {!own && (m.parts || []).filter(part => part.type === "diagram").map((part, i) => <div key={`diagram-${i}`} className={styles.diagram}>{renderDiagramPart(part, text => void submit(text))}</div>)}
-                {!own && !isQuestionReply(m) && m.next_moves?.body_md && <ChatMessageText className={styles.msgText} text={m.next_moves.body_md} />}
+                {!own && !isQuestionReply(m) && m.next_moves?.body_md && <ChatMessageText className={styles.msgText} text={m.next_moves.body_md} assistant={m.role === "assistant"} />}
                 {suggestedPick && <small className={styles.optionsHint}>Suggested option, treated as an assumption until you have evidence</small>}
                 {!own && <IdeaReferences references={m.founder_references} />}
+                {!own && latestPilot && m.id === latestPilot && ventureId && (
+                  <PilotPanel key={m.id} ventureId={ventureId} inline conversationId={conversationId}
+                    draft={m.citations?.find(source => source.pilot)?.pilot} onChange={onReloadHistory} />
+                )}
                 {!own && m.kind === "market_beliefs" && ventureId && <MarketBeliefs ventureId={ventureId} />}
                 {!own && m.kind === "startup_review" && (ventureId
                   ? <><StartupReview ventureId={ventureId} onContinue={onAction ? () => void trackAction(`${m.id}:build-next`, "whats_next", undefined) : undefined} />
@@ -1086,15 +1177,29 @@ export function ChatDock({
                   </div>
                 )}
                 {!questionExtras && actionControls}
+                {local && ventureId && !hideComposer && !activeQuestion && role === "assistant" &&
+                  followUp && m.id.startsWith("msg_") && m.id === allMessages.at(-1)?.id && !streaming && parsed.text.trim() && (
+                  <div className={styles.actions}>
+                    <button type="button" className={cx(styles.actionLink, styles.actionPrimary)}
+                      disabled={blocked || !!composer.draft.trim()}
+                      title={composer.draft.trim() ? "Finish your draft first" : "Edit the request before sending"}
+                      onClick={() => {
+                        composer.setDraft(followUp.text);
+                        inputRef.current?.focus();
+                      }}>{followUp.label}</button>
+                  </div>
+                )}
+                {local && ventureId && role === "assistant" && m.id !== streaming?.messageId && !isQuestionReply(m) &&
+                  <MacDocumentAction key={scope.current} ventureId={ventureId} messageId={m.id} text={parsed.text} disabled={!!disabled} />}
               </div>
           );
           return (
             homePanel ? <ChatMessageRow key={m.id} own={own} data-message-id={m.id} data-active-question={m.id === activeQuestion?.id || undefined} data-latest-message={m.id === messages.at(-1)?.id || undefined}
-              portrait={charlie ? <CharlieMascot className={styles.imAvatar} active={visible && !streaming && m === visibleMessages.findLast(message => message.role === "assistant")} /> : <EmployeePortrait seed={portraitSeed} size={54} className={styles.imAvatar} />}>
+              portrait={charlie ? <CharlieFace className={styles.imAvatar} /> : <EmployeePortrait seed={portraitSeed} size={54} className={styles.imAvatar} />}>
               {!own && <div className={styles.imName}>{name}</div>}{messageBody}
             </ChatMessageRow> :
             <div key={m.id} data-message-id={m.id} data-active-question={m.id === activeQuestion?.id || undefined} data-latest-message={m.id === messages.at(-1)?.id || undefined} className={cx(styles.msg, styles.msgRow, own && styles.msgOwn)}>
-              {!own && (charlie ? <CharlieMascot small active={visible && !streaming && m === visibleMessages.findLast(message => message.role === "assistant")} /> : <EmployeePortrait seed={portraitSeed} size={36} />)}
+              {!own && (charlie ? <CharlieFace small /> : <EmployeePortrait seed={portraitSeed} size={36} />)}
               {messageBody}
             </div>
           );
@@ -1102,7 +1207,7 @@ export function ChatDock({
         {sending && !streaming && <ChatWorking waitingLonger={waitingLonger} />}
         {streaming && (
           <div className={cx(styles.msg, styles.msgRow)} aria-live="off" aria-label={`${streaming.speaker || "Charlie"} is thinking`}>
-            {/^charlie$/i.test(streaming.speaker || "Charlie") ? <CharlieMascot small={!homePanel} active={visible} className={homePanel ? styles.imAvatar : undefined} /> : <EmployeePortrait seed={streaming.speaker || "Charlie"} size={homePanel ? 54 : 36} className={homePanel ? styles.imAvatar : undefined} />}
+            {/^charlie$/i.test(streaming.speaker || "Charlie") ? <CharlieFace small={!homePanel} className={homePanel ? styles.imAvatar : undefined} /> : <EmployeePortrait seed={streaming.speaker || "Charlie"} size={homePanel ? 54 : 36} className={homePanel ? styles.imAvatar : undefined} />}
             <div className={cx(styles.msgBody, homePanel && styles.imStack)}>
               {homePanel && <div className={styles.imName}>{streaming.speaker || managerName || "Charlie"}</div>}
               <div className={styles.msgMeta}>

@@ -1,14 +1,23 @@
 """Bounded binary transport shared by gateway and Core intake."""
 import asyncio
+from collections.abc import AsyncIterator, Mapping
+from typing import Protocol
+
+
+class BodyRequest(Protocol):
+    @property
+    def headers(self) -> Mapping[str, str]: ...
+
+    def stream(self) -> AsyncIterator[bytes]: ...
 
 
 class BodyRejected(ValueError):
-    def __init__(self, code, status):
+    def __init__(self, code: str, status: int) -> None:
         self.code, self.status = code, status
         super().__init__(code)
 
 
-async def waitlist_body(request, *, maximum=4096, timeout=10):
+async def waitlist_body(request: BodyRequest, *, maximum: int = 4096, timeout: float = 10) -> bytes:
     """Public email capture is bounded before buffering at either service."""
     if request.headers.get("content-encoding", "identity").lower() != "identity":
         raise BodyRejected("waitlist_encoding_invalid", 415)
@@ -30,7 +39,7 @@ async def waitlist_body(request, *, maximum=4096, timeout=10):
     return bytes(output)
 
 
-async def events_body(request, *, maximum=8192, timeout=10):
+async def events_body(request: BodyRequest, *, maximum: int = 8192, timeout: float = 10) -> bytes:
     """Anonymous product beacon body. Content-Type is ignored; size is capped."""
     if request.headers.get("content-encoding", "identity").lower() != "identity":
         raise BodyRejected("events_encoding_invalid", 415)
@@ -49,7 +58,8 @@ async def events_body(request, *, maximum=8192, timeout=10):
     return bytes(output)
 
 
-async def zip_body(request, *, maximum=32 * 1024 * 1024, expected=None, timeout=20):
+async def zip_body(request: BodyRequest, *, maximum: int = 32 * 1024 * 1024,
+                   expected: int | None = None, timeout: float = 20) -> bytes:
     if request.headers.get("content-encoding", "identity").lower() != "identity":
         raise BodyRejected("import_upload_encoding_invalid", 415)
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/zip":

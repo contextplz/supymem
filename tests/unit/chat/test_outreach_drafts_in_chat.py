@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from tests.company_os_harness import load_company_os_app
-from tests.unit.chat.test_round3_matrix import venture  # noqa: F401
+from tests.unit.chat.test_round3_matrix import venture as venture
 
 load_company_os_app()
 
@@ -201,6 +201,16 @@ def test_real_task_drafts_have_one_chat_result_and_work_link(venture, monkeypatc
     from app.planning import execute
     from app.planning.store import enqueue_task
     from app.state import db
+    from tests.company_os_harness import founder_chat
+
+    catalog = client.get(f"/ventures/{vid}/chat/conversations").json()
+
+    def saved_drafts():
+        # A task created outside chat has no private thread attached.
+        with founder_chat(catalog) as chat:
+            target = chat.id if inline else catalog["legacy_conversation_id"]
+            return [message for message in list_messages(vid, conversation_id=target, limit=100)
+                    if "Subject: Trail Notebook 1" in message["body_md"]]
 
     drafts = "\n\n".join(f"Draft {number}\nSubject: Trail Notebook {number}\n\nReview-only body {number}" for number in range(1, 4))
     async def compose(*_args, **_kwargs):
@@ -214,7 +224,7 @@ def test_real_task_drafts_have_one_chat_result_and_work_link(venture, monkeypatc
             "detail": "Write three email drafts. Do not send anything.", "runnable": True}, source="chat")
         result = asyncio.run(execute.execute_planned_task(vid, task["id"]))
         assert result["status"] == "done"
-    results = [message for message in list_messages(vid, limit=100) if "Subject: Trail Notebook 1" in message["body_md"]]
+    results = saved_drafts()
     assert len(results) == 1
     assert results[0]["body_md"].count("```text") == 3
     assert sum(action.get("action") == "status" for action in results[0]["actions"]) == 1  # in chat, not the hidden Work page
@@ -228,4 +238,4 @@ def test_real_task_drafts_have_one_chat_result_and_work_link(venture, monkeypatc
         assert drafts in session.get(VentureDocument, f"task-note:{task.id}").body_md
     replay = asyncio.run(execute.execute_planned_task(vid, task_id))
     assert replay["already_done"]
-    assert len([message for message in list_messages(vid, limit=100) if "Subject: Trail Notebook 1" in message["body_md"]]) == 1
+    assert saved_drafts() == results

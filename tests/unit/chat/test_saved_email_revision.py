@@ -6,7 +6,7 @@ import json
 import pytest
 from sqlalchemy import select
 
-from tests.company_os_harness import load_company_os_app, local_chat as local_chat
+from tests.company_os_harness import founder_messages, load_company_os_app, local_chat as local_chat
 from tests.unit.chat.test_round3_matrix import venture as venture  # noqa: F401
 
 load_company_os_app()
@@ -65,8 +65,7 @@ def test_exact_live_revision_full_http_executes_writing_and_renders_one_saved_dr
     assert not any(action.get('confirmation') for action in result.json()['actions'])
     assert GOOD in result.json()['body_md'] and 'Nothing was sent or searched' in result.json()['body_md']
     assert len(seen) == 1 and REQUEST in seen[0][1]['content'] and OLD in seen[0][1]['content']
-    from app.chat.store import list_messages
-    assert len([message for message in list_messages(vid, limit=100) if GOOD in message['body_md']]) == 1
+    assert sum(GOOD in message['body_md'] for message in founder_messages(client, vid)) == 1
     work_links = [action for action in result.json()['actions'] if action.get('action') == 'status']
     assert len(work_links) == 1 and work_links[0]['label'] == 'Show status here'
     with db()() as session:

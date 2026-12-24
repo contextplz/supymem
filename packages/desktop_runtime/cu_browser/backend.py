@@ -681,9 +681,16 @@ class BrowserBackend:
         elif kind == "hover":
             self._el(a["index"]).hover(timeout=4000)   # reveals menus/tooltips; commits nothing, so never effect-uncertain
         elif kind == "scroll":
-            sign = -1 if a.get("direction") == "up" else 1
+            direction = a.get("direction", "down")
+            horizontal = direction in {"left", "right"}
+            delta = int(a.get("amount", 600)) * (-1 if direction in {"left", "up"} else 1)
             self._dispatch_started = True
-            self._document_handle.evaluate('(d, amount) => d.defaultView.scrollBy(0, amount)', sign * int(a.get('amount', 600)))
+            return self._document_handle.evaluate("""(d, [horizontal, delta]) => {
+                const view = d.defaultView, axis = horizontal ? 'scrollX' : 'scrollY';
+                const before = view[axis];
+                view.scrollBy({[horizontal ? 'left' : 'top']: delta, behavior: 'instant'});
+                return view[axis] - before;
+            }""", [horizontal, delta])
         elif kind == "press":
             if self._keyboard_handle is None or self._keyboard_handle.evaluate('e => e.isConnected') is not True:
                 raise RuntimeError('fresh_browser_observation_required')

@@ -61,7 +61,7 @@ const testSections = [
     options: ["search", "publishing"].includes(id) && name === "provider" ? (id === "search" ? ["builtin", "tavily", "exa", "openai", "firecrawl"] : ["vercel", "netlify", "s3"]).map(value => ({ value, label: value })) : undefined })),
 }));
 
-function harness(file, response, props = {}, mode = "", local = false) {
+function harness(file, response, props = {}, mode = "", local = false, browser = {}) {
   const states = [], effects = [], refs = [], calls = [];
   let hook = 0;
   const exports = {};
@@ -71,7 +71,7 @@ function harness(file, response, props = {}, mode = "", local = false) {
   vm.runInNewContext(ts.transpileModule(readFileSync(join(__dirname, file), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText, {
-    exports, Error, AbortController, process: { env: { NEXT_PUBLIC_SUPYMEM_MODE: mode } }, navigator: { clipboard: { writeText: async text => calls.push({ copied: text }) } },
+    ...browser, exports, Error, AbortController, process: { env: { NEXT_PUBLIC_SUPYMEM_MODE: mode } }, navigator: { clipboard: { writeText: async text => calls.push({ copied: text }) } },
     require(name) {
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react") return {
@@ -100,6 +100,7 @@ function harness(file, response, props = {}, mode = "", local = false) {
       if (name === "./local.module.css") return { default: { actions: "actions" } };
       if (name === "./sections") return require(join(__dirname, "sections.ts"));
       if (name === "./SettingsSection") return { SettingsSection: () => null };
+      if (name === "../../setup/ModelChooser") return { ModelChooser: () => null };
       if (name === "./DataSettings") return { DataSettings: () => null };
       if (name === "@/components/credits/SpendSection") return { SpendSection };
       if (name === "@/components/connections/CodingAgentTiles") return { CodingAgentTiles };
@@ -107,7 +108,8 @@ function harness(file, response, props = {}, mode = "", local = false) {
     },
   });
   const render = () => { hook = 0; return (exports.default || exports.SettingsSection || exports.LocalSettings)(props); };
-  return { render, calls, LocalSettings, SpendSection, CodingAgentTiles, async load() { render(); effects.splice(0).forEach(effect => effect()); await settle(); return render(); } };
+  const flushEffects = () => effects.splice(0).forEach(effect => effect());
+  return { render, calls, LocalSettings, SpendSection, CodingAgentTiles, flushEffects, async load() { render(); flushEffects(); await settle(); return render(); } };
 }
 
 test("you can connect your coding tool from the local Keys and connections screen", async () => {
@@ -265,7 +267,7 @@ test("setup guidance names fields below without sending you back to this screen"
     const section = { ...testSections[1], title: domain, missing: ["host", "password"], next_step: "Open Keys and connections, then add your host, password." };
     const app = harness("SettingsSection.tsx", { ok: true, data: { values: {}, secrets_set: {}, state: "needs_setup", missing: ["host", "password"] } }, { section });
     const statuses = nodes(await app.load()).filter(node => node.props.role === "status");
-    assert.match(JSON.stringify(statuses), /Needs setup: add host, password below\./);
+    assert.match(JSON.stringify(statuses), /To send, add host, password below\./);
     assert.doesNotMatch(JSON.stringify(statuses), /Open Keys and connections/);
   }
 });
@@ -277,7 +279,8 @@ test("help is per connection with meaningful hints only for credentials", async 
     const links = nodes(await app.load()).filter(node => node.type === "a");
     assert.equal(links.filter(node => node.props.children === "How to get this").length, 1);
     assert.equal(links.filter(node => node.props.children === "Create an app password").length, 1);
-    assert.equal(links.length, 2);
+    assert.equal(links.filter(node => node.props.href === "/settings/local/capabilities").length, 1);
+    assert.equal(links.length, 3);
     assert.doesNotMatch(JSON.stringify(links), /Where to get your|Get a key/);
   }
 });
@@ -671,5 +674,32 @@ test("your authorization IDs stay structured and saved changes must precede a re
     assert.match(JSON.stringify(app.render()), /Ready/);
     await nodes(app.render()).find(node => node.type === "button" && node.props.children === "Test your connection").props.onClick();
     assert.equal(app.calls.at(-1).path, "/api/local/settings/composio/test");
+  }
+});
+
+
+test("mail setup distinguishes inbox settings and outgoing mail from permissions", async () => {
+  const section = testSections.find(item => item.id === "smtp");
+  const view = {values:{user:"owner@example.org",imap_host:"imap.example.org",imap_port:993},
+    secrets_set:{password:true},state:"needs_setup",missing:["host","sender_name","postal_address"]};
+  const reached = [];
+  const app = harness("SettingsSection.tsx", path => path.endsWith("/test")
+    ? {ok:true,data:{ok:true,next_step:"Sign-in checked."}} : {ok:true,data:view}, {section}, "local", true, {
+      window: {location: {hash: "#smtp-title"}},
+      document: {getElementById: id => ({scrollIntoView: () => reached.push(id)})},
+    });
+  const tree = await app.load();
+  assert.equal(reached.length, 0);
+  app.flushEffects();
+  assert.deepEqual(reached, ["smtp-title"]);
+  assert.ok(nodes(tree).some(node => node.props.id === "smtp-title"));
+  assert.match(JSON.stringify(tree), /Incoming mail settings saved/);
+  assert.match(JSON.stringify(tree), /To send, add/);
+  assert.ok(nodes(tree).some(node => node.props.href === "/settings/local/capabilities"));
+  for (const [button, target] of [["Test incoming mail","imap"], ["Test outgoing mail","smtp"]]) {
+    await nodes(app.render()).find(node => node.type === "button" && node.props.children === button).props.onClick();
+    assert.equal(app.calls.at(-1).path, "/api/local/settings/" + target + "/test");
+    assert.equal(app.calls.at(-1).init.method, "POST");
+    assert.equal(app.calls.at(-1).init.body, undefined);
   }
 });

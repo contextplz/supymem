@@ -1,5 +1,6 @@
 """Explicit product build requests, shared by chat and device-order admission."""
 import re
+from typing import Literal
 
 from app.core.local_mode import is_local
 
@@ -12,9 +13,24 @@ _DECLINE = re.compile(r"\b(?:do not|don['’]t|never|not yet)\s+(?:build|impleme
 _AUTOMATIC = re.compile(r"\b(?:autopilot|automatically|scheduled?|every\s+(?:day|hour|week|month)|without\s+(?:my\s+)?approval)\b", re.I)
 _EXISTING_REPAIR = re.compile(r"\b(?:repair|fix|edit)\b.{0,100}\b(?:existing|start script|script only|task)\b|\b(?:existing|current|approved)\s+(?:task|start script|script)\b|\bonly\b.{0,80}\b(?:repair|fix|edit)\b", re.I)
 _LOCAL_SCOPE = re.compile(r"\b(?:app|application|product|backend|code|full[ -]stack|prototype|mvp|(?:(?:first|working)\s+)+version)\b", re.I)
-_LOCAL_DEFER = re.compile(r"\b(?:do not|don['’]t|never|not yet)\s+(?:execute|begin|do|launch)\b|\b(?:if|when|once|until)\s+(?:i|you|we|my|your)\b|\b(?:wait|pause)\s+(?:for|until)\b|\b(?:later|tomorrow|next\s+(?:week|month))\b|\b(?:or|but)\s+should\s+i\b|\bwithout asking\b|\b(?:only|just)\s+(?:explain|describe|tell|show|plan)\b|\b(?:is what|said|quoted|read[ -]only|without\s+(?:starting|running|building))\b", re.I)
+_LOCAL_DEFER = re.compile(r"\b(?:do not|don['’]t|never|not yet)\s+(?:execute|begin|do|launch)\b|\b(?:if|when|once|until)\s+(?:i|you|we|my|your)\b|\b(?:wait|pause)\s+(?:for|until)\b|\b(?:or|but)\s+should\s+i\b|\bwithout asking\b|\b(?:only|just)\s+(?:explain|describe|tell|show|plan)\b|\b(?:is what|said|quoted|read[ -]only|without\s+(?:starting|running|building))\b", re.I)
+_BUILD_TIME = re.compile(r"\b(?:later|tomorrow|next\s+(?:week|month))\b", re.I)
+# “Keep my work when I reopen it” describes app behavior. A condition on
+# starting the build (“build when I approve”) still blocks execution.
+_APP_EVENT = re.compile(
+    r"\b((?:keep|save|remember|restore|preserve|retain|show|display|recalculate|validate|flag)s?\b"
+    r"[^,.!?;\n]{0,100}?)(?<!only )\b(?:when|if)\s+(?:i|we)\s+(?=(?:reopen|reload|refresh|enter|paste|type|select)\b)", re.I)
+# A classification list describes the product. Only ignore time words in its options.
+_LABEL_CHOICES = re.compile(
+    r"\b(?:mark|label|classify|categori[sz]e|tag|group)\s+(?:\w+\s+){1,5}"
+    r"[^,;.!?\n]{1,70},\s*[^,;.!?\n]{1,80}?,?\s+or\s+\w+\b", re.I)
 _TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "opencode": "OpenCode"}
-_TOOL = r"(?:claude(?:\s+code)?|codex|cursor|opencode|(?:my|our|the)\s+(?:connected\s+)?coding\s+tool)"
+_CODER = r"(?:claude(?:\s+code)?|codex|cursor|opencode)"
+_TOOL = rf"(?:{_CODER}|(?:my|our|the)\s+(?:connected\s+)?coding\s+tool)"
+_NO_CODER = re.compile(
+    r"\b(?:without(?: using)?|instead of|not|(?:i|we) (?:(?:do not|don['’]t) have|have no))\s+"
+    rf"(?:(?:a|an|any|my|our|the)\s+)?(?:{_CODER}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+){_CODER})*"
+    r"|coding (?:tool|subscription)s?)(?: subscriptions?)?\b", re.I)
 _LOCAL_VERB = r"build|rebuild|implement|develop|create|make|write|change|fix|edit|update|repair|add|refactor|patch|modify|new\s+version"
 _LOCAL_PREFIX = (r"^\s*(?:(?:can|could|would|will)\s+you\s+|i\s+(?:want|would like)\s+(?:you\s+)?to\s+|"
     r"i['’]d\s+like\s+(?:you\s+)?to\s+|help\s+me\s+|let['’]?s\s+)?(?:please\s+)?")
@@ -27,7 +43,7 @@ _KICKOFF_BUILD_RE = re.compile(
     r"(?:start|run)\s+the\s+build)(?:\s+(?:now|please))*\s*[.!]*\s*$",
     re.I,
 )
-_LOCAL_DECLINE = re.compile(rf"\b(?:do not|don['’]t|never|not yet)\s+(?:{_LOCAL_VERB}|use|start|run)\b", re.I)
+_LOCAL_DECLINE = re.compile(rf"\b(?:do not|don['’]t|never|not yet)\s+(?:{_LOCAL_VERB}|revise|use|start|run)\b", re.I)
 _RESULT_RUN_LIMIT = re.compile(
     r"(?:(?<=[,.;!\n])\s*(?:but\s+)?|\bbut\s+)(?:do not|don['’]t|never)\s+run\s+it\s+(?:on|against)\s+"
     r"(?:(?!\b(?:and|or|but|then|do\s+not|don['’]t|never|not\s+yet)\b)[^,;.!?\n])+(?=[.;!?\n]|$)", re.I)
@@ -37,12 +53,73 @@ _SOURCE_FILE = re.compile(r"\b[\w-]+\.(?:py|[cm]?[jt]sx?|html|css|go|rs|rb|php|j
 _UTILITY_SCOPE = re.compile(r"\b(?:scrapers?|scripts?|utilities|utility|tools?|command[ -]line|cli|"
     r"parsers?|calculators?|functions?|modules?|tests?|bugs?|exports?|endpoints?)\b", re.I)
 _CHANGE = re.compile(r"\b(?:change|fix|edit|update|repair|add|refactor|patch|modify)\b", re.I)
+_PROJECT_INPUT = re.compile(
+    rf"\b(?:codebase|project folder|existing project|"
+    rf"(?:{_CHANGE.pattern}|read|from|in|to|with|using|use|this|the|my|our|existing|current|local)\s+"
+    rf"(?:(?:a|an|the|our|my|existing|current|local|connected|git|github)\s+){{0,4}}"
+    rf"(?:repo(?:sitory)?|source (?:files?|code)|(?P<file>(?:[\w.-]+/)*{_SOURCE_FILE.pattern})))\b", re.I)
+PROJECT_SOURCE_HELP = (
+    "I need the original file in this venture’s result folder. Ask me to “Open my project folder” "
+    "and copy the source there. Then tell me its relative path and which connected coding tool to use. "
+    "For a fresh start, say “Build a separate prototype with my model” and describe the workflow."
+)
+
+
+def needs_project_files(text: str) -> bool:
+    # “Fix report.json” needs source. “Download report.json” describes output.
+    return bool(_PROJECT_INPUT.search(text))
+
+
+def existing_edit_target(text: str) -> str | None:
+    """Check the direct object of an edit, never a new file or an example in its brief."""
+    lead = _LOCAL_LEAD.match(text)
+    if not lead or not _CHANGE.fullmatch(lead["verb"]) or lead["verb"].lower() == "add":
+        return None
+    target = _PROJECT_INPUT.match(text, lead.start("verb"))
+    if target and target["file"]:
+        return target["file"].removeprefix("./")
+    return None
 
 
 def local_build_deferred(source: str) -> bool:
     # shortcut: only a separate, explicit limit on running the result is not a build veto; use scoped parsing for mixed clauses.
-    return bool(_LOCAL_DEFER.search(source) or _LOCAL_DECLINE.search(_RESULT_RUN_LIMIT.sub("", source)) or _AUTOMATIC.search(source)
+    if _BUILD_TIME.search(source) and _BUILD_TIME.search(_LABEL_CHOICES.sub("", source)):
+        return True
+    return bool(_LOCAL_DEFER.search(_APP_EVENT.sub(r"\1", source))
+                or _LOCAL_DECLINE.search(_RESULT_RUN_LIMIT.sub("", source)) or _AUTOMATIC.search(source)
                 or re.search(r"\b(?:answer|explain)\s+only\b", source, re.I))
+
+
+def model_build_request(text: str) -> Literal["revise", "new", "project"] | None:
+    """An edit needs the existing app. A requested coding tool takes precedence."""
+    from app.chat.llm_router import _command_evidence
+
+    if not is_local() or not isinstance(text, str) or len(text) > 12000:
+        return None
+    source = _command_evidence(text)
+    if local_build_deferred(source):
+        return None
+    source, without_tool = _NO_CODER.subn(" ", source)
+    if _coder_names(source):
+        return None
+    if without_tool:
+        source = source.lstrip(" \t\r\n.,:!;-")
+    model = r"(?:my|our|the) (?:saved |connected |built-in )?model"
+    explicit_model = without_tool or re.search(rf"\b(?:use|with|using|via) {model}\b", source, re.I)
+    if needs_project_files(source):
+        if explicit_model and re.match(rf"{_LOCAL_PREFIX}(?:use {model} to )?(?:{_LOCAL_VERB})\b", source, re.I):
+            return "project"
+        return None
+    if not re.search(r"\b(?:coding tool|deployed|production)\b", source, re.I):
+        app = r"(?:my |our |the |this )?(?:latest |last |saved |current )?(?:browser |model |private )?app\b"
+        if re.match(rf"{_LOCAL_PREFIX}(?:(?:revise|change|edit|update|fix|modify|patch) |"
+                    rf"(?:add|fix|change|update) [^.!?\n]{{1,180}}? (?:to|in|on) ){app}", source, re.I):
+            return "revise"
+    if (re.match(rf"{_LOCAL_PREFIX}(?:use {model} to )?(?:build|create|make|develop)\b", source, re.I)
+            and explicit_model
+            and _LOCAL_SCOPE.search(source)):
+        return "new"
+    return None
 
 
 def _local_build_scope(text: str) -> str | None:
@@ -51,7 +128,12 @@ def _local_build_scope(text: str) -> str | None:
 
     if not is_local() or not isinstance(text, str) or len(text.encode()) > 16000:
         return None
+    from app.chat.intent import VENTURE_RENAME_RE
+    if VENTURE_RENAME_RE.fullmatch(text):
+        return None
     source = _command_evidence(text)
+    if model_build_request(source) and not hosting.matches(source):
+        return "build.tool.start"
     lead = _LOCAL_LEAD.match(source)
     kickoff = _KICKOFF_BUILD_RE.fullmatch(text) and not _PAGE_SCOPE.search(text)
     if not (lead or kickoff) or hosting.matches(source) or local_build_deferred(source):
@@ -136,11 +218,15 @@ def is_product_build_request(text: str) -> bool:
                 and not _AUTOMATIC.search(text) and not _EXISTING_REPAIR.search(text))
 
 
+def _coder_names(source: str) -> set[str]:
+    return {"claude" if name.lower().startswith("claude") else name.lower()
+            for name in re.findall(rf"\b{_CODER}\b", source, re.I)}
+
+
 def named_coding_tools(text: str) -> set[str]:
     from app.chat.llm_router import _command_evidence
 
-    return {"claude" if name.lower().startswith("claude") else name.lower()
-            for name in re.findall(r"\b(codex|claude(?: code)?|cursor|opencode)\b", _command_evidence(text), re.I)}
+    return _coder_names(_NO_CODER.sub(" ", _command_evidence(text)))
 
 
 def local_product_provider(text: str, actor_subject: str | None) -> str | None:
@@ -154,7 +240,13 @@ def local_product_provider(text: str, actor_subject: str | None) -> str | None:
     if not actor_subject:
         return None
     source = _command_evidence(text)
-    named = named_coding_tools(text)
+    named = _coder_names(_NO_CODER.sub(" ", source))
+    if source and not named and model_build_request(text):
+        return None
+    excluded = _NO_CODER.findall(source)
+    if excluded and (not named or named & _coder_names(" ".join(excluded))):
+        raise HTTPException(409, detail={"code": "build_tool_choice_required", "message":
+            "I left your coding tools closed. Which tool should I use? For a private app, you can say “use my model”."})
     if len(named) > 1:
         return None
     allowed = consents(actor_subject)

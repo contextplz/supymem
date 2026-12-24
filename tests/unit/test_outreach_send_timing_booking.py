@@ -7,8 +7,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
-from tests.unit.gtm.test_journey import journey_db
-from tests.unit.test_outreach_experiment_splits import contact, draft, outreach_case, proposal, save_experiment
+from tests.unit.gtm.test_journey import journey_db as journey_db
+from tests.unit.test_outreach_experiment_splits import contact, draft, outreach_case as outreach_case, proposal, save_experiment
 
 
 def test_send_windows_preserve_approvals_dst_fallback_normal_sends_and_slot_time_gates(outreach_case, monkeypatch):
@@ -168,7 +168,7 @@ def test_booking_link_drafts_deterministic_confirmation_counts_and_corrections(o
     from app.chat import experiments
     from app.db.models import GtmContact, GtmTouch
     from app.db.supymem_models import Experiment
-    from app.experiments import autonomous, outreach_tests
+    from app.experiments import outreach_tests
     from app.gtm import journey
     from core.clock import utcnow
     from core.ids import new_id
@@ -254,7 +254,7 @@ def test_booking_link_drafts_deterministic_confirmation_counts_and_corrections(o
         assert "0 / 30" in response["body_md"]
     response = outreach_tests.mark_booking(case["vid"], {"experiment_id": spec["id"], "contact_id": people[4], "booked": True})
     assert outreach_tests.observe(spec)["outcome"] == "inconclusive"
-    assert ("1 confirmed bookings from 30" if is_local() else "Outcome: inconclusive") in response["body_md"]
+    assert ("1 confirmed booking from 30" if is_local() else "Outcome: inconclusive") in response["body_md"]
     if not is_local():
         assert "1 / 30" in response["body_md"]
     with pytest.raises(ValueError, match="contacted"):
@@ -268,6 +268,77 @@ def test_booking_link_drafts_deterministic_confirmation_counts_and_corrections(o
         session.commit()
     result = outreach_tests.observe(smaller)
     assert result["measured"]["events"] == 29 and result["outcome"] == "inconclusive"
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("We scheduled a demo for Thursday at 2 pm.", "booked"),
+    ("I've booked Tuesday at 3 pm on your calendar.", "booked"),
+    ("We reserved next Friday at 10:15 on your calendar.", "booked"),
+    ("We had to cancel our demo today.", "cancelled"),
+    ("Sorry, I missed the demo.", "missed call"),
+    ("Could we schedule a demo next week?", None),
+    ("We scheduled a demo video upload for Thursday.", None),
+    ("I booked a demo room.", None),
+    ("If I booked a demo, would you attend?", None),
+    ("We scheduled Thursday at 2 pm on our calendar.", None),
+    ("I booked Tuesday at 3 pm on your calendar?", None),
+    ("I haven't booked Thursday on your calendar.", None),
+    ("Thanks.\n> We scheduled a demo.", None),
+])
+def test_explicit_demo_and_calendar_replies(text, expected):
+    from tests.company_os_harness import load_company_os_app
+
+    load_company_os_app()
+    from app.experiments.outreach_tests import booking_change
+
+    touch = SimpleNamespace(body_text=text, subject="", honesty_json="{}", classification="human_neutral")
+    assert booking_change(touch) == expected
+
+
+def test_later_cancellation_retires_confirmation_until_rebooked(outreach_case, monkeypatch):
+    from app.db.models import GtmTouch
+    from app.experiments import outreach_tests
+    from app.gtm.supymem import pipeline
+    from core.clock import utcnow
+    from core.ids import new_id
+
+    case = outreach_case
+    spec, person = proposal(case, "E26"), contact(case, 980)
+    save_experiment(case, spec, {person: "arm_0"})
+    sent = utcnow() - timedelta(days=spec.get("response_window_days", spec["max_duration_days"]), minutes=5)
+    monkeypatch.setattr(pipeline, "utcnow", lambda: utcnow() - timedelta(hours=1))
+    with case["factory"]() as session:
+        for thread, experiment in (("old", "another-experiment"), ("interview", spec["id"])):
+            session.add(GtmTouch(id=new_id("gtmtch"), workspace_id=case["wid"], venture_id=case["vid"], contact_id=person,
+                direction="out", channel="email", simulated=0, sent_at=sent, created_at=sent, provider_thread_id=thread,
+                honesty_json=json.dumps({"experiment_id": experiment, "variant": "arm_0", "day": 1})))
+        session.commit()
+
+    def reply(message_id, text, thread="interview", classification="human_neutral"):
+        return pipeline.apply_reply(person, venture_id=case["vid"], provider_thread_id=thread,
+            provider_message_id=message_id, body=text, classification=classification)
+
+    assert reply("stale", "I booked a call.", thread="old")
+    assert not outreach_tests.observe(spec)["booking_replies"]
+    assert reply("first", "I booked a call.")
+    assert reply("thanks", "Thanks for the cancellation policy.\n> We cancelled our interview.")
+    assert reply("question", "If I cancelled our call, could we reschedule?")
+    assert outreach_tests.observe(spec)["measured"]["booked"] == 1
+    assert reply("cancel", "I cancelled the interview.\n> I booked a call.")
+    assert not reply("first", "I booked a call.")
+    result = outreach_tests.observe(spec)
+    assert result["measured"]["booked"] == 0
+    assert not any(item["counted"] for item in result["booking_replies"])
+    readout = outreach_tests.booking_readout(case["vid"], {"experiment_id": spec["id"]})
+    assert readout["actions"][0]["payload"]["booked"] is True
+    assert reply("again", "I booked another time. Meeting confirmed.\n> I cancelled the interview.")
+    assert outreach_tests.observe(spec)["measured"]["booked"] == 1
+    assert reply("missed", "Sorry, I missed our call today.")
+    assert outreach_tests.observe(spec)["measured"]["booked"] == 0
+    for status, expected in (("ACCEPTED", 1), ("DECLINED", 0)):
+        assert reply(status, "PARTSTAT=" + status, classification="automated")
+        outreach_tests.capture_booking_headers(case["vid"], status, {"content-type": "text/calendar; method=REPLY"})
+        assert outreach_tests.observe(spec)["measured"]["booked"] == expected
 
 
 def test_interview_bookings_use_connected_events_and_keep_flag_off_behavior(outreach_case, monkeypatch):

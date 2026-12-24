@@ -70,6 +70,10 @@ def _research_running(venture_id: str) -> bool:
 
 def route(venture_id: str, text: str) -> dict[str, Any] | None:
     """A reply for a named build / Mac task / research, else None (plain 'cancel that' keeps parking tasks)."""
+    from app.planning.store import TASK_STOP
+
+    if TASK_STOP.fullmatch(text.strip()):
+        return _reply('Nothing stopped. In private chat, use Cancel the task "full title".')
     kind = named(text)
     if kind == "build":
         found = active_build(venture_id)

@@ -142,6 +142,8 @@ def input_fingerprint(experiment: dict) -> str:
         return str(item["input_fingerprint"])
     # ponytail: legacy specs expose only saved inputs, use input_fingerprint when the catalog stores a fuller evidence snapshot.
     inputs = {key: item.get(key) for key in ("direction", "icp", "fields", "angles", "app_id", "site_url", "inputs", "volume")}
+    if item.get("runner") == "scan" and item.get("queries"):
+        inputs["queries"] = sorted(set(item["queries"]))
     if item.get("runner") == "outreach_split" or item.get("scan") == "adjacent_swap":
         inputs.update({key: item.get(key) for key in ("variants", "runner_params")})
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()

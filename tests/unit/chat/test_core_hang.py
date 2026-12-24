@@ -149,62 +149,51 @@ def _lease_page(factory, kind):
     return {**job.payload, "_job_id": job.id, "_worker_id": job.worker_id, "_job_attempt": job.attempts}
 
 
-def test_landing_admission_keeps_brief_when_worker_also_prepares(confirmed_venture, monkeypatch):
+@pytest.mark.parametrize("first", ["worker", "chat"])
+def test_landing_admission_keeps_brief_when_worker_also_prepares(confirmed_venture, monkeypatch, first):
     from concurrent.futures import ThreadPoolExecutor
     from fastapi.testclient import TestClient
-    from app.build import device_orders
-    from app.pagebuilder import api, jobs, tool
+    from app.pagebuilder import api, jobs, runtime, tool
 
     main, data = confirmed_venture
-    worker_read = threading.Event()
-    api_saved_brief = threading.Event()
-    worker_building_brief = threading.Event()
-    finish_worker = threading.Event()
-    prepare = tool.prepare_job
-    prepare_order = device_orders.prepare_landing_page_from_job
-    build_brief = tool.build_brief
+    binding, prepare = jobs.analytics_binding, tool.prepare_job
+    started, other = threading.Event(), threading.Event()
+    bindings, launches, futures = [], [], []
 
-    def analytics(job_id, payload, inputs):
-        if payload is not None:
-            worker_read.set()
-            assert api_saved_brief.wait(10)
+    def bind(job_id, payload, inputs):
+        bindings.append(job_id)
+        if not payload and first == "chat":
+            futures.append(pool.submit(jobs.run, _lease_page(data["factory"], api.KIND)))
+        started.set()
+        assert other.wait(10)
+        return binding(job_id, payload, inputs)
 
-    def brief(*args):
-        if threading.current_thread().name.startswith("landing-test-worker"):
-            worker_building_brief.set()
-            assert finish_worker.wait(10)
-        return build_brief(*args)
-
-    def create_order(*args, **kwargs):
-        if not threading.current_thread().name.startswith("landing-test-worker"):
-            api_saved_brief.set()
-            assert worker_building_brief.wait(10)
-        return prepare_order(*args, **kwargs)
-
-    def prepare_concurrently(job_id, caller=None, *, payload=None):
-        if caller is not None:
-            futures.append(worker.submit(jobs.run, _lease_page(data["factory"], api.KIND)))
-            assert worker_read.wait(10)
+    def race(job_id, caller=None, *, payload=None):
+        if caller and first == "worker":
+            futures.append(pool.submit(jobs.run, _lease_page(data["factory"], api.KIND)))
+            assert started.wait(10)
+            other.set()
+        elif payload and first == "chat":
+            other.set()
         return prepare(job_id, caller, payload=payload)
 
-    futures = []
-    monkeypatch.setattr(jobs, "analytics_binding", analytics)
-    monkeypatch.setattr(tool, "build_brief", brief)
-    monkeypatch.setattr(tool, "prepare_job", prepare_concurrently)
-    monkeypatch.setattr(device_orders, "prepare_landing_page_from_job", create_order)
-    monkeypatch.setattr(tool, "_start_order", lambda *_: None)
+    monkeypatch.setattr(jobs, "analytics_binding", bind)
+    monkeypatch.setattr(tool, "prepare_job", race)
+    monkeypatch.setattr(tool, "_start_order", lambda _, order: launches.append(order))
     client = TestClient(main.create_app(), headers=local_owner_headers(), base_url="http://127.0.0.1",
                         client=("127.0.0.1", 12345))
-    with ThreadPoolExecutor(1, thread_name_prefix="landing-test-worker") as worker:
-        try:
-            reply = client.post(f'/ventures/{data["vid"]}/chat', json={
-                "message": "Build my landing page with Codex", "idempotency_key": "parallel-landing"})
-        finally:
-            finish_worker.set()
+    with ThreadPoolExecutor(1) as pool:
+        reply = client.post(f'/ventures/{data["vid"]}/chat', json={
+            "message": "Build my landing page with Codex", "idempotency_key": "parallel-landing"})
         futures[0].result(timeout=10)
     assert reply.status_code == 200, reply.json()
     job_id = reply.json()["actions"][0]["payload"]["job_id"]
-    assert api.status(data["vid"], data["actor"], job_id)["order_id"]
+    saved = json.loads(runtime.read(job_id).payload_json)
+    order, = launches
+    assert bindings == [job_id]
+    assert saved["_runtime"]["analytics_app_id"]
+    assert order["state"] == "approved" and order["id"] == saved["tool_build"]["order_id"]
+    assert order["task_snapshot"]["page_brief"] == saved["tool_build"]["brief"]
 
 
 @pytest.mark.parametrize("failure", ["refused_start", "refused_preflight", "unconfirmed_claim"])

@@ -9,7 +9,7 @@ import { generalBrowserExecutionMessage } from "./generalBrowserExecutionAvailab
 import { isVerifiedMacTask, macResultHeadline } from "./macResult.ts";
 import { formatMicroCreditUsage } from "./credits.ts";
 import { browserReadOnlyAuthority } from "./browserExecutionProfile.ts";
-import { codingToolLabel, productBuildStatus, safeChangedFiles, safeLoopText, loopIterationLabel, type LoopIteration } from "./loopProgress.ts";
+import { buildActivity, codingToolLabel, productBuildStatus, safeChangedFiles, safeLoopText, loopIterationLabel, type LoopIteration } from "./loopProgress.ts";
 import { isLocalConsole } from "./localMode.ts";
 import { errorCodeCopy } from "./errorCopy.ts";
 import { mergeProductOrderDetails, parseProductBuildCaps, parseProductBuildLoop, prepareProductBuildCaps, productBuildActorMatches } from "./productBuildCaps.ts";
@@ -65,7 +65,7 @@ function render(receipt: Record<string, unknown>, readOnly = false, readUrls: st
   const context = vm.createContext({
     deviceOrderStatus, isNativeDesktopManifest, desktopExecutionMessage, generalBrowserExecutionMessage,
     isVerifiedMacTask, macResultHeadline, formatMicroCreditUsage, browserReadOnlyAuthority, safeLoopText, loopIterationLabel, errorCodeCopy,
-    codingToolLabel, productBuildStatus, safeChangedFiles, isLocalConsole,
+    buildActivity, codingToolLabel, productBuildStatus, safeChangedFiles, isLocalConsole,
     parseProductBuildCaps, parseProductBuildLoop, mergeProductOrderDetails, prepareProductBuildCaps, productBuildActorMatches,
     useState: (initial: unknown) => [index < states.length ? states[index++] : initial, () => {}], useRef: (value: unknown) => ({current: value}),
     useEffect: () => {}, useFeatureVisibility: () => () => true,

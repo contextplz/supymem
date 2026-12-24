@@ -4,7 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { ChatActionPendingError } from "./chatConfirmError.ts";
-import {chatConversationCatalog, chatConversationItem, chatRouteCurrent, conversationChatPath, conversationListPath, conversationResponseMatches, conversationSelectionKey, historyGroups, type ChatConversation} from "./chatConversations.ts";
+import {chatConversationCatalog, chatConversationItem, conversationDraftSubject, chatRouteCurrent, conversationChatPath, conversationListPath, conversationResponseMatches, conversationSelectionKey, historyGroups, type ChatConversation} from "./chatConversations.ts";
 import {chatFlight, waitForChatRequest } from "./chatStop.ts";
 import {isClientChatAction} from "./chatPrefill.ts";
 
@@ -90,19 +90,25 @@ function functions(file: string, names: string[]) {
 
 function hookHarness(code: string, name: string, globals: Record<string, unknown>) {
   const slots: any[] = [], effects: Array<() => void> = [], cleanups: (() => void)[] = [];
-  let cursor = 0;
+  let cursor = 0, updates = 0;
+  let beforeEffects: (() => void) | undefined;
   const same = (a?: unknown[], b?: unknown[]) => !!a && !!b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
   const context = vm.createContext({...globals,
     useActivityRefresh: () => null, isLocalConsole: () => false,
     useRef: (value: unknown) => {const at = cursor++; return slots[at] ||= {current: value};},
     useState: (initial: unknown) => {const at = cursor++; if (!(at in slots)) slots[at] = typeof initial === "function" ? (initial as () => unknown)() : initial;
-      return [slots[at], (next: any) => {slots[at] = typeof next === "function" ? next(slots[at]) : next;}];},
+      return [slots[at], (next: any) => {updates++; slots[at] = typeof next === "function" ? next(slots[at]) : next;}];},
     useCallback: (callback: unknown, deps: unknown[]) => {const at = cursor++; if (!slots[at] || !same(slots[at].deps, deps)) slots[at] = {callback, deps}; return slots[at].callback;},
     useEffect: (effect: () => (() => void) | void, deps?: unknown[]) => {const at = cursor++, previous = slots[at];
-      if (!previous || !same(previous.deps, deps)) {slots[at] = {deps}; effects.push(() => {previous?.cleanup?.(); const cleanup = effect(); if (cleanup) {slots[at].cleanup = cleanup; cleanups.push(cleanup);}});}},
+      if (!previous || !same(previous.deps, deps)) {slots[at] = {deps, effect}; effects.push(() => {previous?.cleanup?.(); const cleanup = effect(); if (cleanup) {slots[at].cleanup = cleanup; cleanups.push(cleanup);}});}},
   });
   vm.runInContext(ts.transpileModule(`${code}\nglobalThis.actualHook=${name};`, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText, context);
-  return {render: (...args: unknown[]) => {cursor = 0; const result = context.actualHook(...args); for (const run of effects.splice(0)) run(); return result;},
+  return {render: (...args: unknown[]) => {cursor = 0; const result = context.actualHook(...args); beforeEffects?.(); beforeEffects = undefined; for (const run of effects.splice(0)) run(); return result;},
+    beforeEffects: (callback: () => void) => {beforeEffects = callback;}, updateCount: () => updates,
+    reconnect: () => {
+      for (const slot of slots) slot?.cleanup?.();
+      for (const slot of slots) if (slot?.effect) slot.cleanup = slot.effect();
+    },
     unmount: () => cleanups.forEach(cleanup => cleanup()), context};
 }
 
@@ -134,6 +140,99 @@ function conversationsPage() {
 
 async function loadedConversations() {const page = conversationsPage(); page.render("ven_one"); await flush(); return {page, view: page.render("ven_one")};}
 
+test("only a verified local private default opens automatically, and the selected chat wins", async () => {
+  assert.equal(conversationDraftSubject("per_local000000", true), "founder");
+  assert.equal(conversationDraftSubject("per_local000000", false), "per_local000000");
+  assert.equal(conversationDraftSubject("usr_other", true), "usr_other");
+  const saved = {...catalog(), default_conversation_id: "chat_private"};
+  for (const wrong of ["unknown", "chat_legacy"]) {
+    assert.equal(chatConversationCatalog({...saved, default_conversation_id: wrong}, "ven_one", "usr_one"), null);
+  }
+  assert.equal(chatConversationCatalog({...saved, items: [{...item("chat_private"), archived: true}]}, "ven_one", "usr_one"), null);
+  for (const [local, selected, wanted] of [[true, "", "chat_private"], [true, "missing", "chat_private"],
+      [true, "chat_legacy", "chat_legacy"], [false, "", "chat_legacy"]] as const) {
+    const page = conversationsPage();
+    page.context.isLocalConsole = () => local;
+    page.context.watchActivity = (_feed: unknown, read: () => Promise<unknown>) => {void read(); return () => {};};
+    if (selected) page.storage.set(conversationSelectionKey("usr_one", "ven_one"), selected);
+    page.setApi(async () => ({ok: true, status: 200, data: saved}));
+    page.render("ven_one"); await flush();
+    const active = page.render("ven_one");
+    assert.equal(active.conversationId, wanted);
+    assert.equal(active.conversationDraftId, wanted === "chat_private" ? wanted : null);
+    assert.equal(page.calls.length, 1, "loading a venture does not create another chat");
+    active.selectConversation("chat_legacy");
+    assert.equal(page.render("ven_one").conversationId, "chat_legacy");
+    assert.equal(page.storage.get(conversationSelectionKey("usr_one", "ven_one")), "chat_legacy");
+  }
+});
+
+test("local venture switch loads saved chats once the destination route commits, even on a quiet feed", async () => {
+  const page = conversationsPage();
+  page.context.isLocalConsole = () => true;
+  page.context.watchActivity = (_feed: unknown, read: () => Promise<unknown>) => {void read(); return () => {};};
+  const delayed = deferred<any>();
+  page.setApi(async () => delayed.promise);
+  const previous = page.render("ven_one");
+  page.location.pathname = "/";
+  assert.equal(previous.contextCurrent(), false);
+  const second = {...catalog(), venture_id: "ven_two", items: catalog().items.map(row => ({...row, venture_id: "ven_two"}))};
+  page.setApi(async (_path, init) => ({ok: true, status: 200, data: init ? {...item("chat_new"), venture_id: "ven_two"} : second}));
+  // The destination component can render before the browser URL is updated.
+  page.location.pathname = "/v/ven_one";
+  page.render("ven_two");
+  assert.equal(page.calls.length, 1);
+  page.location.pathname = "/v/ven_two";
+  page.render("ven_two");
+  delayed.resolve({ok: true, status: 200, data: catalog()});
+  await flush();
+  const current = page.render("ven_two");
+  assert.equal(current.conversationReady, true);
+  assert.equal(current.conversationsAvailable, true);
+  assert.ok(current.conversationItems.every((row: ChatConversation) => row.venture_id === "ven_two"));
+  assert.equal(await current.newConversation(), true);
+  assert.equal(page.calls.find(call => call.method === "POST")?.path, "/api/ventures/ven_two/chat/conversations");
+});
+
+test("a session verified while switching pages is picked up even if the event preceded chat registration", async () => {
+  const page = conversationsPage();
+  page.owner.actor = null;
+  page.location.pathname = "/new";
+  page.beforeEffects(() => {page.owner.actor = "usr_one"; page.retire();});
+  page.render("ven_one"); await flush();
+  assert.ok(page.updateCount() > 0, "the newly verified actor needs a render to start loading");
+  page.render("ven_one"); await flush();
+  assert.equal(page.render("ven_one").conversationReady, true);
+});
+
+test("a local chat waiting for the URL gets a safety refresh even when no new render or activity arrives", async () => {
+  const page = conversationsPage();
+  page.location.pathname = "/v/previous";
+  page.context.isLocalConsole = () => true;
+  let retry: (() => Promise<unknown>) | undefined;
+  page.context.watchActivity = (_feed: unknown, read: () => Promise<unknown>, _initial: boolean, options?: {reconcile?: boolean}) => {
+    if (options?.reconcile) retry = read;
+    void read();
+    return () => {};
+  };
+  page.render("ven_one");
+  assert.equal(page.calls.length, 0);
+  page.location.pathname = "/v/ven_one";
+  assert.ok(retry);
+  await retry();
+  assert.equal(page.render("ven_one").conversationReady, true);
+});
+
+test("reconnecting chat effects reopens the catalog without waiting for another render", async () => {
+  const page = conversationsPage();
+  page.render("ven_one");
+  page.reconnect();
+  await flush();
+  const current = page.render("ven_one");
+  assert.equal(current.conversationReady, true);
+  assert.equal(current.conversationCurrent(current.conversationId, current.conversationVersion), true);
+});
+
 test("first session/catalog completion preserves the dock key; selecting another chat remounts it", async () => {
   const page = conversationsPage(), history = deferred<any>();
   page.owner.actor = null;
@@ -155,11 +254,17 @@ test("first session/catalog completion preserves the dock key; selecting another
 test("actual New Chat creates one actor-scoped private record, selects returned ID and never queues work", async () => {
   const {page, view} = await loadedConversations();
   assert.equal(view.conversationId, "chat_legacy");
-  const pending = view.newConversation(); view.newConversation();
+  const prompt = "Run a founder review now.";
+  const pending = view.newConversation(prompt); view.newConversation();
   assert.equal(await pending, true);
   const next = page.render("ven_one");
   assert.equal(next.conversationId, "chat_new"); assert.equal(next.conversationDraftId, "chat_new");
   assert.equal(next.conversationItems.length, 3);
+  assert.equal(next.initialSuggestion, prompt);
+  next.selectConversation("chat_legacy");
+  assert.equal(page.render("ven_one").initialSuggestion, undefined);
+  page.render("ven_one").selectConversation("chat_new");
+  assert.equal(page.render("ven_one").initialSuggestion, undefined);
   const posts = page.calls.filter(call => call.body);
   assert.equal(posts.length, 1); assert.equal(posts[0].path, "/api/ventures/ven_one/chat/conversations");
   assert.deepEqual(Object.keys(posts[0].body!), ["idempotency_key"]);
@@ -253,12 +358,19 @@ test("actual foreign catalog, private creation receipt and unavailable legacy Co
   assert.equal(current.page.render("ven_one").conversationId, "chat_legacy");
 });
 
-test("actual delayed catalog cannot switch back after selection and failed creation retries use the same request key", async () => {
-  const {page, view} = await loadedConversations(), delayed = deferred<any>();
+test("Builds to Idea to a private chat keeps the selection through a delayed catalog and retries creation with the same request key", async () => {
+  const {page} = await loadedConversations(), delayed = deferred<any>();
+  page.location.pathname = "/v/ven_one/idea/current";
+  const view = page.render("ven_one");
+  assert.equal(view.conversationId, "chat_legacy");
   page.setApi(async () => delayed.promise);
   const refresh = view.reloadConversations(); view.selectConversation("chat_private");
+  assert.equal(page.storage.get(conversationSelectionKey("usr_one", "ven_one")), "chat_private");
+  page.location.pathname = "/v/ven_one";
   delayed.resolve({ok: true, status: 200, data: catalog()}); await refresh;
   let selected = page.render("ven_one"); assert.equal(selected.conversationId, "chat_private");
+  selected.selectConversation("chat_private");
+  assert.equal(page.render("ven_one").conversationKey, selected.conversationKey, "reopening the same chat preserves its composer");
   page.setApi(async () => ({ok: false, status: 0, data: null as any}));
   assert.equal(await selected.newConversation(), false); selected = page.render("ven_one");
   page.setApi(async () => ({ok: true, status: 200, data: item("confirmed_new")}));
@@ -315,7 +427,7 @@ test("shipped launcher takes New chat and saved selection from the sidebar witho
     useContext: (context: {value: string}) => context.value, FounderUIContext: {value: "home"},
     CustomEvent: class { type: string; detail: unknown; constructor(type: string, init?: {detail?: unknown}) { this.type = type; this.detail = init?.detail; } },
     window: {addEventListener: (name: string, listener: (event: any) => void) => listeners.set(name, listener), removeEventListener() {}, dispatchEvent: (event: any) => published.push(event)},
-    CharlieMascot: "mascot", ChatDock: "dock", ErrorNotice: "error", React: {createElement: (type: unknown, props: any, ...children: unknown[]) => {
+    CharlieFace: "mascot", ChatDock: "dock", ErrorNotice: "error", React: {createElement: (type: unknown, props: any, ...children: unknown[]) => {
       const element = {type, props: props || {}, children}; elements.push(element); return element;
     }}});
   vm.runInContext(ts.transpileModule(`${historyHook}\n${body}\nglobalThis.launcher=VentureChatLauncher;`, {compilerOptions: {target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React}}).outputText, context);
@@ -379,23 +491,24 @@ test("venture voice forwards the admitted chat and saved-history refresh through
   assert.equal(calls[1][2].conversationId, undefined); assert.equal(calls[1][2].onToolsComplete, undefined);
 });
 
-function ventureChat() {
+function ventureChat(newConversation?: (prompt?: string) => Promise<boolean>) {
   const active = {id: "chat_private", version: 1, actor: "usr_one", epoch: 1, route: "/v/ven_one/builds", ready: true};
   const requests: Array<{path: string; body?: Record<string, unknown>}> = [], navigations: string[] = [];
   const timers: Array<() => unknown> = [];
+  const events: CustomEvent[] = [];
   const requestStorage = new Map<string, string>();
   let response = async (_path: string, init?: {body?: string}) => ({ok: true, status: 200, data: init ?
     {id: "reply_current", role: "assistant", body_md: "Saved reply", conversation_id: active.id} :
     {items: [{id: "saved_current", role: "assistant", body_md: "Saved history"}], next_cursor: null, conversation_id: active.id}});
   const router = {push: (href: string) => navigations.push(href)};
   const hook = hookHarness(functions("../components/chat/useVentureChat.ts", ["chatPayloadDigest", "sameVentureScreen", "useChatScopeState", "latestManagerName", "deepAnswerProgress", "startRequestedToolBuild", "useVentureChat"]), "useVentureChat", {
-    JSON, crypto, TextEncoder, encodeURIComponent, conversationChatPath, conversationResponseMatches, setTimeout, chatFlight, waitForChatRequest, AbortSignal, AbortController, isClientChatAction, ChatActionPendingError,
+    JSON, crypto, TextEncoder, encodeURIComponent, conversationChatPath, conversationDraftSubject, conversationResponseMatches, setTimeout, chatFlight, waitForChatRequest, AbortSignal, AbortController, isClientChatAction, ChatActionPendingError,
     URL, VENTURE_SCREENS: new Set(["", "idea", "now", "tasks", "org", "site", "research", "market", "feedback", "charter", "plan", "builds", "analytics", "import", "evolution", "people", "connections", "settings"]),
     useRouter: () => router, verifiedSessionSubject: () => active.actor, verifiedSessionEpoch: () => active.epoch,
     useChatConversations: () => {
       const actor = active.actor, epoch = active.epoch;
       return {contextCurrent: () => active.actor === actor && active.epoch === epoch && active.route.startsWith("/v/ven_one/"),
-        conversationId: active.id, conversationVersion: active.version, conversationReady: active.ready,
+        newConversation, conversationId: active.id, conversationVersion: active.version, conversationReady: active.ready,
         conversationCurrent: (id: string, version: number) => active.actor === actor && active.epoch === epoch && id === active.id && version === active.version && active.route.startsWith("/v/ven_one/"),
       };
     },
@@ -408,12 +521,36 @@ function ventureChat() {
         setItem: (key: string, value: string) => {requestStorage.set(key, value);}, removeItem: (key: string) => {requestStorage.delete(key);}},
       location: {pathname: "/v/ven_one/builds", origin: "https://app.supymem.com"}, setInterval: (fn: () => unknown) => {timers.push(fn); return timers.length;}, clearInterval: () => undefined,
       setTimeout: (fn: () => unknown) => {timers.push(fn); return timers.length;}, clearTimeout: () => undefined,
-      addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => undefined},
+      addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: (event: CustomEvent) => events.push(event)},
     document: {hidden: false, addEventListener: () => undefined, removeEventListener: () => undefined},
-    CustomEvent: class {constructor(_type: string, _data: unknown) {}}, failedSince: () => false,
+    CustomEvent, failedSince: () => false,
   });
-  return {...hook, active, requests, timers, navigations, setApi: (next: typeof response) => {response = next;}};
+  return {...hook, active, requests, timers, navigations, events, setApi: (next: typeof response) => {response = next;}};
 }
+
+test("the first test opens a private review draft without sending or answering a question", async () => {
+  const drafts: (string | undefined)[] = [];
+  const page = ventureChat(async prompt => { drafts.push(prompt); return true; });
+  page.render("ven_one"); await flush();
+  const chat = page.render("ven_one");
+  await chat.confirmChatAction("chat.new_conversation", {privatePrompt: "Run a founder review now.", reply_to_message_id: "result"});
+  await chat.confirmChatAction("chat.new_conversation");
+  assert.deepEqual(drafts, ["Run a founder review now.", undefined]);
+  assert.equal(page.requests.some(call => call.body), false);
+});
+
+test("only a saved routine change in the active chat refreshes the venture schedule", async () => {
+  const page = ventureChat(); page.render("ven_one"); await flush();
+  const chat = page.render("ven_one");
+  for (const [index, kind] of ["text", "routine_changed"].entries()) {
+    page.setApi(async () => ({ok: true, status: 200, data: {id: "reply" + index, role: "assistant", kind,
+      body_md: "Routine status", conversation_id: page.active.id}}));
+    assert.equal(await chat.sendChat("Pause my daily founder review."), true);
+    assert.equal(page.events.length, index);
+  }
+  assert.equal(page.events[0].type, "supymem:routines-changed");
+  assert.equal(page.events[0].detail.ventureId, "ven_one");
+});
 
 test("actual chat history/send/confirm carry the selected saved ID, and New Chat renders empty until its own history", async () => {
   const page = ventureChat(); page.render("ven_one"); await flush();
@@ -437,6 +574,7 @@ test("actual retired send/confirm/poll callbacks do no new IO and delayed replie
   const pending = old.sendChat("Old chat request");
   page.active.id = "new_chat"; page.active.version++;
   const before = page.requests.length;
+  await old.reloadHistory();
   assert.equal(await old.sendChat("must refuse"), false); assert.equal(await old.confirmChatAction("task.run", {id: "task"}), false);
   for (const poll of [...page.timers]) await poll(); assert.equal(page.requests.length, before);
   delayed.resolve({ok: true, status: 200, data: {id: "old_reply", role: "assistant", body_md: "Private old reply", conversation_id: "chat_private"}});
@@ -473,4 +611,23 @@ test("queued alternative confirmation returns promptly and polling shows its sav
   assert.ok(messages.some((row: any) => row.id === "recovery_result"));
   assert.equal(messages.some((row: any) => /couldn't reach/i.test(row.body_md)), false);
   assert.equal(page.requests.filter(request => request.path.endsWith("/chat/confirm")).length, 1);
+});
+
+test("opening a routine loads a private chat not yet listed and rejects stale or shared selections", async () => {
+  const {page, view} = await loadedConversations();
+  await view.reloadConversations(false, undefined, "chat_new");
+  assert.ok(page.calls.at(-1)!.path.endsWith("?current=chat_new"));
+  assert.equal(page.render("ven_one").conversationId, "chat_new");
+  assert.equal(page.storage.get(conversationSelectionKey("usr_one", "ven_one")), "chat_new");
+  for (const id of ["chat_legacy", "missing"]) {
+    await view.reloadConversations(false, undefined, id);
+    assert.equal(page.render("ven_one").conversationId, "chat_new");
+  }
+  const pending = deferred<any>();
+  page.setApi(async () => pending.promise);
+  const read = view.reloadConversations(false, undefined, "chat_private");
+  page.retire();
+  pending.resolve({ok: true, status: 200, data: catalog()});
+  await read;
+  assert.equal(page.storage.get(conversationSelectionKey("usr_one", "ven_one")), "chat_new");
 });

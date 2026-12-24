@@ -58,6 +58,10 @@ function harness(name = 'GodModePanel', options = {}) {
     if (id === 'react/jsx-runtime') return runtime;
     if (id === '@/lib/client') return { api, apiSwr: (path, onData) => api(path).then(r => { onData(r); return r; }), verifiedSessionSubject: () => owner, verifiedSessionEpoch: () => epoch, ensureSession: async () => ({ ok: true }), prefetchApi: () => {} };
     if (id === '@/app/setup/localProviders') return compile(join(__dirname, '../../app/setup/localProviders.ts'), requireModule);
+    if (id === '@/lib/saveBlob') return { isInstalledExport: () => true, MAX_NATIVE_EXPORT_BYTES: 64 * 1024 ** 2,
+      saveBlob: async (blob, filename, current) => {
+        downloads.push({blob, filename, current}); return options.saveOK ?? true;
+      }};
     if (id === '@/lib/chatStop') return require('../../lib/chatStop.ts');
     if (id === '@/lib/founderUI') return { FounderUIContext: { value: options.layout || 'classic' } };
     if (id === '@/lib/chatRouteAction') return compile(join(__dirname, '../../lib/chatRouteAction.ts'), name => require(join(__dirname, '../../lib', name)));
@@ -70,6 +74,8 @@ function harness(name = 'GodModePanel', options = {}) {
     if (id === '@/lib/founderAssetsApi') return { safeSiteUrl: () => undefined };
     if (id === '@/components/layout/AppShell') return { AppShell: props => jsx('shell', { children: [props.title, props.children] }) };
     if (id === '@/components/layout/LocalModeBoundary') return { useLocalMode: () => false, useFeatureVisibility: () => () => true };
+    if (id === '@/components/settings/LocalCompanyControls') return compile(join(__dirname, 'LocalCompanyControls.tsx'), requireModule);
+    if (id === '@/components/settings/RoutinesSettings') return { RoutinesSettings: props => ({ type: 'routine-controls', props }) };
     if (id === '@/components/settings/GodModeRequestCard') return { GodModeRequestCard: () => ({ type: 'god-mode-request-card', props: {} }) };
     if (id === '@/components/ventures/BetaPathStrip') return { BetaPathStrip: () => ({ type: 'beta-path', props: {} }) };
     if (id === '@/components/ventures/FounderStageCard') return { FounderStageCard: () => null };
@@ -107,8 +113,7 @@ function harness(name = 'GodModePanel', options = {}) {
   const file = name === 'SettingsPage' ? join(__dirname, 'VentureSettings.tsx') : name === 'VenturePage' ? join(__dirname, '../../app/v/[ventureId]/page.tsx') : name === 'NextStepStrip' ? join(__dirname, '../layout/NextStepStrip.tsx') : join(__dirname, name + '.tsx');
   const Component = compile(file, requireModule, {
     window, URLSearchParams, setInterval: fn => window.setInterval(fn), clearInterval: key => window.clearInterval(key),
-    document: { hidden: false, createElement: () => ({ click() { downloads.push({ clicked: true }); } }) },
-    URL: { createObjectURL: () => 'blob:owned-fixture', revokeObjectURL() {} }, Blob: class { constructor(parts) { this.parts = parts; } },
+    document: { hidden: false }, Blob,
     localStorage: { getItem: () => null },
     Event: class { constructor(type) { this.type = type; } },
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail; } },
@@ -528,6 +533,9 @@ test('current Settings exports and typed deletion retain their exact effects wit
   assert.equal(h.requests[2].init?.method, 'POST');
   h.requests[2].resolve({ ok: true, status: 200, data: { owned_fixture: true } }); await settle(); h.render();
   assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].filename, 'Owned venture-export.json');
+  assert.deepEqual(JSON.parse(await h.downloads[0].blob.text()), {owned_fixture:true});
+  assert.match(text(h.tree), /Supymem Exports/);
   field(h, 'Type DELETE to confirm').props.onChange({ target: { value: 'DELETE' } }); h.render();
   control(h, 'venture_delete').props.onClick(); const write = h.requests[3];
   assert.equal(write.path, '/api/ventures/venture-a/delete'); assert.deepEqual(JSON.parse(write.init.body), { confirmation: 'DELETE' });
@@ -625,6 +633,18 @@ test('the clicked support bundle remains a read-only GET download', async () => 
   assert.equal(read.init?.method, undefined);
   read.resolve({ ok: true, status: 200, data: { owned_support_fixture: true } }); await settle(); h.render();
   assert.equal(h.downloads.length, 1);
+});
+
+test('a failed report save shows an error and a retired export cannot finish in another session', async () => {
+  const h = harness('SettingsPage', {saveOK:false});
+  h.render(); await settle(); await completeSettings(h, 0);
+  button(h, "I'm stuck, download report").props.onClick();
+  h.requests[2].resolve({ok:true, data:{report:true}}); await settle(); h.render();
+  assert.equal(h.downloads[0].filename, 'Owned venture-stuck-report.json');
+  assert.match(text(h.tree), /could not save/i);
+  assert.doesNotMatch(text(h.tree), /saved in Supymem Exports/i);
+  h.changeOwner('account-b');
+  assert.equal(h.downloads[0].current(), false);
 });
 
 test('home settings show only the selected PR section with owned data and retained production features', async () => {

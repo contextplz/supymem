@@ -8,13 +8,9 @@ Run `./start` on Mac or Linux, or `.\start.ps1` in Windows PowerShell. For the b
 
 Choose your model or **Try without a key (sample mode)**. Built-in public-web search and reading need no key. Sample output is fictional, not market evidence.
 
-## Build with your own tool
+## Build an app
 
-In **Settings > Keys and connections > Coding tools**, follow the [coding-tool setup and supported builds](../../README.md#build-with-your-own-coding-tool) using your own login.
-
-Charlie decides when a build is the right next step and offers it. When you ask, Charlie writes the brief, starts your tool, watches it, checks the result and shows it. Your tool builds your landing pages, product, fixes and small tools on your laptop using your own subscription. Supymem does not write your code or switch to another builder.
-
-Start with a static page or small local web app. Ask Charlie to split a larger product into smaller steps. Watch or stop work in **Build activity** and choose **Open result folder** in your desktop app. No connected tool means Charlie offers [coding-tool setup](keys.md#coding-tools). Nothing is published unless you ask.
+Open **Builds**. Your model can make a small browser prototype without a coding subscription. For a landing page or a larger project, connect your coding tool. [Choose a build method](QUICKSTART.md#choose-a-build-method).
 
 ## Read in this order
 

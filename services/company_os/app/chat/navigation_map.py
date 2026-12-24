@@ -157,19 +157,18 @@ def in_chat(actions: list | None, *, check_readiness: bool = True) -> list | Non
             from app.tasks import goals
             out.append({**swap, "style": action.get("style") or "ghost",
                         **({"task_id": action["task_id"]} if goals.enabled() and isinstance(action.get("task_id"), str) else {})})
-    if not check_readiness:
-        return out
-    from app.chat.actions import disabled_reason
+    from app.chat.actions import button_disabled_reason
 
     for index, action in enumerate(out):
         if not isinstance(action, dict):
             continue
-        confirmation = action.get("confirmation") if isinstance(action.get("confirmation"), dict) else {}
-        if action.get("href") and not confirmation:
+        if action.get("href") and not action.get("confirmation"):
             continue
-        name = confirmation.get("action") or action.get("action") or action.get("name")
-        if reason := disabled_reason(name):
+        reason = button_disabled_reason(action, check_readiness=check_readiness)
+        if reason != action.get("disabled_reason"):
             out[index] = {**action, "disabled_reason": reason}
+            if reason is None:
+                out[index].pop("disabled_reason")
     return out
 
 

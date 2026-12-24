@@ -353,7 +353,7 @@ def keyless_local_config(config) -> bool:
     return loopback_provider(config)
 
 
-async def compatible_provider_models(config) -> list[str] | None:
+async def compatible_provider_models(config, *, check_selected: bool = True) -> list[str] | None:
     from llm_gateway.errors import ProviderCallError
     from llm_gateway.local_transport import local_model_error, missing_model_message
     from llm_gateway.provider_foundry import create_async_client_from_config
@@ -373,6 +373,8 @@ async def compatible_provider_models(config) -> list[str] | None:
         raise ProviderCallError("provider_down", "You could not list your installed models. Start your model server, check its service URL in Settings > Keys and connections, then test your connection again.") from None
     finally:
         await client.close()
+    if not check_selected:
+        return models
     chosen = config._local_role_models["chat"]
     alias = chosen + ":latest" if urlsplit(config.base_url or "").port == 11434 and ":" not in chosen else chosen
     if chosen not in models and alias not in models:
@@ -452,7 +454,7 @@ def platform_offer() -> dict[str, str]:
 
 
 DEFAULT_MODELS: dict[str, list[str]] = {
-    "openai": ["gpt-5.6-sol", "terra", "luna"],
+    "openai": ["gpt-6.3-astra", "gpt-5.6-sol", "terra", "luna"],
     "anthropic": [DEFAULT_ANTHROPIC_MODEL, "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"],
     "google": ["gemini-3.6-flash", "gemini-3.1-pro"],
     "deepseek_direct": ["DeepSeek-V4-Flash", "deepseek-v4-flash", "deepseek-chat", "DeepSeek-V4-Pro"],

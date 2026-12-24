@@ -19,7 +19,7 @@ def chat_db(tmp_path, monkeypatch):
     load_company_os_app()
     from app import state
     from app.chat import conversations
-    from app.db.models import Base, ChatConversation, ChatMessage, CreditPolicy, Job, Person, Venture, VentureDocument, Workspace
+    from app.db.models import Base, ChatConversation, ChatMessage, CreditPolicy, Job, Person, PlannedTask, Venture, VentureDocument, Workspace
     from app.db.supymem_models import Experiment, IdeaRevision, IdeaSession, Notice
     from app.db.task_models import Task, TaskEvent, TaskRun, TaskStep
     from app.tasks import chat
@@ -27,7 +27,7 @@ def chat_db(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine, tables=[model.__table__ for model in (
         Person, Workspace, Venture, VentureDocument, IdeaSession, IdeaRevision, Experiment,
-        ChatConversation, ChatMessage, CreditPolicy, Job, Notice, Task, TaskRun, TaskStep, TaskEvent)])
+        ChatConversation, ChatMessage, CreditPolicy, Job, Notice, PlannedTask, Task, TaskRun, TaskStep, TaskEvent)])
     factory = sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(state, "_factory", factory)
     monkeypatch.setattr(state, "db", lambda: factory)
@@ -247,6 +247,21 @@ def test_status_and_stop_use_actual_owned_rows_without_model_or_duplicate_source
     assert len(d["calls"]) == calls + 1 and count(d, ChatMessage) == 4
     with d["factory"]() as session:
         assert sorted(session.scalars(select(Task.state)).all()) == ["canceled", "working"]
+
+
+def test_a_stale_stop_cannot_cancel_a_later_queue_item(chat_db):
+    from app.db.models import PlannedTask
+
+    text = 'Stop task "Compare the proposals"'
+    source(chat_db, text)
+    later = chat_db["clock"][0] + timedelta(minutes=2)
+    with chat_db["factory"]() as session:
+        session.add(PlannedTask(id="new", venture_id="ven_chat", title="Compare the proposals",
+                                why_now="Fresh request", created_at=later, updated_at=later))
+        session.commit()
+    assert "after your request" in call(chat_db, text)["body_md"]
+    with chat_db["factory"]() as session:
+        assert session.get(PlannedTask, "new").status == "open"
 
 
 def test_ambiguous_exact_title_stops_nothing_and_asks_one_question(chat_db):

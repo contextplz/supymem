@@ -4,9 +4,6 @@ Usable leaf modules (tested without full OpenWorker install):
 - ``coworker/web/providers.py`` — DuckDuckGo / Tavily / Brave search
 - ``coworker/web/guard.py`` + ``fetch.py`` — SSRF-safe page fetch (aisuite stubbed only
   for ToolMetadata; OpenWorker source untouched)
-
-Full desktop/connectors remain a sidecar:
-  make openworker-server
 """
 
 from __future__ import annotations

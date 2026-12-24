@@ -122,6 +122,10 @@ async def execute(payload):
                     task, run, checkpoint = lock_step(session, step_id)
                     goals.record_attempt(session, task, run, checkpoint, skill, {key: value for key, value in inputs.items() if not key.startswith("_")})
                     session.commit()
+            if skill == "tasks.founder_review":
+                from app.tasks.founder_review import prepare
+                await prepare(factory, step_id)
+                return
             if skill == "tasks.reply_draft":
                 from app.tasks.drafts import draft_reply
                 result = await draft_reply(task_id=task_id, run_id=run_id, step_id=step_id, workspace_id=wid, venture_id=vid)
@@ -247,6 +251,9 @@ async def execute(payload):
             "task_id": task_id, "error_code": closed_code(code.partition(":")[0])})
         with factory() as session:
             task, run, step = lock_step(session, step_id)
+            if skill == "tasks.founder_review" and task.state in service.WAITING | service.TERMINAL:
+                # Metering already saved the specific budget or scope blocker.
+                return
             reason = blocker(code)
             if setup_message:
                 reason = {"class": "needs_input", "reason": setup_message, "unblock_action": setup_message}

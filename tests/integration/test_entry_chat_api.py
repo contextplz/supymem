@@ -212,21 +212,23 @@ def test_named_existing_venture_gtm_reuses_it_without_a_url_target(client):
     assert client.patch(f"/ventures/{venture_id}", json={"name": "CareerKit"}).status_code == 200
     assert _preview(client, "GTM for LabHire", request_id="rename-replay") == with_request
 
-    from app.db.models import Venture
-    from app.state import db
-    from core.clock import utcnow
-    with db()() as session:
-        session.get(Venture, venture_id).archived_at = utcnow()
-        session.commit()
+    assert client.post(f"/ventures/{venture_id}/delete", json={"confirmation": "DELETE"}).status_code == 200
     for name in ("CareerKit", "CareerKits"):
         unresolved = _preview(client, f"GTM for {name}. It helps applicants tailor resumes")
         assert unresolved["status"] == "clarify"
     blocked = client.post("/entry/chat/confirm", json={"proposal_id": with_request["proposal"]["id"]})
     assert blocked.status_code == 404
-    assert client.get(f"/entry/chat/proposals/{with_request['proposal']['id']}").json()["proposal"]["state"] == "pending"
+    proposal_url = f"/entry/chat/proposals/{with_request['proposal']['id']}"
+    assert client.get(proposal_url).status_code == 404
+    assert client.post(f"/ventures/{venture_id}/restore").status_code == 200
+    restored = client.get(proposal_url).json()["proposal"]
+    assert restored["state"] == "pending" and restored["target_venture_id"] == venture_id
+    assert client.post("/entry/chat/confirm", json={"proposal_id": restored["id"]}).json()["venture_id"] == venture_id
+    assert len(client.get("/ventures").json()["items"]) == 1
 
 
 def test_named_venture_is_scoped_to_actor_and_ambiguous_names_do_not_create(client):
+    from app.core.local_mode import is_local
     from app.db.models import Venture
     from app.state import db
 
@@ -253,7 +255,11 @@ def test_named_venture_is_scoped_to_actor_and_ambiguous_names_do_not_create(clie
         "text": f"I already have LabHire and want GTM\nClarification: {receipts[1]['venture_id']}",
     }, headers={"X-Subject": "another-founder"})
     assert other.status_code == 200
-    assert other.json()["status"] == "clarify"
+    if is_local():
+        # A desktop profile keeps one owner even if the request claims another.
+        assert other.json()["proposal"]["target_venture_id"] == receipts[1]["venture_id"]
+    else:
+        assert other.json()["status"] == "clarify"
     inaccessible_named = client.post("/entry/chat/preview", json={
         "text": "GTM for LabHire. It helps applicants tailor resumes",
     }, headers={"X-Subject": "another-founder"})
@@ -264,6 +270,7 @@ def test_named_venture_is_scoped_to_actor_and_ambiguous_names_do_not_create(clie
     }, headers={"X-Subject": "another-founder"})
     assert inaccessible.status_code == 200
     assert inaccessible.json()["status"] == "clarify"
+    assert len(client.get("/ventures").json()["items"]) == 2
 
 
 def test_gtm_for_audience_is_not_treated_as_a_named_venture(client):
@@ -309,7 +316,9 @@ def test_live_pending_proposal_resumes_after_legacy_expiry(client, read):
         row.updated_at = at - timedelta(days=2)
         row.expires_at = at - timedelta(days=1)
         session.commit()
-    assert client.get("/entry/chat/history", headers={"X-Subject": "someone_else"}).json()["items"] == []
+    from app.core.local_mode import is_local
+    if not is_local():
+        assert client.get("/entry/chat/history", headers={"X-Subject": "someone_else"}).json()["items"] == []
     with db()() as session:
         assert session.get(EntryChatProposal, first["id"]).expires_at == (at - timedelta(days=1)).replace(tzinfo=None)
     if read == "history":
@@ -342,7 +351,9 @@ def test_history_never_revives_abandoned_or_foreign_proposals(client):
         row.updated_at = utcnow() - timedelta(days=31)
         row.expires_at = expired
         session.commit()
-    assert client.get("/entry/chat/history", headers={"X-Subject": "someone_else"}).json()["items"] == []
+    from app.core.local_mode import is_local
+    if not is_local():
+        assert client.get("/entry/chat/history", headers={"X-Subject": "someone_else"}).json()["items"] == []
     assert client.get("/entry/chat/history").status_code == 200
     with db()() as session:
         assert session.get(EntryChatProposal, first["id"]).expires_at == expired.replace(tzinfo=None)
@@ -505,8 +516,11 @@ def test_customer_request_during_onboarding_is_a_gtm_skip_offer_not_an_answer(cl
     assert reply["status"] == "proposal", reply
     proposal = reply["proposal"]
     assert proposal["route"] == "gtm" and proposal["next_step"] == "gtm"
-    assert "finding customers" in proposal["message"] and not proposal.get("onboarding_question")
+    assert not proposal.get("onboarding_question")
+    assert {"idea validation", "build setup"}.issubset(proposal["skipped_steps"])
+    assert "customers" in proposal["message"]
     assert "You mentioned" not in proposal["message"]
     committed = client.post("/entry/chat/confirm", json={"proposal_id": proposal["id"]})
     assert committed.status_code == 200, committed.text
     assert committed.json()["route"] == "gtm"
+    assert committed.json()["action"]["kind"] == "gtm_review"

@@ -255,9 +255,18 @@ def test_requested_review_shows_saved_summary_before_open_question(confirmation_
             options=json.dumps(options), revision_id=revision_id, created_at=utcnow())
         session.add(question)
         session.commit()
-        session_id = idea.id
+        session_id, question_id = idea.id, question.id
         before = (session.query(Job).count(), session.query(CreditLedgerEntry).count())
     summary = service.get_session(session_id)["idea_summary"]
+    from app.core.local_mode import is_local
+    if is_local() and phase == "gstack":
+        import asyncio
+        from app.chat import router, store
+
+        status = asyncio.run(router.handle_message(data["vid"], "Show our current market plan",
+            actor_subject=data["actor"], question_id=question_id))
+        assert "Current idea" in status["body_md"]
+        assert store.list_messages(data["vid"])[-2]["kind"] == "market_plan_request"
     reply = idea_proposal.review(data["vid"])
     assert reply["body_md"].startswith(summary + "\n\n")
     assert "What have you observed?" in reply["body_md"]
@@ -538,6 +547,8 @@ def test_typed_confirmation_is_done_or_explains_when_to_retry(confirmation_saved
 
     monkeypatch.setattr(router.general, "handle", forbidden)
     monkeypatch.setattr(router, "_dispatch_intent", forbidden)
+    monkeypatch.setattr("app.chat.next_moves._choose_move", lambda *_: pytest.fail(
+        "Saving the idea must not ask a model to rank recommendations"))
     if working == "race":
         original_confirm = service.confirm
 
@@ -572,8 +583,12 @@ def test_typed_confirmation_is_done_or_explains_when_to_retry(confirmation_saved
                 fields = json.loads(session.get(IdeaRevision, saved.confirmed_revision_id).structured)
                 assert fields["customer"] == audience and fields["problem"] == problem
                 if is_local():
-                    assert reply["kind"] == "navigation"
-                    assert any(action.get("action") == "whats_next" for action in reply["actions"])
+                    assert reply["kind"] == "next_moves"
+                    assert "Ask me what to do next" not in reply["body_md"]
+                    primary = reply["actions"][0]
+                    assert primary["style"] == "primary" and primary["label"] in reply["body_md"]
+                    assert primary["action"] == "research.prepare" and primary["payload"] == {}
+                    assert not any(action.get("href") == "/settings/local#coding-tools" for action in reply["actions"])
                 else:
                     assert reply["actions"]
 
@@ -632,7 +647,7 @@ def test_saved_journey_is_read_in_chat_without_starting_work(venture, monkeypatc
     turn = {"id": "question_saved", "role": "agent", "kind": kind,
             "text": f"Who in {domain} needs this?" if kind == "question" else text,
             "options": {"options": [domain, "Not sure"], "field": "customer"}}
-    saved = {"id": "idea_saved", "state": state, "idea_summary": text, "turns": [turn],
+    saved = {"id": "idea_saved", "project_intent": "startup", "state": state, "idea_summary": text, "turns": [turn],
              "current_revision": {"id": "revision_saved", "summary": text, "structured": {}},
              "validation_runs": [{"state": "complete", "revision_id": "revision_saved", "report": report}] * 2}
     original = json.dumps(saved, sort_keys=True)
@@ -685,7 +700,7 @@ def test_report_confirmation_uses_the_shown_final_action(venture, monkeypatch, d
     from core.clock import utcnow
 
     client, venture_id, workspace_id = venture
-    saved = {"id": "idea_report", "state": "reviewing", "turns": [{"id": "proposal_report",
+    saved = {"id": "idea_report", "project_intent": "startup", "state": "reviewing", "turns": [{"id": "proposal_report",
         "role": "agent", "kind": "proposal", "text": f"Your idea serves {domain}.", "options": {}}],
         "current_revision": {"id": "revision_report", "structured": {"customer": domain}},
         "validation_runs": [{"state": "complete", "revision_id": "revision_report", "report": {
@@ -743,3 +758,74 @@ def test_chat_first_can_answer_a_page_created_question_but_classic_is_unchanged(
         assert idea_bridge.pending_question(vid, domain) == (None if layout == "classic" else ("idea_page", "question_page"))
         assert idea_bridge.pending_question(vid, "What is happening?") is None
         assert idea_bridge.pending_question("ven_other", domain, force=True) is None
+
+
+@pytest.mark.parametrize("case", ["requested", "unrequested", "skipped", "typed", "incomplete", "failed", "proposal"])
+def test_delegated_site_check_only_on_first_approval_or_confirmation(confirmation_saved, monkeypatch, case):
+    import asyncio
+    from app.chat import execute, site_trial
+    from app.db.supymem_models import ClarifierTurn, IdeaSession, ValidationRun
+    from app.idea import service
+    from app.idea.validation import METHODS
+    from app.ventures import startup_review
+    from core.clock import utcnow
+
+    data = confirmation_saved
+    monkeypatch.setenv("SUPYMEM_MODE", "local")
+    monkeypatch.setattr(startup_review, "enabled", lambda *_: True)
+    monkeypatch.setattr(startup_review, "get", lambda _: {"complete": case != "incomplete", "question": None})
+    with data["factory"]() as session:
+        idea = IdeaSession(id="site_session", workspace_id=data["wid"], venture_id=data["vid"],
+            case="know", state="reviewing", created_at=utcnow(), updated_at=utcnow())
+        session.add(idea)
+        session.flush()
+        revision_id = service.append_revision(session, idea, {"customer": "Freight dispatchers",
+            "_selected_test": "Check 6 public websites of carriers for the phrase “proof of delivery”. Stop if fewer than 2 sites qualify.",
+            "_test_requested": case != "unrequested", "_questions_skipped": case == "skipped"}, source="founder").id
+        if case == "proposal":
+            session.add(ClarifierTurn(id="site_proposal", session_id=idea.id, workspace_id=data["wid"],
+                venture_id=data["vid"], turn=1, role="agent", kind="proposal", text="Check your summary.",
+                revision_id=revision_id, created_at=utcnow()))
+        for method in (() if case == "proposal" else METHODS):
+            session.add(ValidationRun(id=f"site_{method}", session_id=idea.id, revision_id=revision_id,
+                workspace_id=data["wid"], venture_id=data["vid"], method=method, state="complete",
+                founder_decision="accept", created_at=utcnow(), completed_at=utcnow()))
+        session.commit()
+
+    calls = []
+    citation = {"href": "https://carrier.example", "label": "Carrier"}
+
+    async def delegated(venture_id, revision):
+        assert service.get_session("site_session")["state"] == ("validating" if case == "proposal" else "confirmed")
+        calls.append((venture_id, revision))
+        if case == "failed":
+            raise RuntimeError("private error")
+        return {"body_md": "Two sites matched.", "citations": [citation]}
+
+    monkeypatch.setattr(site_trial, "delegated", delegated, raising=False)
+    card = {"session_id": "site_session", "revision_id": revision_id}
+
+    action = "idea.proposal.approve" if case == "proposal" else "idea.confirm"
+
+    def confirm(payload):
+        return asyncio.run(execute.execute_action(data["vid"], action, payload=payload, actor_subject=data["actor"]))
+
+    reply = confirm({"typed": True} if case == "typed" else card)
+    if case == "proposal":
+        assert reply["kind"] == "experiment_result"
+        assert reply["body_md"].startswith("Two sites matched.")
+    else:
+        assert "Your idea is saved." in reply["body_md"]
+    if case == "incomplete":
+        assert reply["kind"] == "startup_review" and "priorities" in reply["body_md"]
+        assert "Nothing new has started" not in reply["body_md"]
+    replay = confirm(card)
+    assert "Two sites matched." not in replay["body_md"]
+    if case in {"requested", "failed", "incomplete", "proposal"}:
+        assert calls == [(data["vid"], revision_id)]
+        if case != "failed":
+            assert "Two sites matched." in reply["body_md"] and citation in reply["citations"]
+        else:
+            assert "could not finish" in reply["body_md"] and "private error" not in reply["body_md"]
+    else:
+        assert not calls

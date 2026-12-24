@@ -342,7 +342,7 @@ export function ConfirmedConversation({ receipt: initialReceipt, initialName = "
       <div>
         <span className={styles.contextLabel}>Your venture</span>
         <h2>{name || "Your venture"}</h2>
-        <p>{receipt.route === "gtm" ? "Finding customers" : receipt.route === "personal_build" ? "Preparing your build" : receipt.intake_path === "research" ? "Researching your idea" : "Developing your startup idea"}</p>
+        <p>{receipt.route === "gtm" ? "Finding customers" : receipt.route === "personal_build" ? "Preparing your build" : receipt.intake_path === "research" ? "Reviewing your research brief" : "Developing your startup idea"}</p>
       </div>
       <Link className={styles.reviewLink} href={committedEntryHref(receipt)}>{entryReviewLabel(receipt)} →</Link>
     </header>}
@@ -357,6 +357,7 @@ export function ConfirmedConversation({ receipt: initialReceipt, initialName = "
       <ErrorNotice error={gtmError} source="new.ConfirmedConversation.gtmError" />
       <div className={styles.chatDock}><ChatDock
         key={chat.conversationKey}
+        subject={chat.draftSubject}
         conversationId={chat.conversationDraftId}
         voiceConversationId={chat.conversationId}
         variant="panel"
@@ -366,6 +367,7 @@ export function ConfirmedConversation({ receipt: initialReceipt, initialName = "
         messages={messages}
         onQuestionBack={directionQuestion ? discardDirectionQuestion : undefined}
         draftPrefill={directionDraft}
+        initialSuggestion={chat.initialSuggestion}
         voiceScreen={direction ? { page: "/new", step: "Review your new direction",
           visible_actions: directionBusy ? ["End voice"] : ["Continue", ...(direction.state === "committing" ? [] : ["Back"])],
           expected_next: directionBusy ? "Wait for the saved outcome." : "Review the direction, then use its continuation button." } : directionQuestion ? {page: "/new", step: "Describe your new direction",

@@ -350,10 +350,54 @@ def test_backup_does_not_change_chosen_directory_mode(local_cli, recovery_domain
     cli, root, database, _ = local_cli
     seed(database, recovery_domain)
     destination = root.parent / recovery_domain
-    destination.mkdir(mode=0o755)
+    destination.mkdir()
+    destination.chmod(0o755)  # Set the fixture explicitly even under a private process umask.
     archive = cli.backup(destination)
     assert destination.stat().st_mode & 0o777 == 0o755
     assert archive.stat().st_mode & 0o077 == 0
+
+
+def test_windows_backup_staging_is_exclusive_and_cleans_up_on_failure(local_cli, monkeypatch):
+    cli, root, _, _ = local_cli
+    from app.core import local_windows
+
+    def private_directory(path, *, exist_ok):
+        assert not exist_ok
+        path.mkdir(exist_ok=exist_ok)
+
+    monkeypatch.setattr(cli, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(local_windows, "private_directory", private_directory)
+    monkeypatch.setattr(cli, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex="fixed")))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with cli._private_staging(root, ".backup-") as staging:
+            (staging / "work").write_text("partial")
+            raise RuntimeError("interrupted")
+    assert not staging.exists()
+    staging.mkdir()
+    with pytest.raises(FileExistsError):
+        with cli._private_staging(root, ".backup-"):
+            pytest.fail("Staging reused an existing directory")
+    assert staging.is_dir()
+
+
+def test_backup_never_raw_reads_live_sqlite_or_settings_lock(local_cli, monkeypatch):
+    cli, root, database, idea = local_cli
+    seed(database, idea)
+    raw_open = cli._backup_file
+    reserved = {database, root / "local-settings.lock", *(Path(f"{database}{suffix}") for suffix in cli._SQLITE_SIDECARS)}
+
+    def guarded_open(path):
+        assert path not in reserved
+        return raw_open(path)
+
+    monkeypatch.setattr(cli, "_backup_file", guarded_open)
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("BEGIN IMMEDIATE")
+        with tarfile.open(cli.backup()) as archive:
+            assert f"data/{database.name}" in archive.getnames()
+            assert "data/local-settings.lock" not in archive.getnames()
+            assert not any(name.endswith(cli._SQLITE_SIDECARS) for name in archive.getnames())
 
 
 def test_backup_and_export_report_link_omissions(local_cli, recovery_domain, monkeypatch):
@@ -463,7 +507,15 @@ def test_export_import_fresh_directory_restores_venture_and_starts(local_cli, mo
             assert response.json()["name"] == domain
 
 
-def test_broken_current_database_refuses_to_discard_unreadable_opt_outs(local_cli, monkeypatch):
+@pytest.fixture
+def file_backed_keys(local_cli, monkeypatch):
+    from app.core import local_secrets
+
+    monkeypatch.delenv("SUPYMEM_LOCAL_KEY_PIPE", raising=False)
+    monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
+
+
+def test_broken_current_database_refuses_to_discard_unreadable_opt_outs(local_cli, monkeypatch, file_backed_keys):
     cli, root, database, domain = local_cli
     from alembic import command
     from app.core import local_data, local_secrets
@@ -513,9 +565,8 @@ def test_broken_current_database_refuses_to_discard_unreadable_opt_outs(local_cl
     archive = cli._backup_directory(root) / name
     recovered_database = recovered / database.name
     recovery_key = root / "local-key.bin"
-    if recovery_key.exists():
-        recovered.mkdir(mode=0o700)
-        shutil.copy2(recovery_key, recovered / recovery_key.name)
+    recovered.mkdir(mode=0o700)
+    shutil.copy2(recovery_key, recovered / recovery_key.name)
     cli._restore(archive, recovered, recovered_database)
     with closing(sqlite3.connect(recovered_database)) as connection:
         assert connection.execute("SELECT body FROM notes").fetchall() == [(domain,)]
@@ -631,7 +682,8 @@ def test_all_archives_keep_saved_keys_encrypted_and_modes_private(local_cli):
         connection.execute("INSERT INTO venture_resources VALUES (?)", (secret,))
         connection.commit()
     destination = root.parent / "backups"
-    destination.mkdir(mode=0o755)
+    destination.mkdir()
+    destination.chmod(0o755)
     backup = cli.backup(destination)
     exported = local_data.export_data()
     if os.name != "nt":
@@ -692,12 +744,13 @@ def test_data_directory_matches_os_and_explicit_moves(local_cli, platform, locat
         assert cli.local_data_directory(name, {**environment, "LOCALAPPDATA": str(custom)}, platform) == custom / name
 
 
-def test_moving_data_directory_preserves_saved_keys(local_cli, monkeypatch):
+def test_moving_data_directory_preserves_saved_keys(local_cli, monkeypatch, file_backed_keys):
     cli, root, database, domain = local_cli
     from app.core import local_secrets
 
     seed(database, domain)
     local_secrets.update_settings("smtp", {"host": "mail.example.test"}, {"password": domain})
+    assert (root / "local-key.bin").is_file()
     moved = root.parent / "another-location"
     shutil.move(root, moved)
     monkeypatch.setenv("COMPANY_OS_DATA_DIR", str(moved))
@@ -708,6 +761,21 @@ def test_moving_data_directory_preserves_saved_keys(local_cli, monkeypatch):
     assert archive.parent == moved.with_name(f"{moved.name}-backups")
     with closing(sqlite3.connect(moved / database.name)) as connection:
         assert connection.execute("SELECT body FROM notes").fetchall() == [(domain,)]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Keychain accounts are scoped to the folder")
+def test_keychain_move_keeps_original_settings_recoverable(local_cli, monkeypatch):
+    _, root, _, domain = local_cli
+    from app.core import local_secrets
+
+    local_secrets.update_settings("smtp", {}, {"password": domain})
+    assert (root / "local-key.keychain").is_file()
+    moved = root.parent / "copy"
+    shutil.copytree(root, moved)
+    with monkeypatch.context() as patch:
+        patch.setenv("COMPANY_OS_DATA_DIR", str(moved))
+        assert local_secrets.read_settings("smtp")["unreadable_secrets"] == ["password"]
+    assert local_secrets.get_secret("smtp", "password") == domain
 
 
 def test_changed_staged_import_never_backs_up_or_replaces_data(local_cli):
@@ -867,9 +935,18 @@ def test_data_zip_preserves_ai_key_source(local_cli, monkeypatch):
 @pytest.mark.parametrize("transfer", ["import", "restore"])
 def test_browser_restart_applies_pending_recovery_before_starting_services(local_cli, monkeypatch, transfer):
     _, root, database, domain = local_cli
-    from app.core import local_data
+    from app.core import local_data, local_secrets
     from tests.unit.test_local_startup import load_launcher
 
+    if sys.platform == "darwin":
+        # The launcher's subprocess cannot share the fixture's in-memory Keychain.
+        # Use the same temporary file store in both processes.
+        monkeypatch.setattr(local_secrets, "_native_material", lambda **kwargs: None)
+        (root.parent / "sitecustomize.py").write_text(
+            "from app.core import local_secrets\n"
+            "local_secrets._native_material = lambda **kwargs: None\n"
+        )
+        monkeypatch.setenv("PYTHONPATH", str(root.parent) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     seed(database, domain)
     if transfer == "import":
         local_data.queue_import(local_data.export_data())

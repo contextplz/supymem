@@ -8,8 +8,8 @@ type Field = { name: string; value?: string; filename?: string; contentType?: st
 type Body = { kind: "json"; value: unknown } | { kind: "multipart"; fields: Field[] } |
   { kind: "bytes"; contentType: string; base64: string };
 type Reply = { status: number; bodyBase64: string; headers: Record<string, string> };
-function encode(bytes: Uint8Array): string {
-  if (bytes.byteLength > MAX_BYTES) throw new Error("Files and requests are limited to 32 MiB.");
+export function encode(bytes: Uint8Array, limit = MAX_BYTES): string {
+  if (bytes.byteLength > limit) throw new Error("Files and requests are limited to 32 MiB.");
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += 16384) parts.push(String.fromCharCode(...bytes.subarray(i, i + 16384)));
   return btoa(parts.join(""));

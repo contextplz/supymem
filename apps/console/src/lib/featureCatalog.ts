@@ -676,6 +676,10 @@ export const CATALOG: {
    "settings",
    "settings"
   ],
+  "guide_example": [
+   "settings",
+   "settings"
+  ],
   "guide_faq": [
    "settings",
    "settings"
